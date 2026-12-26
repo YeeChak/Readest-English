@@ -579,11 +579,25 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
       pool = new PrefetchPool(limit);
       this.#pools.set(id, pool);
     }
-    const key = JSON.stringify([this.cacheScope(req), req.lang, req.voice, req.pitch, req.text]);
+    const scope = this.cacheScope(req);
+    const key = JSON.stringify([scope, req.lang, req.voice, req.pitch, req.text]);
     const priority =
       this.#priorities.get(req) ?? (options?.background ? 'next-chapter' : 'current');
     const warm = this.#warm.get(key);
-    const result = warm ?? (await pool.request(key, priority, (s) => this.#fetch(req, s), signal));
+    // The pool can delay or retry a sentence across a service edit. Check
+    // before resolving its destination and before handing any result back.
+    const result =
+      warm ??
+      (await pool.request(
+        key,
+        priority,
+        async (s) => {
+          if (this.cacheScope(req) !== scope) throw abortError();
+          return this.#fetch(req, s);
+        },
+        signal,
+      ));
+    if (this.cacheScope(req) !== scope) throw abortError();
     if (this.#priorities.has(req)) {
       this.#warm.set(key, result);
       if (this.#warm.size > 16) this.#warm.delete(this.#warm.keys().next().value!);

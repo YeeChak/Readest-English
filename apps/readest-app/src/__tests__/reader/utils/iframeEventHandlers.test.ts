@@ -234,6 +234,37 @@ describe('iframeEventHandlers click gestures', () => {
     }
   });
 
+  test.each([
+    'different book',
+    'other side of page',
+    'control',
+    'different pointer',
+  ])('a second click after 120ms does not form a double-click across a %s', async (scenario) => {
+    const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
+    const click = (book: string, target: HTMLElement, x: number, pointerType: string) => {
+      const event = Object.assign(mouseEvent({ target, clientX: x }), { pointerType });
+      handleMousedown(book, event);
+      handleMouseup(book, event);
+      handleClick(book, { current: false }, false, event);
+    };
+    click(
+      'a',
+      scenario === 'control' ? document.createElement('button') : document.body,
+      100,
+      'mouse',
+    );
+    vi.advanceTimersByTime(120);
+    click(
+      scenario === 'different book' ? 'b' : 'a',
+      document.body,
+      scenario === 'other side of page' ? 800 : 100,
+      scenario === 'different pointer' ? 'touch' : 'mouse',
+    );
+    vi.advanceTimersByTime(300);
+    expect(postedTypes(postSpy)).not.toContain('iframe-double-click');
+    expect(postedTypes(postSpy)).toContain('iframe-single-click');
+  });
+
   test('a plain double-click posts iframe-double-click and not iframe-single-click', async () => {
     const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
     const doubleClickDisabled = { current: false };

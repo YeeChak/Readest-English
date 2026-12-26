@@ -1,4 +1,5 @@
 import { useVocabularyStore } from '@/store/vocabularyStore';
+import { AIRequestError, missingPrimary } from '@/services/ai/unified/providerError';
 import '@/styles/fluid-motion.css';
 import type { CSSProperties, ReactNode } from 'react';
 import { useState, useEffect, useId, useMemo, useRef } from 'react';
@@ -160,6 +161,7 @@ function SentenceAnalysis({
   const modelId = useId();
   const candidate = useAIUnifiedStore(useShallow((s) => resolveTaskProfile(s, 'grammar_analysis')));
   const profile = candidate?.profile;
+  const missing = !!route && !profiles.some((p) => p.id === route.primaryProfileId);
 
   const [controller, setController] = useState<AbortController>();
   const [reasoning, setReasoning] = useState('');
@@ -191,6 +193,18 @@ function SentenceAnalysis({
   const active = focusedRole ? undefined : (preview ?? pinned);
   const clause = active === undefined ? undefined : data.clauses?.[active];
   const [cached, setCached] = useState(false);
+  // The picker needs all providers, but saving a different provider shouldn't
+  // cancel an in-flight analysis or restart a manually stopped one.
+  const requestProfiles = useAIUnifiedStore(
+    useShallow((s) =>
+      s.profiles.filter((p) =>
+        applied
+          ? p.id === applied.profileId
+          : p.id === route?.primaryProfileId ||
+            route?.fallbackChain.some((item) => item.profileId === p.id),
+      ),
+    ),
+  );
   const request = useMemo(
     () => ({
       sentence,
@@ -211,16 +225,16 @@ function SentenceAnalysis({
       applied,
       privacy,
       template,
-      profiles,
+      requestProfiles,
       profile,
       route,
     ],
   );
-  const completed = useRef<typeof request | undefined>(undefined);
+  const settled = useRef<typeof request | undefined>(undefined);
   useEffect(() => {
-    // Keep the completed panel and its scroll position on tab switches.
-    // An unfinished request is aborted by cleanup and retried only when visible.
-    if (!visible || completed.current === request) return;
+    // Only tab cleanup is temporary. A user cancellation lasts until a new
+    // request (including an explicit Reanalyze) replaces this one.
+    if (!visible || settled.current === request) return;
     pin(undefined);
     peek(undefined);
     setData({});
@@ -266,17 +280,19 @@ function SentenceAnalysis({
       })
       .then((value) => {
         if (c.signal.aborted) return;
-        completed.current = request;
+        settled.current = request;
         setData(value);
       })
       .catch((e) => {
         if (c.signal.aborted) return;
         setError(
-          e instanceof ProviderError &&
-            e.status === 401 &&
-            e.message === 'ChatGPT session expired. Please sign in again in AI Settings.'
-            ? _('ChatGPT session expired. Please sign in again in AI Settings.')
-            : String(e),
+          e instanceof AIRequestError
+            ? _(e.message)
+            : e instanceof ProviderError &&
+                e.status === 401 &&
+                e.message === 'ChatGPT session expired. Please sign in again in AI Settings.'
+              ? _('ChatGPT session expired. Please sign in again in AI Settings.')
+              : String(e),
         );
       })
       .finally(() => {
@@ -286,7 +302,9 @@ function SentenceAnalysis({
   }, [visible, request, applied, profile, route]);
   if (!profile)
     return visible ? (
-      <p className='p-4'>{_('Configure Syntax & Grammar in AI Settings.')}</p>
+      <p className='p-4'>
+        {missing ? _(missingPrimary) : _('Configure Syntax & Grammar in AI Settings.')}
+      </p>
     ) : null;
 
   const providers = profiles.filter(
@@ -445,6 +463,7 @@ function SentenceAnalysis({
                 type='button'
                 className='rf-tab-pill'
                 onClick={() => {
+                  settled.current = request;
                   controller.abort();
                   setController(undefined);
                 }}

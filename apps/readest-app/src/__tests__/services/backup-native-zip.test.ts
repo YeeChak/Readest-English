@@ -293,6 +293,25 @@ describe('restoreFromBackupZip on Tauri', () => {
     ];
   });
 
+  it('stops before extraction on read errors or invalid existing configuration', async () => {
+    for (const value of [new Error('I/O interruption'), 'bad JSON']) {
+      const service = {
+        ...appService,
+        exists: async () => true,
+        readFile: async () => {
+          if (value instanceof Error) throw value;
+          return value;
+        },
+      } as unknown as AppService;
+      await expect(
+        restoreFromBackupZip(service, new Blob(), undefined, 'content://picked/zip'),
+      ).rejects.toThrow();
+      expect(writeFile).not.toHaveBeenCalled();
+      expect(mocks.invoke).not.toHaveBeenCalled();
+      expect(service.saveLibraryBooks).not.toHaveBeenCalled();
+    }
+  });
+
   it('extracts the bulk entries natively, merges config.json in JS, then imports orphans', async () => {
     const progress: [number, number, string][] = [];
     mocks.invoke.mockImplementation(

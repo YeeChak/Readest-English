@@ -106,6 +106,7 @@ export class CachingProvider implements SpeechProvider {
   // Present only for a windowed inner provider: callers feature-detect it to
   // choose windowed prefetch over synthesizing preloads.
   readonly prefetch?: SpeechProvider['prefetch'];
+  readonly cacheScope?: SpeechProvider['cacheScope'];
   readonly groupVoices?: SpeechProvider['groupVoices'];
   readonly compareVoices?: SpeechProvider['compareVoices'];
 
@@ -113,6 +114,7 @@ export class CachingProvider implements SpeechProvider {
     this.#inner = inner;
     this.#store = store;
     if (inner.prefetch) this.prefetch = this.#prefetch.bind(this);
+    if (inner.cacheScope) this.cacheScope = inner.cacheScope.bind(inner);
     if (inner.groupVoices) this.groupVoices = inner.groupVoices.bind(inner);
     if (inner.compareVoices) this.compareVoices = inner.compareVoices.bind(inner);
     store.onImported?.((keys) => this.#onImported(keys));
@@ -122,9 +124,14 @@ export class CachingProvider implements SpeechProvider {
     return this.#inner.id;
   }
 
-  #key(req: SpeechSynthesisRequest): string {
-    const scope = this.#inner.cacheScope?.(req);
+  #key(req: SpeechSynthesisRequest, scope = this.#inner.cacheScope?.(req)): string {
     return computeTTSCacheKey(scope ? `${this.#inner.id}#${scope}` : this.#inner.id, req);
+  }
+
+  #checkScope(req: SpeechSynthesisRequest, scope: string | undefined) {
+    if (scope !== this.#inner.cacheScope?.(req)) {
+      throw new DOMException('Speech service changed', 'AbortError');
+    }
   }
 
   get label(): string {
@@ -188,17 +195,19 @@ export class CachingProvider implements SpeechProvider {
   ): Promise<void> {
     const uncached: SpeechSynthesisRequest[] = [];
     const toFill: SpeechSynthesisRequest[] = [];
+    const scopes = this.cacheScope && reqs.map(this.cacheScope);
+    const keys = reqs.map((req, i) => this.#key(req, scopes?.[i]));
+    const stale = (req: SpeechSynthesisRequest, i: number) =>
+      scopes && scopes[i] !== this.cacheScope?.(req);
     // A caller that needs no cached audio back (a download) checks the whole
     // batch in one lookup instead of reading each sentence.
     const cachedKeys =
       this.#store.cachedKeys && !options?.onDelivered
-        ? await this.#store
-            .cachedKeys(reqs.map((req) => this.#key(req)))
-            .catch(() => new Set<string>()) // Unreadable store: treat as uncached.
+        ? await this.#store.cachedKeys(keys).catch(() => new Set<string>()) // Unreadable store: treat as uncached.
         : null;
-    for (const req of reqs) {
+    for (const [i, req] of reqs.entries()) {
       if (signal.aborted) return;
-      const key = this.#key(req);
+      const key = keys[i]!;
       // Already being filled: still forwarded, so the provider can raise a
       // preload's priority once its paragraph starts.
       if (this.#inflightReqs.has(key)) {
@@ -210,7 +219,7 @@ export class CachingProvider implements SpeechProvider {
       } else {
         try {
           const cached = this.#recent.get(key) ?? (await this.#store.get(key));
-          if (signal.aborted) return;
+          if (signal.aborted || stale(req, i)) return;
           if (cached) {
             this.#remember(key, cached);
             options?.onDelivered?.(req, { audio: cached.audio, boundaries: cached.boundaries });
@@ -223,7 +232,7 @@ export class CachingProvider implements SpeechProvider {
       uncached.push(req);
       toFill.push(req);
     }
-    if (signal.aborted || uncached.length === 0) return;
+    if (signal.aborted || uncached.length === 0 || (scopes && reqs.some(stale))) return;
     this.#inner.prefetch?.(uncached, lane, signal, options);
     // Persist every sentence as it arrives, even one playback never asks for
     // (stop, seek): it was synthesized and paid for, so keep it.
@@ -240,7 +249,8 @@ export class CachingProvider implements SpeechProvider {
     if (this.#inner.cacheable === false) {
       return this.#inner.synthesize(req, signal, options);
     }
-    const key = this.#key(req);
+    const scope = this.#inner.cacheScope?.(req);
+    const key = this.#key(req, scope);
     const result = await this.#inflight.request(
       key,
       'current',
@@ -248,35 +258,42 @@ export class CachingProvider implements SpeechProvider {
         const slot = { req };
         this.#inflightReqs.set(key, slot);
         try {
-          return await this.#getOrSynthesize(key, req, sharedSignal, options);
+          return await this.#getOrSynthesize(key, scope, req, sharedSignal, options);
         } finally {
           if (this.#inflightReqs.get(key) === slot) this.#inflightReqs.delete(key);
         }
       },
       signal,
     );
+    this.#checkScope(req, scope);
     // decodeAudioData detaches its input.
     return { ...result, audio: result.audio.slice(0) };
   }
 
   async #getOrSynthesize(
     key: string,
+    scope: string | undefined,
     req: SpeechSynthesisRequest,
     signal: AbortSignal,
     options?: PrefetchOptions,
   ): Promise<SpeechSynthesisResult> {
     const recent = this.#recent.get(key);
     if (recent) return this.#served(req, recent);
+    let cached: TTSCacheEntry | null = null;
     try {
-      const cached = await this.#store.get(key);
-      if (cached) {
-        this.#remember(key, cached);
-        return this.#served(req, cached);
-      }
+      cached = await this.#store.get(key);
     } catch (err) {
       console.warn('TTS cache read failed; synthesizing instead', err);
     }
+    // The same voice id can point at a different endpoint or model after
+    // any await. Never send an old request or store it under the wrong key.
+    this.#checkScope(req, scope);
+    if (cached) {
+      this.#remember(key, cached);
+      return this.#served(req, cached);
+    }
     const result = await this.#inner.synthesize(req, signal, options);
+    this.#checkScope(req, scope);
     this.#remember(key, result);
     try {
       await this.#store.put(

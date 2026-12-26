@@ -102,6 +102,33 @@ afterEach(() => {
 });
 
 describe('link touch hold', () => {
+  test.each(['touch', 'pen'])('interruption releases every held link for %s', (kind) => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      const { result, unmount } = setup();
+      const doc = makeDoc();
+      for (const interrupt of [
+        () => window.dispatchEvent(new Event('blur')),
+        () => document.dispatchEvent(new Event('visibilitychange')),
+        () => result.current.handleTouchCancel(),
+        () => result.current.handleTouchEnd(),
+        unmount,
+      ]) {
+        result.current.handlePointerDown(doc, 0, pointer('pointerdown', kind));
+        result.current.handleTouchStart();
+        expect(isHeld(doc)).toBe(true);
+        interrupt();
+        vi.advanceTimersByTime(1);
+        expect(isHeld(doc)).toBe(false);
+      }
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
   test('a touch press holds links out of hit testing until release', async () => {
     const { result } = setup();
     const doc = makeDoc();

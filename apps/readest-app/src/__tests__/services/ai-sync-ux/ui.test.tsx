@@ -2,6 +2,8 @@ import { test, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
 import {
   useAIUnifiedStore as ai,
+  AIRouter,
+  resolveTaskProfile,
   getUnifiedAIService,
   type SentenceAnalysisResult,
 } from '@/services/ai/unified';
@@ -114,6 +116,37 @@ test('session-only profiles never persist credentials embedded in URLs', () => {
   ai.getState().importConfigSnapshot(original);
   expect(ai.getState().profiles[0]?.baseUrl).toContain('private');
 });
+test.each([
+  true,
+  false,
+])('a session-only primary requires explicit reselection on restart (fallback %s)', async (withFallback) => {
+  const state = ai.getState();
+  state.configure({ rememberApiKeysLocally: false });
+  state.upsertProfile({ ...profile, baseUrl: 'https://example.org/?token=private' });
+  state.upsertProfile({ ...profile, id: 'b', name: 'Backup' });
+  state.setTaskRoute('grammar_analysis', {
+    primaryProfileId: 'a',
+    fallbackChain: withFallback ? [{ profileId: 'b' }] : [],
+  });
+  const hub = render(<UnifiedAIHub />);
+  expect(screen.getByText(/session-only\. After restarting/)).toBeTruthy();
+  expect(localStorage.getItem('readest-ai-unified-settings')).not.toContain('private');
+  expect(resolveTaskProfile(ai.getState(), 'grammar_analysis')?.profile.id).toBe('a');
+  await act(async () => {
+    await ai.persist.rehydrate();
+  });
+  expect(resolveTaskProfile(ai.getState(), 'grammar_analysis')).toBeUndefined();
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  await expect(
+    new AIRouter().complete({ task: 'grammar_analysis', text: 'Hello', targetLang: 'zh' }),
+  ).rejects.toThrow('Primary provider missing');
+  expect(fetch).not.toHaveBeenCalled();
+  const select = hub.container.querySelector('#provider-grammar_analysis')!;
+  expect(select.textContent).toContain('Primary provider missing');
+  fireEvent.change(select, { target: { value: 'b' } });
+  expect(resolveTaskProfile(ai.getState(), 'grammar_analysis')?.profile.id).toBe('b');
+});
 test('changing syntax depth stays local until reanalysis and preserves the previous request', () => {
   ai.getState().upsertProfile({ ...profile, thinking: 'off' });
   ai.getState().setTaskRoute('grammar_analysis', { primaryProfileId: 'a', fallbackChain: [] });
@@ -133,6 +166,33 @@ test('changing syntax depth stays local until reanalysis and preserves the previ
   fireEvent.click(screen.getByText('Cancel'));
   fireEvent.click(screen.getByText('Reanalyze'));
   expect(analyze.mock.calls[1]?.[0].analysisChoice?.thinking).toBe('minimal');
+});
+
+test('only relevant changes restart syntax and tab switching respects a manual cancellation', () => {
+  ai.getState().upsertProfile(profile);
+  ai.getState().setTaskRoute('grammar_analysis', { primaryProfileId: 'a', fallbackChain: [] });
+  const analyze = vi
+    .spyOn(getUnifiedAIService(), 'analyzeComplexSentence')
+    .mockImplementation(() => new Promise<SentenceAnalysisResult>(() => {}));
+  const panel = (visible: boolean, sentence = 'Hello') => (
+    <SyntaxAnalysisView sentence={sentence} targetLang='zh' visible={visible} />
+  );
+  const { rerender } = render(panel(true));
+  act(() => ai.getState().upsertProfile({ ...profile, id: 'other' }));
+  expect(analyze).toHaveBeenCalledTimes(1);
+  expect(analyze.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+  fireEvent.click(screen.getByText('Cancel'));
+  rerender(panel(false));
+  rerender(panel(true));
+  expect(analyze.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+  expect(analyze).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Reanalyze'));
+  expect(analyze).toHaveBeenCalledTimes(2);
+  act(() => ai.getState().upsertProfile({ ...profile, thinking: 'high' }));
+  expect(analyze).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByText('Cancel'));
+  rerender(panel(true, 'New sentence'));
+  expect(analyze).toHaveBeenCalledTimes(4);
 });
 
 test('analysis streams before completion and cancels on dismissal', async () => {

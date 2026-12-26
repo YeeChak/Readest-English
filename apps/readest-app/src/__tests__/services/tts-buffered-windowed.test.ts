@@ -277,6 +277,38 @@ describe('BufferedTTSClient with a windowed provider', () => {
       expect(provider.synthesize).not.toHaveBeenCalled();
     });
 
+    test.each([
+      false,
+      true,
+    ])('scopes predecoded speech by service settings (changed: %s)', async (changed) => {
+      const { CachingProvider } = await import('@/services/tts/providers/cache');
+      let scope = 'A';
+      parsedMarks = parsedMarks.slice(0, 1);
+      const provider = makeProvider({
+        cacheScope: () => scope,
+        prefetch: (reqs, _lane, _signal, options) => {
+          if (options?.background) options.onDelivered?.(reqs[0]!, audio());
+        },
+      });
+      const client = await start(
+        new CachingProvider(provider, { get: async () => null, put: async () => {} }),
+      );
+      const decode = vi.spyOn(FakeAudioContext.prototype, 'decodeAudioData');
+      const playback = new AbortController();
+      try {
+        await speak(client, playback.signal, true).done;
+        await flush();
+        expect(decode).toHaveBeenCalledTimes(1);
+        if (changed) scope = 'B';
+        speak(client, playback.signal);
+        await flush();
+        expect(decode).toHaveBeenCalledTimes(changed ? 2 : 1);
+      } finally {
+        playback.abort();
+        decode.mockRestore();
+      }
+    });
+
     test('counts prefetched sentences as buffered as their audio arrives', async () => {
       // The player's buffer bar shows the share of sentences with a duration.
       const { getMeasuredDuration } = await import('@/services/tts/ttsDuration');

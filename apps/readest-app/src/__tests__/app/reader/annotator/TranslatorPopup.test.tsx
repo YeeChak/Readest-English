@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { TranslationProvider } from '@/services/translators/types';
 import { useAIUnifiedStore as ai, getUnifiedAIService } from '@/services/ai/unified';
+import { AIRequestError, missingPrimary } from '@/services/ai/unified/providerError';
 import { ProviderError } from '@/services/ai/unified/providerError';
 
 afterEach(cleanup);
@@ -271,6 +272,30 @@ describe('TranslatorPopup provider list', () => {
     vi.spyOn(getUnifiedAIService(), 'analyzeComplexSentence').mockRejectedValue(error);
     await renderPopup('syntax');
     expect((await screen.findByRole('alert')).textContent).toBe(message);
+  });
+
+  it('does not send a selection to the default translator if the AI primary was session-only', async () => {
+    const translate = routeSelection();
+    ai.getState().setTaskRoute('translate_selection', {
+      primaryProfileId: 'gone',
+      fallbackChain: [{ profileId: 'ds' }],
+    });
+    await renderPopup();
+    expect(await screen.findByText(missingPrimary)).toBeTruthy();
+    expect(mockTranslate).not.toHaveBeenCalled();
+    expect(translate).not.toHaveBeenCalled();
+  });
+
+  it('keeps a streamed fragment beside its truncation warning', async () => {
+    const text = 'The AI response was cut short. Increase the output limit or shorten the text.';
+    routeSelection().mockImplementationOnce(async (request) => {
+      request.onChunk?.('因为');
+      throw new AIRequestError(text);
+    });
+    await renderPopup();
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getByText('因为')).toBeTruthy();
+    expect(screen.queryByText('Cache hit')).toBeNull();
   });
 
   it('keeps only the selected paragraph for both tasks while native handles are hidden', async () => {

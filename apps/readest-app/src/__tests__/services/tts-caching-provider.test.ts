@@ -164,6 +164,36 @@ describe('CachingProvider', () => {
     expect(store.map.size).toBe(2);
   });
 
+  test.each(['hit', 'miss'])('discards a slow cache %s when switching services', async (mode) => {
+    let scope = 'A';
+    const read = Promise.withResolvers<SpeechSynthesisResult | null>();
+    store.get.mockReturnValueOnce(read.promise);
+    provider = new CachingProvider(makeInner({ ...inner, cacheScope: () => scope }), store);
+    const pending = provider.synthesize(req(), signal());
+    expect(store.get).toHaveBeenCalledTimes(1);
+    scope = 'B';
+    read.resolve(mode === 'hit' ? { audio: new ArrayBuffer(8), boundaries: [] } : null);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(inner.synthesize).not.toHaveBeenCalled();
+    expect(store.put).not.toHaveBeenCalled();
+  });
+
+  test('skips a stale prefetch window after the service changes during a batch lookup', async () => {
+    let scope = 'A';
+    const lookup = Promise.withResolvers<Set<string>>();
+    const prefetch = vi.fn();
+    provider = new CachingProvider(
+      makeInner({ ...inner, prefetch, cacheScope: () => scope }),
+      Object.assign(store, { cachedKeys: () => lookup.promise }),
+    );
+    provider.prefetch!([req('one'), req('two')], 'download', signal());
+    scope = 'B';
+    lookup.resolve(new Set());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(prefetch).not.toHaveBeenCalled();
+    expect(inner.synthesize).not.toHaveBeenCalled();
+  });
+
   test('cache hit never reaches the inner provider', async () => {
     await provider.synthesize(req(), signal());
     const result = await provider.synthesize(req(), signal());

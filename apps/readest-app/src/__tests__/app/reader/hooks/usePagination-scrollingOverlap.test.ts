@@ -44,6 +44,48 @@ const viewSettings = { scrollingOverlap: 100 } as ViewSettings;
 describe('viewPagination scrolling overlap', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  test.each([
+    false,
+    true,
+  ])('snaps the chapter crossing the outgoing edge, reversed=%s', (reversed) => {
+    class Container {
+      id = 'container';
+      scrollTop = 200;
+      getBoundingClientRect = () => ({ top: 20, height: SIZE });
+    }
+    vi.stubGlobal('HTMLElement', Container);
+    vi.stubGlobal('window', { innerHeight: 900 });
+    const parentElement = new Container();
+    const chapter = (top: number, bottom: number, lines: number[]) => ({
+      doc: {
+        defaultView: {
+          frameElement: { parentElement, getBoundingClientRect: () => ({ top, bottom }) },
+        },
+        createRange: vi.fn(() => ({
+          selectNodeContents: vi.fn(),
+          getClientRects: () =>
+            lines.map((y) => ({ top: y, bottom: y + 20, width: 120, height: 20 })),
+        })),
+      },
+    });
+    const first = chapter(-180, 420, [165, 190, 215]);
+    const second = chapter(420, 1420, [367, 392, 417]);
+    const view = makeView('reflowable');
+    const scrolled = {
+      ...view,
+      renderer: {
+        ...view.renderer,
+        getContents: () => (reversed ? [second, first] : [first, second]),
+      },
+    } as unknown as FoliateView;
+    viewPagination(scrolled, viewSettings, 'down');
+    expect(view.next).toHaveBeenCalledWith(792);
+    expect(first.doc.createRange).not.toHaveBeenCalled();
+    viewPagination(scrolled, viewSettings, 'up');
+    expect(view.prev).toHaveBeenCalledWith(790);
+    expect(second.doc.createRange).toHaveBeenCalledOnce();
+  });
+
   test('snaps to the nearest line in both directions, including ties and unsorted fragments', () => {
     class Container {
       id = 'container';

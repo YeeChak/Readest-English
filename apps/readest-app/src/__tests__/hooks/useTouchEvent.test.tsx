@@ -45,6 +45,7 @@ import {
   endLayeredTurnTouch,
   handleClickCapture,
   isLayeredTurnTouchActive,
+  reserveTouchForWord,
   setLayeredTurnTouchClaimed,
 } from '@/app/reader/utils/iframeEventHandlers';
 import {
@@ -1285,6 +1286,21 @@ describe('useTouchEvent swipe-up bar toggle on vertical writing', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  test.each([false, true])('an upward word drag skips the bars, vertical=%s', (vertical) => {
+    mocks.getViewSettings.mockReturnValue({ scrolled: false, vertical });
+    const h = renderTouchHook();
+    beginLayeredTurnTouch('book-1');
+    h.current.onTouchStart(touchEvent([touch(100, 500)], 0));
+    reserveTouchForWord('book-1');
+    h.current.onTouchMove(touchEvent([touch(100, 476)], 445));
+    h.current.onTouchEnd(touchEvent([], 460, [touch(100, 476)]));
+    expect(mocks.setHoveredBookKey).not.toHaveBeenCalled();
+    beginLayeredTurnTouch('book-1');
+    swipeUp(h);
+    expect(mocks.setHoveredBookKey).toHaveBeenCalledExactlyOnceWith('book-1');
+    cancelLayeredTurnTouch('book-1');
   });
 
   test('swipe up shows the bars on a vertical book', () => {

@@ -73,8 +73,13 @@ vi.mock('@/utils/misc', async (importActual) => {
 });
 
 import { useTextSelector } from '@/app/reader/hooks/useTextSelector';
+import { useLearningUiStore } from '@/store/learningUiStore';
+import * as tapLookup from '@/app/reader/utils/tapLookup';
 import {
   beginLayeredTurnTouch,
+  handleClick,
+  handleMousedown,
+  handleMouseup,
   cancelLayeredTurnTouch,
   endLayeredTurnTouch,
   isWordHoldTouch,
@@ -281,6 +286,70 @@ describe.each(['touch', 'pen'])('Android %s word hold', (pointerType) => {
     expect(setSelection).toHaveBeenCalledOnce();
   });
 
+  const cancelDomPointerAfterPreview = () => {
+    const ctx = start();
+    const { result, doc, sel, highlights } = ctx;
+    const win = doc.defaultView as Window & typeof globalThis;
+    win.frameElement!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+    win.Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 50, 20);
+    vi.advanceTimersByTime(490);
+    expect(highlights.size).toBe(1);
+    result.current.handlePointerCancel(doc, 0, { pointerType } as PointerEvent);
+    expect(sel.isCollapsed).toBe(true);
+    return ctx;
+  };
+
+  test('keeps the held word for a bridge drag when Blink stops pointer events without selecting', () => {
+    const { result, doc, sel } = cancelDomPointerAfterPreview();
+    result.current.handleNativeTouchMove(95, 10, doc);
+    expect(sel.toString()).toBe('winter comes');
+    result.current.handleTouchEnd();
+  });
+
+  test('resumes an early word if Blink clears the range in the middle of its drag', () => {
+    const { result, doc, sel } = cancelDomPointerAfterPreview();
+    result.current.handleNativeTouchMove(95, 10, doc);
+    expect(sel.toString()).toBe('winter comes');
+    sel.removeAllRanges();
+    result.current.handleSelectionchange(doc, 0);
+    result.current.handleNativeTouchMove(96, 10, doc);
+    expect(sel.toString()).toBe('winter comes');
+    result.current.handleTouchEnd();
+  });
+
+  test('a cancelled or released early drag cannot restore a collapsed range', () => {
+    const { result, doc, sel } = cancelDomPointerAfterPreview();
+    result.current.handleNativeTouchMove(95, 10, doc);
+    expect(sel.toString()).toBe('winter comes');
+    result.current.handleTouchCancel();
+    sel.removeAllRanges();
+    result.current.handleNativeTouchMove(96, 10, doc);
+    expect(sel.isCollapsed).toBe(true);
+  });
+
+  test('lets a real native selection take over after pointer cancellation', () => {
+    const { result, doc, sel } = cancelDomPointerAfterPreview();
+    const text = doc.querySelector('span')!.firstChild!;
+    sel.setBaseAndExtent(text, 7, text, 12);
+    result.current.handleSelectionchange(doc, 0);
+    result.current.handleTouchEnd();
+    expect(sel.toString()).toBe('comes');
+  });
+
+  test.each([
+    'turn',
+    'cancel',
+  ])('discards a preview after pointer cancellation and a real %s', (outcome) => {
+    const { result, doc, sel, highlights, setSelection } = cancelDomPointerAfterPreview();
+    if (outcome === 'cancel') result.current.handleTouchCancel();
+    else setLayeredTurnTouchClaimed('book-1', true);
+    result.current.handleNativeTouchMove(95, 10, doc);
+    result.current.handleTouchEnd();
+    expect(sel.isCollapsed).toBe(true);
+    expect(highlights.size).toBe(0);
+    expect(setSelection).not.toHaveBeenCalled();
+  });
+
   test('a held pointer can extend the word', () => {
     const { result, doc, sel } = start();
     const win = doc.defaultView as Window & typeof globalThis;
@@ -391,6 +460,51 @@ describe('Android paginated selection dismissal', () => {
 
   const primary = (doc: Document, pointerType = 'touch') =>
     ({ pointerType, isPrimary: true, button: 0, target: doc.body }) as unknown as PointerEvent;
+
+  test.each([
+    'touch',
+    'pen',
+  ])('a %s dismissal skips lookup through compatibility mouse events', async (kind) => {
+    const { doc, index } = makeSelectedPage('word');
+    h.contents = [{ doc, index }];
+    h.view.deselect.mockImplementationOnce(() => doc.getSelection()!.removeAllRanges());
+    const { result, dismissForNewPress } = setup();
+    const previous = useLearningUiStore.getState().tapToLookup;
+    const lookup = vi.spyOn(tapLookup, 'resolveTapLookupAtPoint').mockReturnValue(null);
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    useLearningUiStore.setState({ tapToLookup: true });
+    try {
+      const ev = {
+        ...primary(doc, kind),
+        target: doc.querySelector('span'),
+        currentTarget: doc,
+        clientX: 400,
+        clientY: 100,
+        detail: 1,
+      } as unknown as PointerEvent;
+      const tap = async () => {
+        result.current.handlePointerDown(doc, index, ev);
+        result.current.handleTouchStart();
+        await result.current.handlePointerUp(doc, index, ev);
+        result.current.handleTouchEnd();
+        handleMousedown('book-1', ev);
+        handleMouseup('book-1', ev);
+        handleClick('book-1', { current: true }, false, ev);
+      };
+      await tap();
+      expect(dismissForNewPress).toHaveBeenCalledOnce();
+      expect(lookup).not.toHaveBeenCalled();
+      expect(post.mock.calls.some(([message]) => message.type === 'iframe-single-click')).toBe(
+        false,
+      );
+      await tap();
+      expect(lookup).toHaveBeenCalledOnce();
+    } finally {
+      useLearningUiStore.setState({ tapToLookup: previous });
+      lookup.mockRestore();
+      post.mockRestore();
+    }
+  });
 
   test.each([
     'touch',

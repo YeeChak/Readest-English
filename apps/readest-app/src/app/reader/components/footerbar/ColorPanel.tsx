@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PiSun, PiMoon } from 'react-icons/pi';
 import { TbSunMoon } from 'react-icons/tb';
 import { MdOutlineSensors } from 'react-icons/md';
@@ -51,17 +51,7 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
     settings.screenBrightness >= 0 ? settings.screenBrightness : SCREEN_BRIGHTNESS_LIMITS.DEFAULT,
   );
 
-  useEffect(() => {
-    if (!appService?.isMobileApp) return;
-    if (actionTab !== 'color') return;
-
-    getScreenBrightness().then((brightness) => {
-      if (brightness >= 0.0 && brightness <= 1.0) {
-        const screenBrightness = Math.round(brightness * 100);
-        setScreenBrightnessValue(screenBrightness);
-      }
-    });
-  }, [actionTab, appService, getScreenBrightness]);
+  const brightnessRevision = useRef(0);
 
   const debouncedSetScreenBrightness = useMemo(
     () =>
@@ -74,10 +64,25 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
     [envConfig, setScreenBrightness, settings.autoScreenBrightness],
   );
 
+  useEffect(() => {
+    if (!appService?.isMobileApp || actionTab !== 'color' || debouncedSetScreenBrightness.pending())
+      return;
+    const revision = brightnessRevision.current;
+    void getScreenBrightness().then((brightness) => {
+      if (revision === brightnessRevision.current && brightness >= 0 && brightness <= 1) {
+        setScreenBrightnessValue(Math.round(brightness * 100));
+      }
+    });
+    return () => {
+      brightnessRevision.current++;
+    };
+  }, [actionTab, appService?.isMobileApp, getScreenBrightness, debouncedSetScreenBrightness]);
+
   const handleScreenBrightnessChange = useCallback(
     async (value: number) => {
       if (!appService?.isMobileApp) return;
 
+      brightnessRevision.current++;
       setScreenBrightnessValue(value);
       debouncedSetScreenBrightness(value);
     },

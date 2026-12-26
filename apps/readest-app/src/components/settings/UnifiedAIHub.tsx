@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { writeTextToClipboard } from '@/utils/clipboard';
 import ThinkingSelect from '@/components/ThinkingSelect';
 import { useTranslation } from '@/hooks/useTranslation';
+import { isPublicEndpoint } from '@/services/ai/unified/publicProfile';
+import { missingPrimary } from '@/services/ai/unified/providerError';
 import {
   applyReadFrogConfigImport,
   type AIOAuthCredentials,
@@ -272,6 +274,18 @@ function ChatGPTAccount({
   );
 }
 
+function SessionAddressNotice({ address }: { address: string }) {
+  const _ = useTranslation();
+  const remember = useAIUnifiedStore((s) => s.rememberApiKeysLocally);
+  return !remember && !isPublicEndpoint(address) ? (
+    <p className='text-xs text-base-content bg-warning/20 p-2' role='status'>
+      {_(
+        'This provider address is session-only. After restarting, add it again or choose another provider.',
+      )}
+    </p>
+  ) : null;
+}
+
 function Editor({
   initial,
   isNew,
@@ -439,6 +453,7 @@ function Editor({
                 onChange={(e) => set({ ...draft, baseUrl: e.target.value })}
               />
             </label>
+            <SessionAddressNotice address={draft.baseUrl} />
             {draft.kind === 'openai-responses' && (
               <label className={field}>
                 <SettingLabel>{_('Authentication')}</SettingLabel>
@@ -852,6 +867,7 @@ export default function UnifiedAIHub({ children }: { children?: ReactNode }) {
                   </>
                 )}
               </p>
+              <SessionAddressNotice address={p.baseUrl} />
             </div>
             <div className='flex flex-wrap items-center gap-1'>
               <input
@@ -952,6 +968,11 @@ export default function UnifiedAIHub({ children }: { children?: ReactNode }) {
                 }
               >
                 <option value=''>{_('Off')}</option>
+                {r && !primary && (
+                  <option value={r.primaryProfileId} disabled>
+                    {_(missingPrimary)}
+                  </option>
+                )}
                 {s.profiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}

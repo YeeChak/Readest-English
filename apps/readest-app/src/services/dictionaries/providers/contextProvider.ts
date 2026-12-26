@@ -41,7 +41,9 @@ const getUnifiedLookupProfile = () =>
   resolveTaskProfile(useAIUnifiedStore.getState(), 'lookup')?.profile;
 
 export const isAIAvailable = (_token?: string | null): boolean =>
-  !!getUnifiedLookupProfile() || !!getContextTranslator();
+  useAIUnifiedStore.getState().routes.lookup
+    ? !!getUnifiedLookupProfile()
+    : !!getContextTranslator();
 
 const append = (parent: HTMLElement, tag: string, className: string, text: string) => {
   const el = document.createElement(tag);
@@ -174,8 +176,8 @@ export const contextProvider: DictionaryProvider = {
   async lookup(word, ctx) {
     const profile = getUnifiedLookupProfile();
     // A blocked route must not send book excerpts to a legacy cloud translator.
-    const { routes, privacyMode } = useAIUnifiedStore.getState();
-    if (!profile && routes.lookup && privacyMode === 'local-only') {
+    const { routes } = useAIUnifiedStore.getState();
+    if (!profile && routes.lookup) {
       return { ok: false, reason: 'unsupported' };
     }
     const translator = profile ? undefined : await getAITranslator('dictionary');

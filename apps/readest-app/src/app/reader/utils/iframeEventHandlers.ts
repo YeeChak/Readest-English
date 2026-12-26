@@ -30,7 +30,18 @@ if (typeof window !== 'undefined') {
   const unsubscribe = useLearningUiStore.subscribe(enable);
   enable();
 }
-let lastClickTime = 0;
+// The delayed single click also identifies the only possible first click of
+// a pair. Its lifetime ends on dispatch, cancellation or a matching click.
+const pendingClicks = new Map<
+  string,
+  {
+    time: number;
+    doc: Document;
+    pointer: string;
+    x: number;
+    y: number;
+  }
+>();
 let pressPoint: { x: number; y: number } | undefined;
 let longHoldTimeout: ReturnType<typeof setTimeout> | null = null;
 let isMouseDown = false;
@@ -227,6 +238,15 @@ const suppressDomClick = (event: MouseEvent) => {
 // Documents whose last mouse release dismissed the selection toolbar. Its click
 // still reaches highlights and links, but doesn't turn the page (#7361).
 const selectionDismissClicks = new WeakSet<EventTarget>();
+
+// A touch dismisses a range at pointerdown, before the compatibility
+// mousedown clears the mouse-only marker. Reset on the next real press if
+// the browser swallows the click after a swipe.
+const touchDismissClicks = new WeakSet<Document>();
+export const setTouchDismissClick = (doc: Document, dismissing: boolean) => {
+  if (dismissing) touchDismissClicks.add(doc);
+  else touchDismissClicks.delete(doc);
+};
 
 export const markSelectionDismissClick = (doc: Document) => {
   selectionDismissClicks.add(doc);
@@ -548,10 +568,14 @@ const isFixedLayoutScrollingY = (event: WheelEvent) => {
 };
 
 export const handleWheel = (bookKey: string, event: WheelEvent) => {
+  // Each section iframe has its own time origin. Keep the input timestamp
+  // even when a busy renderer delays delivery of the posted message.
+  const origin = event.view?.performance?.timeOrigin ?? performance.timeOrigin;
   window.postMessage(
     {
       type: 'iframe-wheel',
       bookKey,
+      timeStamp: origin + event.timeStamp,
       nativeScrollY: isFixedLayoutScrollingY(event),
       deltaMode: event.deltaMode,
       deltaX: event.deltaX,
@@ -724,11 +748,14 @@ export const handleClick = (
   // It still counts as a click, so a page turn pending from the tap before it
   // is cancelled.
   const tapped = event.target as HTMLElement | null;
+  const doc = tapped?.ownerDocument ?? document;
+  const previous = pendingClicks.get(bookKey);
+  pendingClicks.delete(bookKey);
   if (
+    (event.button === 0 && event.detail > 0 && touchDismissClicks.delete(doc)) ||
     (event.defaultPrevented && !tapped?.closest('a[href]')) ||
     tapped?.closest('button, input, select, textarea, label')
   ) {
-    lastClickTime = now;
     return;
   }
   const dismissedSelection =
@@ -765,15 +792,16 @@ export const handleClick = (
     return true;
   };
 
+  const canPair = !altKey && !doubleClickDisabled.current && !dismissedSelection;
   if (
-    !altKey &&
-    !doubleClickDisabled.current &&
-    now - lastClickTime < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS
+    canPair &&
+    previous?.doc === doc &&
+    previous.pointer === sourcePointer &&
+    now - previous.time < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS &&
+    Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= (mouse ? 6 : 24)
   ) {
-    lastClickTime = now;
     // In scroll mode several sections are on screen, each in its own iframe;
     // the window point tells the reader which one was double-clicked (#6583).
-    const doc = (event.target as Node).ownerDocument!;
     if (
       mouse &&
       prefs.desktopLookupMode === 'double-click' &&
@@ -803,8 +831,6 @@ export const handleClick = (
     return;
   }
 
-  lastClickTime = now;
-
   // A queued page turn can move the iframe before the single-click timer runs.
   const clickPoint = getWindowPoint(event, event.view);
   const postSingleClick = () => {
@@ -814,7 +840,6 @@ export const handleClick = (
     const lateLayeredClaim = layeredTurnTouchClaims.get(bookKey);
     if (lateLayeredClaim?.ended && (lateLayeredClaim.claimed || lateLayeredClaim.selecting)) {
       clearLayeredTurnTouchClaim(bookKey);
-      if (lastClickTime === now) lastClickTime = 0;
       return;
     }
     const element = event.target as HTMLElement | null;
@@ -943,11 +968,13 @@ export const handleClick = (
       '*',
     );
   };
-  if (!altKey && !doubleClickDisabled.current) {
+  if (canPair) {
+    const first = { doc, time: now, pointer: sourcePointer, x: event.clientX, y: event.clientY };
+    pendingClicks.set(bookKey, first);
     setTimeout(() => {
-      // No click came since this one. Timed from now instead, a timer the
-      // thread ran late (#8018) reads a double-click as a single one.
-      if (lastClickTime === now) postSingleClick();
+      if (pendingClicks.get(bookKey) !== first) return;
+      pendingClicks.delete(bookKey);
+      postSingleClick();
     }, DOUBLE_CLICK_INTERVAL_THRESHOLD_MS);
   } else {
     // Mouse clicks remain synchronous. A touch-synthesized click waits one

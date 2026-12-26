@@ -82,6 +82,46 @@ internal class PaperPresentation(private val cleanup: () -> Unit, private val ac
     }
 }
 
+/** Keep live captures and a bounded window for aborts arriving after upload.
+ * Only isLatest runs on the upload thread, all mutations run on the UI thread. */
+internal class PaperCaptureHistory {
+    class Request(val id: Int, val key: String) {
+        var uploadStarted = false
+    }
+
+    private val latest = ConcurrentHashMap<String, Request>()
+    private val requests = mutableMapOf<Int, Request>()
+    private val uploaded = LinkedHashSet<Request>()
+
+    fun start(id: Int, key: String): Request {
+        val request = Request(id, key)
+        latest.put(key, request)?.let { forget(it) }
+        requests[id] = request
+        return request
+    }
+
+    operator fun get(id: Int) = requests[id]
+    fun isLatest(request: Request) = latest[request.key] === request
+
+    fun rememberUpload(request: Request) {
+        if (!isLatest(request)) return
+        uploaded.add(request)
+        if (uploaded.size > 32) forget(uploaded.first())
+    }
+
+    fun forget(request: Request) {
+        latest.remove(request.key, request)
+        if (requests[request.id] === request) requests.remove(request.id)
+        uploaded.remove(request)
+    }
+
+    fun clear() {
+        latest.clear()
+        requests.clear()
+        uploaded.clear()
+    }
+}
+
 /** Lossless native pages -> resident GL textures -> native touch/vsync.
  * Only commands, page identities and completion acknowledgements cross IPC. */
 internal class NativePaperTurn(private val activity: Activity, private val webView: WebView) {
@@ -129,10 +169,8 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
     private var regionX = 0
     private val pending = LinkedHashSet<Pending>()
     private val captures = ConcurrentHashMap<Int, Pending>()
-    private val latestCapture = ConcurrentHashMap<String, Int>()
+    private val captureHistory = PaperCaptureHistory()
     private val abortedRequests = LinkedHashSet<String>()
-    private val requestKeys = LinkedHashMap<Int, String>()
-    private val uploadedRequests = LinkedHashSet<Int>()
 
     private val coverWatchdog = object : Runnable {
         override fun run() {
@@ -214,7 +252,7 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
         popup?.dismiss(); popup = null
         view?.onFailure = null; view?.dispose(); view = null
         pending.toList().forEach { it.reject(message) }
-        captures.clear(); latestCapture.clear(); requestKeys.clear(); uploadedRequests.clear()
+        captures.clear(); captureHistory.clear()
     }
 
     /** Wait for the live WebView visual state and committed window frame before handoff. */
@@ -266,7 +304,7 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
             if (active) return false
             main.removeCallbacks(coverWatchdog)
             pending.toList().filter { it !== keep }.forEach { it.resolve(JSObject().put("ready", false).put("cancelled", true)) }
-            captures.clear(); latestCapture.clear(); requestKeys.clear(); uploadedRequests.clear()
+            captures.clear(); captureHistory.clear()
             popup?.dismiss(); view?.onFailure = null; view?.dispose(); popup = null; view = null
             owner = args.owner; generation = args.generation
         }
@@ -352,13 +390,17 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
             when (args.op) {
                 "abortCapture" -> {
                     captures.remove(args.requestId)?.resolve(JSObject().put("ready", false))
-                    val key = requestKeys[args.requestId]
-                    if (key != null && uploadedRequests.contains(args.requestId)) {
-                        view?.drop(key, { latestCapture[key] == args.requestId }) {
-                            latestCapture.remove(key, args.requestId)
+                    val request = captureHistory[args.requestId]
+                    val surface = view
+                    if (request != null && request.uploadStarted && surface != null) {
+                        surface.drop(request.key, { captureHistory.isLatest(request) }) {
+                            captureHistory.forget(request)
                             p.resolve()
-                        } ?: p.resolve()
-                    } else p.resolve()
+                        }
+                    } else {
+                        if (request != null) captureHistory.forget(request)
+                        p.resolve()
+                    }
                 }
                 "cover" -> {
                     turnId = args.turnId
@@ -462,7 +504,7 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
                 }
                 "invalidate" -> {
                     captures.values.toList().forEach { it.resolve(JSObject().put("ready", false)) }
-                    captures.clear(); latestCapture.clear()
+                    captures.clear(); captureHistory.clear()
                     dirtyAfterFinish = active
                     if (!active) setCoverAlpha(0f)
                     view?.clear(active)
@@ -485,20 +527,19 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
             p.resolve(JSObject().put("ready", false)); return
         }
         captures[args.requestId] = p
-        latestCapture[args.key] = args.requestId
-        requestKeys[args.requestId] = args.key
-        while (requestKeys.size > 32) {
-            val oldest = requestKeys.keys.first()
-            requestKeys.remove(oldest); uploadedRequests.remove(oldest)
+        val request = captureHistory.start(args.requestId, args.key)
+        fun discard() {
+            captures.remove(args.requestId, p)
+            captureHistory.forget(request)
         }
         val valid = {
             p.live && owner == args.owner && generation == args.generation &&
-                latestCapture[args.key] == args.requestId &&
+                captureHistory.isLatest(request) &&
                 (!active || allowWhileActive())
         }
         presented(p) {
             if (!valid()) {
-                captures.remove(args.requestId, p)
+                discard()
                 p.resolve(JSObject().put("ready", false)); return@presented
             }
             val location = IntArray(2); webView.getLocationInWindow(location)
@@ -506,7 +547,7 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
             val x = location[0] + left
             val y = location[1] + top
             val failOrSkip = { message: String ->
-                captures.remove(args.requestId)
+                discard()
                 if (args.allowActive) {
                     if (p.live) p.resolve(JSObject().put("ready", false))
                 } else {
@@ -520,16 +561,18 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
             try {
                 PixelCopy.request(activity.window, Rect(x, y, x + w, y + h), bitmap, { result ->
                     if (!valid() || result != PixelCopy.SUCCESS) {
-                        releaseStagingBitmap(bitmap); captures.remove(args.requestId)
+                        releaseStagingBitmap(bitmap); discard()
                         if (result != PixelCopy.SUCCESS && p.live) {
                             if (args.allowActive) p.resolve(JSObject().put("ready", false))
                             else failAll("Native page PixelCopy failed: $result")
                         } else p.resolve(JSObject().put("ready", false))
                     } else {
-                      uploadedRequests.add(args.requestId)
+                      request.uploadStarted = true
                       view?.upload(args.key, bitmap, valid, ::releaseStagingBitmap) { accepted, keys, error ->
-                        captures.remove(args.requestId)
+                        captures.remove(args.requestId, p)
                         if (!p.live) return@upload
+                        if (accepted && error == null) captureHistory.rememberUpload(request)
+                        else captureHistory.forget(request)
                         if (error != null) {
                             if (args.allowActive) p.resolve(JSObject().put("ready", false))
                             else failAll(error.message ?: "Native page upload failed")
@@ -538,7 +581,7 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
                                 .put("ready", accepted)
                                 .put("keys", JSArray().apply { keys.forEach { put(it) } })
                         )
-                      } ?: run { releaseStagingBitmap(bitmap); p.resolve(JSObject().put("ready", false)) }
+                      } ?: run { releaseStagingBitmap(bitmap); discard(); p.resolve(JSObject().put("ready", false)) }
                     }
                 }, main)
             } catch (error: Exception) { releaseStagingBitmap(bitmap); failOrSkip(error.message ?: "Invalid native capture region") }
@@ -707,7 +750,7 @@ internal class NativePaperTurn(private val activity: Activity, private val webVi
         pending.toList().filter { it !== keep }.forEach { it.resolve(JSObject().put("ready", false).put("cancelled", true)) }
         captures.clear()
         popup?.dismiss(); popup = null; view?.onFailure = null; view?.dispose(); view = null
-        latestCapture.clear(); requestKeys.clear(); uploadedRequests.clear(); owner = 0
+        captureHistory.clear(); owner = 0
     }
     /** Release the scene and all outstanding native commands. */
     fun dispose() = disposeExcept(null)

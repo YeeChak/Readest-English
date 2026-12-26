@@ -250,6 +250,184 @@ it('coalesces requests then uses cached result even when budget runs out', async
   expect(mock).toHaveBeenCalledTimes(1);
   expect(store.getState().usage).toMatchObject({ cacheHits: 1, dedupHits: 1, requests: 1 });
 });
+const answer = () =>
+  Response.json({ choices: [{ message: { content: 'complete' }, finish_reason: 'stop' }] });
+const events = (...rows: object[]) =>
+  new Response(
+    rows.map((row) => 'data: ' + JSON.stringify(row) + '\n\n').join('') + 'data: [DONE]\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  );
+
+it.each([
+  'deleted',
+  'disabled',
+  'moved',
+  'rerouted',
+  'unrelated',
+])('rechecks a queued paragraph when the provider is %s', async (change) => {
+  store.setState({ maxConcurrentRequests: 1 });
+  const router = new AIRouter();
+  const subscribe = vi.spyOn(router.pool, 'subscribe');
+  let release!: () => void;
+  mock
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(answer());
+        }),
+    )
+    .mockResolvedValueOnce(answer());
+  const first = router.complete(request);
+  await vi.waitFor(() => expect(mock).toHaveBeenCalledOnce());
+  const queued = router.complete({ ...request, text: 'next' });
+  await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2));
+  const s = store.getState();
+  if (change === 'deleted') s.deleteProfile('a');
+  if (change === 'disabled') s.upsertProfile({ ...cloud, enabled: false });
+  if (change === 'moved') s.upsertProfile({ ...cloud, baseUrl: 'https://other.invalid' });
+  if (change === 'rerouted')
+    s.setTaskRoute(request.task, { primaryProfileId: 'b', fallbackChain: [] });
+  if (change === 'unrelated') s.upsertProfile({ ...cloud, id: 'unrelated' });
+  release();
+  await first;
+  if (change === 'unrelated') {
+    await expect(queued).resolves.toMatchObject({ result: 'complete' });
+    expect(mock).toHaveBeenCalledTimes(2);
+  } else {
+    await expect(queued).rejects.toThrow('AI settings changed');
+    expect(mock).toHaveBeenCalledOnce();
+  }
+});
+
+it.each([
+  'compatibility',
+  'fallback',
+])('checks the destination again before a %s request', async (mode) => {
+  store.getState().upsertProfile({ ...cloud, temperature: 0.6 });
+  mock.mockImplementationOnce(async () => {
+    if (mode === 'fallback') {
+      store.getState().upsertProfile({ ...local, enabled: false });
+      return new Response('', { status: 503 });
+    }
+    store.getState().deleteProfile('a');
+    return new Response('temperature unsupported', { status: 400 });
+  });
+  const router = new AIRouter(undefined, undefined, 0);
+  await expect(router.complete(request)).rejects.toThrow('AI settings changed');
+  expect(mock).toHaveBeenCalledOnce();
+});
+
+it.each([
+  'complete',
+  'stream',
+  'responses',
+])('never caches an explicitly truncated %s answer', async (mode) => {
+  const router = new AIRouter();
+  if (mode === 'responses') store.getState().upsertProfile({ ...cloud, kind: 'openai-responses' });
+  const partial =
+    mode === 'responses'
+      ? events(
+          { type: 'response.output_text.delta', delta: 'because' },
+          { type: 'response.incomplete', response: { status: 'incomplete' } },
+        )
+      : mode === 'stream'
+        ? events(
+            { choices: [{ delta: { content: 'because' } }] },
+            { choices: [{ finish_reason: 'length' }] },
+          )
+        : Response.json({
+            choices: [{ message: { content: 'because' }, finish_reason: 'length' }],
+          });
+  mock
+    .mockResolvedValueOnce(partial)
+    .mockResolvedValueOnce(
+      mode === 'responses' ? Response.json({ output_text: 'complete' }) : answer(),
+    );
+  await expect(router.complete({ ...request, stream: mode !== 'complete' })).rejects.toThrow(
+    'cut short',
+  );
+  expect((await router.cache.stats()).entries).toBe(0);
+  expect(await router.complete(request)).toMatchObject({ result: 'complete', cached: false });
+  expect((await router.complete(request)).cached).toBe(true);
+  expect(mock).toHaveBeenCalledTimes(2);
+});
+
+it('honors the output reservation during a compatibility retry', async () => {
+  store.setState({ profiles: [{ ...cloud, temperature: 0.6 }], dailyTokenBudget: 400 });
+  mock
+    .mockResolvedValueOnce(new Response('temperature unsupported parameter', { status: 400 }))
+    .mockResolvedValueOnce(answer());
+  await new AIRouter().complete(request);
+  const [before, after] = mock.mock.calls.map(([, init]) => JSON.parse(init.body));
+  expect(before.max_tokens).toBeGreaterThan(0);
+  expect(before.max_tokens).toBeLessThan(400);
+  expect(after.max_tokens).toBe(before.max_tokens);
+  expect(after.temperature).toBeUndefined();
+});
+
+it('does not retry without an enforced output limit', async () => {
+  store.setState({ profiles: [{ ...cloud, temperature: 0.6 }], dailyTokenBudget: 400 });
+  mock.mockResolvedValueOnce(new Response('unsupported parameter max_tokens', { status: 422 }));
+  await expect(new AIRouter().complete(request)).rejects.toThrow('cannot enforce');
+  expect(mock).toHaveBeenCalledOnce();
+});
+
+it('reserves enough room for thinking before sending and caps the total', async () => {
+  store.setState({
+    profiles: [{ ...cloud, kind: 'anthropic', thinking: 'high' }],
+    dailyTokenBudget: 400,
+  });
+  const router = new AIRouter();
+  await expect(router.complete(request)).rejects.toThrow('thinking depth');
+  expect(mock).not.toHaveBeenCalled();
+  expect(store.getState().usage.requests).toBe(0);
+  store.setState({ dailyTokenBudget: 9000 });
+  mock.mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }));
+  await router.complete(request);
+  const body = JSON.parse(mock.mock.calls[0]![1].body);
+  expect(body.max_tokens).toBeGreaterThan(body.thinking.budget_tokens);
+  expect(body.max_tokens).toBeLessThan(9000);
+});
+
+it('counts reported output including hidden reasoning against the next request', async () => {
+  store.setState({ dailyTokenBudget: 400 });
+  mock.mockResolvedValueOnce(
+    Response.json({
+      choices: [{ message: { content: 'ok' } }],
+      usage: { completion_tokens: 240 },
+    }),
+  );
+  const router = new AIRouter();
+  await router.complete(request);
+  const reserved = JSON.parse(mock.mock.calls[0]![1].body).max_tokens;
+  expect(store.getState().usage.estimatedTokens).toBe(400 - reserved + 240);
+  await expect(router.complete({ ...request, text: 'next' })).rejects.toThrow('budget');
+  expect(mock).toHaveBeenCalledOnce();
+});
+
+it('accepts a single JSON answer when requesting streaming without emitting duplicates', async () => {
+  mock.mockResolvedValueOnce(answer());
+  const chunks = [];
+  for await (const chunk of new AIRouter().stream(request)) chunks.push(chunk);
+  expect(chunks.map((c) => c.text)).toEqual(['complete', '']);
+  expect(chunks[1]).toMatchObject({ done: true, result: 'complete' });
+  expect(mock).toHaveBeenCalledOnce();
+});
+
+it.each(['empty', 'error'])('does not cache an %s JSON reply to a stream request', async (kind) => {
+  store.setState({ profiles: [cloud] });
+  mock.mockResolvedValueOnce(
+    kind === 'empty'
+      ? new Response('', { headers: { 'Content-Type': 'application/json' } })
+      : Response.json({ error: { message: 'unavailable' } }),
+  );
+  const router = new AIRouter();
+  await expect(router.complete({ ...request, stream: true })).rejects.toThrow(
+    kind === 'empty' ? 'Empty provider response' : 'Provider returned an error',
+  );
+  expect((await router.cache.stats()).entries).toBe(0);
+});
+
 it('retries 429 and 500 before fallback', async () => {
   vi.useFakeTimers();
   mock

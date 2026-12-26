@@ -108,6 +108,7 @@ export function ReadFrogSyncCard({ backend }: { backend: 'webdav' | 's3' }) {
       const app = await envConfig.getAppService();
       if (!app) throw Error(_('Storage unavailable'));
       await useVocabularyStore.getState().load(app);
+      if (useVocabularyStore.getState().loadFailed) throw Error(_('Storage unavailable'));
       if (action === 'pair' && file) {
         const p = parsePairing(await file.text());
         patch({

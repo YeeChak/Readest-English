@@ -125,6 +125,19 @@ describe('BackupWindow backup options (#7752)', () => {
     });
   });
 
+  it('marks a partial archive and offers another try', async () => {
+    mocks.saveBackupFile.mockImplementationOnce(async (...args: unknown[]) => {
+      (args[4] as (part: string) => void)('vocabulary');
+      return true;
+    });
+    await open();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create Backup' }));
+    });
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeTruthy();
+    expect(screen.queryByText('Backup completed successfully!')).toBeNull();
+  });
+
   it('drops credentials along with the settings', async () => {
     mocks.saveBackupFile.mockResolvedValue(true);
     await open();

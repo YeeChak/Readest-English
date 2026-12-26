@@ -1,5 +1,5 @@
 import { it, expect, vi, afterEach } from 'vitest';
-import { render, fireEvent, screen, cleanup } from '@testing-library/react';
+import { act, render, fireEvent, screen, cleanup } from '@testing-library/react';
 import { resolveTapLookupAtPoint } from '@/app/reader/utils/tapLookup';
 import {
   applyMasteryHighlights,
@@ -17,8 +17,13 @@ vi.mock('@/services/tts/wordPronouncer', () => ({
   cancelWordPronounce: vi.fn(),
 }));
 vi.mock('@/store/readerStore', () => ({ useReaderStore: {} }));
+const complete = vi.hoisted(() => vi.fn());
+vi.mock('@/services/ai/unified', () => ({
+  getUnifiedAIService: () => ({ router: { complete } }),
+}));
 
 afterEach(() => {
+  complete.mockReset();
   cleanup();
   vocab.setState({ entries: {} });
   prefs.setState(prefs.getInitialState());
@@ -134,6 +139,44 @@ it('reveals, previews and rates each due card once using Space and 1–4', () =>
   });
   expect(screen.getByText('Session complete')).toBeTruthy();
   expect(screen.getByText(/4 reviewed/)).toBeTruthy();
+});
+it('cancels a stale correction when editing and saves only feedback for the resubmitted answer', async () => {
+  const id = vocab.getState().ensureEntry('alpha', 'en');
+  const old = Promise.withResolvers<{ result: string }>();
+  complete.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ result: 'feedback B' });
+  render(<FsrsReviewSession />);
+  const answer = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(answer, { target: { value: 'A' } });
+  fireEvent.click(screen.getByText(/AI Coach/));
+  expect(answer.disabled).toBe(false);
+  fireEvent.change(answer, { target: { value: 'B' } });
+  expect(complete.mock.calls[0]![0].signal.aborted).toBe(true);
+  fireEvent.click(screen.getByText(/AI Coach/));
+  await screen.findByText('feedback B');
+  await act(async () => old.resolve({ result: 'feedback A' }));
+  expect(screen.queryByText('feedback A')).toBeNull();
+  fireEvent.keyDown(window, { key: ' ' });
+  fireEvent.keyDown(window, { key: '3' });
+  expect(vocab.getState().entries[id]!.reviewHistory?.[0]).toMatchObject({
+    answer: 'B',
+    feedback: 'feedback B',
+  });
+});
+it('ignores a pending correction after moving to the next card', async () => {
+  vocab.getState().ensureEntry('alpha', 'en');
+  vocab.getState().ensureEntry('beta', 'en');
+  const [first, next] = vocab.getState().getDueForReview();
+  const old = Promise.withResolvers<{ result: string }>();
+  complete.mockReturnValueOnce(old.promise);
+  render(<FsrsReviewSession />);
+  fireEvent.click(screen.getByText(/AI Coach/));
+  fireEvent.keyDown(window, { key: ' ' });
+  fireEvent.keyDown(window, { key: '3' });
+  expect(screen.getByText(next!.word)).toBeTruthy();
+  expect(complete.mock.calls[0]![0].signal.aborted).toBe(true);
+  await act(async () => old.resolve({ result: 'late correction' }));
+  expect(screen.queryByText('late correction')).toBeNull();
+  expect(vocab.getState().entries[first!.id]!.reviewHistory?.[0]?.feedback).toBe('');
 });
 it('renders learning stats and analyzes passage coverage', () => {
   const id = vocab.getState().ensureEntry('read', 'en');

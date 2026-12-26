@@ -203,19 +203,34 @@ export interface DueLimits {
   maxNew?: number;
   maxReview?: number;
 }
+function firstReviewToday(entry: VocabularyEntry, midnight: number, now: number) {
+  // The short log can drop today's first grade after 30 learning steps.
+  // History is chronological, so only walk the current day's tail.
+  const logs = entry.reviewHistory ?? entry.reviewLogs;
+  if (!logs) return;
+  let first: FsrsReviewLog | undefined;
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const log = logs[i]!;
+    if (log.review < midnight) break;
+    if (log.review <= now) first = log;
+  }
+  return first;
+}
 export function getDueQueue(entries: VocabularyEntry[], now = Date.now(), limits: DueLimits = {}) {
   const fresh: VocabularyEntry[] = [],
     due: VocabularyEntry[] = [];
   const midnight = new Date(now).setHours(0, 0, 0, 0);
   let newSlots = limits.maxNew ?? Infinity;
   let reviewSlots = limits.maxReview ?? Infinity;
+  const retries = new Set<VocabularyEntry>();
   for (const e of entries) {
     if (e.deletedAt || e.suspended) continue;
     // Count each card once per local day, even when it has multiple learning steps.
     if (limits.maxNew !== undefined || limits.maxReview !== undefined) {
-      const first = e.reviewLogs?.find((log) => log.review >= midnight && log.review <= now);
+      const first = firstReviewToday(e, midnight, now);
       if (first?.state === 'new') newSlots--;
       else if (first?.state === 'review') reviewSlots--;
+      if (first && e.fsrs && e.fsrs.state !== 'review' && e.fsrs.due <= now) retries.add(e);
     }
     if (e.fsrs && e.fsrs.due > now) continue;
     if (!e.fsrs || e.fsrs.state === 'new') {
@@ -226,11 +241,6 @@ export function getDueQueue(entries: VocabularyEntry[], now = Date.now(), limits
   fresh.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   // Once started, don't block a same-day retry behind the daily limit.
   return due
-    .filter(
-      (e) =>
-        (e.reviewLogs?.some((log) => log.review >= midnight && log.review <= now) &&
-          e.fsrs!.state !== 'review') ||
-        reviewSlots-- > 0,
-    )
+    .filter((e) => retries.has(e) || reviewSlots-- > 0)
     .concat(fresh.slice(0, Math.max(0, newSlots)));
 }

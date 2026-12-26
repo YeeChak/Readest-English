@@ -43,6 +43,53 @@ it('leaves live marks and the vocabulary index alone on lookups and metadata edi
   expect(mark(doc)).toBe(original);
 });
 
+it('updates levels in place and defers structural edits until selection ends', () => {
+  vi.useFakeTimers();
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  try {
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = '<p>this</p><p>different again</p>';
+    pages.push(doc);
+    vocab.getState().importWords([
+      { word: 'this', lang: 'en', state: 'learning' },
+      { word: 'different', lang: 'en', state: 'learning' },
+    ]);
+    prefs.setState({ masteryUnderlineMode: 'underline' });
+    const original = mark(doc)!.firstChild!;
+    const range = doc.createRange();
+    range.selectNodeContents(original);
+    const copy = range.cloneRange();
+    const selection = doc.getSelection()!;
+    selection.addRange(range);
+    const scan = vi.spyOn(doc, 'createTreeWalker');
+    vocab.getState().setMasteryLevel('en:different', 'familiar');
+    expect(doc.querySelector('[data-rd-mastery=familiar]')?.textContent).toBe('different');
+    expect(scan).not.toHaveBeenCalledWith(doc.body, NodeFilter.SHOW_TEXT);
+    vocab.getState().remove('en:this');
+    vocab.getState().importWords([{ word: 'again', lang: 'en', state: 'learning' }]);
+    expect(original.isConnected).toBe(true);
+    expect(copy.toString()).toBe('this');
+    expect(selection.toString()).toBe('this');
+    selection.removeAllRanges();
+    doc.dispatchEvent(new Event('selectionchange'));
+    // Blink replaces handles with a transient empty selection.
+    selection.addRange(copy);
+    vi.advanceTimersByTime(150);
+    expect(selection.toString()).toBe('this');
+    selection.removeAllRanges();
+    doc.dispatchEvent(new Event('selectionchange'));
+    vi.advanceTimersByTime(150);
+    expect(Array.from(doc.querySelectorAll('span'), (s) => s.textContent)).toEqual([
+      'different',
+      'again',
+    ]);
+  } finally {
+    frame.remove();
+    vi.useRealTimers();
+  }
+});
+
 it('retains the last visible language variant and restores the preceding one after deletion', () => {
   const doc = page('<p>Read</p><p>again.</p>');
   const other = page('<p>Reader again.</p><a>Read</a>');

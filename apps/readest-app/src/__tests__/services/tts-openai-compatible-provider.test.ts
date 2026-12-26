@@ -14,6 +14,7 @@ import {
   SpeechSynthesisPermanentError,
 } from '@/services/tts/providers/types';
 import type { CustomTTSService } from '@/types/customTTS';
+import { CachingProvider, type TTSCacheEntry } from '@/services/tts/providers/cache';
 
 const service = (overrides: Partial<CustomTTSService> = {}): CustomTTSService => ({
   id: 's1',
@@ -306,6 +307,44 @@ describe('OpenAICompatibleSpeechProvider', () => {
     const pending = provider.synthesize(req('s1:nova'), live.signal);
     live.abort();
     await expect(pending).rejects.toThrow('Aborted');
+  });
+
+  it('cancels queued audio after a model edit and leaves the original cache clean', async () => {
+    services = [service({ maxConcurrency: 1, model: 'A' })];
+    const gate = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(gate.promise).mockImplementation(async () => audioResponse([1]));
+    const data = new Map<string, TTSCacheEntry>();
+    const cache = {
+      get: async (key: string) => data.get(key) ?? null,
+      put: async (key: string, entry: TTSCacheEntry) => {
+        data.set(key, entry);
+      },
+    };
+    const cached = new CachingProvider(provider, cache);
+    const signal = new AbortController().signal;
+    const second = req('s1:nova', 'queued');
+    const pending = Promise.allSettled([
+      cached.synthesize(req('s1:nova', 'blocker'), signal),
+      cached.synthesize(second, signal),
+    ]);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    services = [service({ maxConcurrency: 1, model: 'B' })];
+    gate.resolve(audioResponse([1]));
+    expect(await pending).toMatchObject([
+      { status: 'rejected', reason: { name: 'AbortError' } },
+      { status: 'rejected', reason: { name: 'AbortError' } },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(data.size).toBe(0);
+    services = [service({ maxConcurrency: 1, model: 'A' })];
+    const reopened = new CachingProvider(new OpenAICompatibleSpeechProvider(() => services), cache);
+    await reopened.synthesize(second, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toMatchObject({
+      model: 'A',
+      input: 'queued',
+    });
+    expect(data.size).toBe(1);
   });
 
   it('scopes the audio cache to the settings that change the audio', () => {

@@ -207,3 +207,105 @@ test('store acknowledges only durable snapshots and retains newer edits', async 
   await useFileSyncStore.getState().flushEntities(provider, {}, read, async () => {});
   expect(useFileSyncStore.getState().outboxPendingCount).toBe(0);
 });
+
+test('a truncated local file cannot replace a healthy remote dictionary index', async () => {
+  const { provider, files, put } = backend();
+  const index = (size: number) => ({
+    d: {
+      contentId: 'd',
+      name: 'Demo',
+      updatedAt: 1,
+      files: [{ filename: 'test.mdx', size }],
+    },
+  });
+  await syncDictionariesViaFileSync(provider, index(1024));
+  const before = new Map(files);
+  const head = provider.head;
+  provider.head = async (path) => (path.endsWith('test.mdx') ? { size: 1024 } : head(path));
+  put.mockClear();
+  // With matching timestamps the shorter file's size sorts later in JSON.
+  await expect(
+    syncDictionariesViaFileSync(provider, index(4), {
+      strategy: 'send',
+      uploadDictionaryFiles: true,
+      dictionarySize: async () => 4,
+    }),
+  ).rejects.toThrow('mismatch');
+  expect(put).not.toHaveBeenCalled();
+  expect(files).toEqual(before);
+});
+
+test('uploads a missing dictionary once and checks its size again on a manifest hit', async () => {
+  const { provider, put } = backend();
+  const dictionaries = {
+    d: {
+      contentId: 'd',
+      name: 'Demo',
+      updatedAt: 1,
+      files: [{ filename: 'test.mdx', size: 4 }],
+    },
+  };
+  const ctx = {
+    uploadDictionaryFiles: true,
+    dictionarySize: vi.fn(async () => 4),
+    readDictionary: vi.fn(async () => new ArrayBuffer(4)),
+  };
+  await syncDictionariesViaFileSync(provider, dictionaries, ctx);
+  expect(put.mock.calls.filter(([path]) => path.endsWith('test.mdx'))).toHaveLength(1);
+  expect(ctx.readDictionary).toHaveBeenCalledTimes(1);
+  put.mockClear();
+  ctx.dictionarySize.mockResolvedValue(2);
+  await expect(syncDictionariesViaFileSync(provider, dictionaries, ctx)).rejects.toThrow(
+    'mismatch',
+  );
+  expect(put).not.toHaveBeenCalled();
+  expect(ctx.readDictionary).toHaveBeenCalledTimes(1);
+});
+
+test('a matching dictionary is checked by size without reading its binary', async () => {
+  const { provider } = backend();
+  const dictionaries = {
+    d: {
+      contentId: 'd',
+      updatedAt: 1,
+      name: 'Demo',
+      files: [{ filename: 'test.mdx', size: 1024 }],
+    },
+  };
+  const readDictionary = vi.fn();
+  provider.head = vi.fn(async (p: string) => (p.endsWith('test.mdx') ? { size: 1024 } : null));
+  await syncDictionariesViaFileSync(provider, dictionaries, {
+    uploadDictionaryFiles: true,
+    readDictionary,
+    dictionarySize: async () => 1024,
+  });
+  expect(readDictionary).not.toHaveBeenCalled();
+  expect(provider.readBinary).not.toHaveBeenCalled();
+});
+test.each([
+  'send',
+  'receive',
+] as const)('reports truncated dictionary files on %s', async (strategy) => {
+  const { provider } = backend();
+  const dictionaries = {
+    d: {
+      contentId: 'd',
+      updatedAt: 1,
+      name: 'Demo',
+      files: [{ filename: 'test.mdx', size: 1024 }],
+    },
+  };
+  const onStatus = vi.fn();
+  provider.head = vi.fn(async (p: string) =>
+    p.endsWith('test.mdx') ? { size: strategy === 'send' ? 4 : 1024 } : null,
+  );
+  await expect(
+    syncDictionariesViaFileSync(provider, dictionaries, {
+      strategy,
+      uploadDictionaryFiles: true,
+      onStatus,
+      dictionarySize: async () => (strategy === 'receive' ? 4 : 1024),
+    }),
+  ).rejects.toThrow('mismatch');
+  expect(onStatus).toHaveBeenLastCalledWith('dictionaries', 'error');
+});

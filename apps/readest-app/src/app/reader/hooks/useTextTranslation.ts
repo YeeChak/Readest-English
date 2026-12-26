@@ -1,4 +1,5 @@
 import { getUnifiedAIService, PretranslationQueue, useAIUnifiedStore } from '@/services/ai/unified';
+import { AIRequestError } from '@/services/ai/unified/providerError';
 import { useCallback, useEffect, useEffectEvent, useRef } from 'react';
 import { FoliateView } from '@/types/view';
 import { UseTranslatorOptions } from '@/services/translators';
@@ -9,7 +10,6 @@ import { useTranslator } from '@/hooks/useTranslator';
 import { useTranslation } from '@/hooks/useTranslation';
 import { eventDispatcher } from '@/utils/event';
 import { walkTextNodes } from '@/utils/walk';
-import { debounce } from '@/utils/debounce';
 import { isSameLang } from '@/utils/lang';
 import { getLocale } from '@/utils/misc';
 import { getDirFromLanguage } from '@/utils/rtl';
@@ -279,6 +279,7 @@ export function useTextTranslation(
   const activeTranslations = useRef(0);
   // A reset starts a fresh queue while its previous requests can still resolve.
   const translationGeneration = useRef(0);
+  const lastAIError = useRef<string | undefined>(undefined);
   const viewport = useRef<AbortController | null>(null);
   const cancelViewport = useCallback(() => {
     viewport.current?.abort();
@@ -422,7 +423,7 @@ export function useTextTranslation(
   };
 
   const scheduleTranslation = (el: HTMLElement) => {
-    if (!enabled.current) return;
+    if (!mountedRef.current || !enabled.current) return;
     if (el.classList.contains('translation-target')) return;
     if (el.querySelector('.translation-target')) return;
     if (scheduledTranslations.current.has(el)) return;
@@ -513,6 +514,7 @@ export function useTextTranslation(
             ]
           : await translate(useMarkup ? markupChunks : [text]);
       if (!mountedRef.current || generation !== translationGeneration.current) return;
+      lastAIError.current = undefined;
       const joined = translated.join('');
       // A plain-text reply is drawn as text; one that came back HTML-encoded
       // (`c&#39;est`) is decoded first.
@@ -559,7 +561,17 @@ export function useTextTranslation(
         eventDispatcher.dispatch('translation-inserted', { bookKey, element: el });
       });
     } catch (err) {
-      if (!(err instanceof Error && err.name === 'AbortError'))
+      if (err instanceof AIRequestError) {
+        if (
+          mountedRef.current &&
+          enabled.current &&
+          generation === translationGeneration.current &&
+          lastAIError.current !== err.message
+        ) {
+          lastAIError.current = err.message;
+          eventDispatcher.dispatch('hint', { bookKey, message: _(err.message) });
+        }
+      } else if (!(err instanceof Error && err.name === 'AbortError'))
         console.warn('Translation failed:', err);
     } finally {
       if (!pendingDOMUpdate) scheduled.delete(el);
@@ -589,6 +601,7 @@ export function useTextTranslation(
   };
 
   const scheduleTranslationInRange = (range: Range) => {
+    if (!mountedRef.current || !enabled.current) return;
     // Indexed across every loaded section, so near a section's end the window
     // reaches the start of the next one before it is read or shown.
     const nodes = allTextNodes.current;
@@ -613,10 +626,9 @@ export function useTextTranslation(
       .forEach(scheduleTranslation);
   };
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const translateInRange = useCallback(debounce(scheduleTranslationInRange, 500), [
-    scheduleTranslationInRange,
-  ]);
+  const translateInRange = useEffectEvent((range: Range) => {
+    if (progress?.range === range) scheduleTranslationInRange(range);
+  });
 
   const handlePlaybackPosition = useEffectEvent((event: CustomEvent) => {
     const detail = event.detail as { bookKey: string; playbackRange?: Range };
@@ -639,12 +651,11 @@ export function useTextTranslation(
   }, [view]);
 
   useEffect(() => {
-    if (enabled.current && progress) {
-      const { range } = progress;
-      translateInRange(range);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress, prefetch, translationEnabled, provider, targetLang]);
+    if (!view || !translationEnabled || !progress?.range) return;
+    const { range } = progress;
+    const timer = setTimeout(() => translateInRange(range), 500);
+    return () => clearTimeout(timer);
+  }, [bookKey, view, progress, prefetch, translationEnabled, provider, targetLang, promptId]);
 
   useEffect(() => {
     const previous = translationRef.current;
@@ -718,6 +729,8 @@ export function useTextTranslation(
       observerRefs.current.forEach((observer) => observer.disconnect());
       observerRefs.current = [];
       translatedElements.current = [];
+      allTextNodes.current = [];
+      lastAIError.current = undefined;
       cancelViewport();
       translationGeneration.current++;
       translationQueue.current = [];
@@ -735,5 +748,5 @@ export function useTextTranslation(
       setIsLoading(bookKey, false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
+  }, [view, bookKey]);
 }

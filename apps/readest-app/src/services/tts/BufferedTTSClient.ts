@@ -644,7 +644,15 @@ export class BufferedTTSClient implements TTSClient {
   }
 
   #preparedKey(req: SpeechSynthesisRequest, rate: number): string {
-    return JSON.stringify([req.lang, req.voice, req.pitch, req.text, rate]);
+    // A service edit can keep the same voice id while changing the audio.
+    return JSON.stringify([
+      req.lang,
+      req.voice,
+      req.pitch,
+      req.text,
+      rate,
+      this.provider.cacheScope?.(req),
+    ]);
   }
 
   // Prepare a preloaded paragraph's first sentence now, so the paragraph

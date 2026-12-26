@@ -28,6 +28,7 @@ import {
   getContextTranslator,
 } from '@/services/dictionaries/providers/contextProvider';
 import { xrayProvider } from '@/services/dictionaries/providers/xrayProvider';
+import { useAIUnifiedStore } from '@/store/aiUnifiedStore';
 import { useXRayStore } from '@/services/xray/xrayService';
 import { getLLMTranslators } from '@/store/customTranslatorStore';
 import Select from '@/components/Select';
@@ -71,8 +72,20 @@ const fullResolutionSrc = (image: HTMLImageElement | null) => {
   if (!image) return null;
   const wrapper = image.closest('a') ?? image.parentElement;
   const twins = wrapper ? [...wrapper.querySelectorAll('img')] : [];
-  const largest = twins.reduce((a, b) => (b.naturalWidth > a.naturalWidth ? b : a), image);
-  return largest.getAttribute('src');
+  if (twins.length === 2) {
+    const twin = twins.find((candidate) => candidate !== image);
+    if (twin && twin.naturalWidth > image.naturalWidth) {
+      const style = twin.ownerDocument.defaultView?.getComputedStyle(twin);
+      if (
+        twin.hidden ||
+        twin.style.display === 'none' ||
+        style?.display === 'none' ||
+        style?.visibility === 'hidden'
+      )
+        return twin.getAttribute('src') ?? image.getAttribute('src');
+    }
+  }
+  return image.getAttribute('src');
 };
 
 /**
@@ -184,6 +197,7 @@ export interface DictionaryResultsState {
   resolveWebSearchUrl: (id: string) => string | undefined;
   onWebSearchClickTauri: (e: React.MouseEvent<HTMLAnchorElement>, id: string) => void;
   noProvidersAtAll: boolean;
+  retryLookup?: () => void;
   /** The book the X-Ray alone was asked about. */
   xrayBookKey?: string;
   /** Ask the context dictionary card again with another AI translator (#7669). */
@@ -423,7 +437,8 @@ export function useDictionaryResults({
   const langCode = typeof lang === 'string' ? lang : Array.isArray(lang) ? lang[0] : undefined;
   // The X-Ray alone looks again when the book's X-Ray grows.
   const xrayRevision = useXRayStore((s) => (xrayOnly ? s.revision : 0));
-  const loadKey = `${currentWord}::${langCode || ''}::${xrayRevision}`;
+  const [retry, setRetry] = useState(0);
+  const loadKey = `${currentWord}::${langCode || ''}::${xrayRevision}::${retry}`;
   const speakWord = useCallback(() => {
     // Warm the audio context synchronously inside the click gesture; the
     // synth/play happens after a network await, outside the gesture window.
@@ -721,6 +736,7 @@ export function useDictionaryResults({
     resolveWebSearchUrl,
     onWebSearchClickTauri,
     noProvidersAtAll,
+    retryLookup: () => setRetry((n) => n + 1),
     xrayBookKey: xrayOnly ? selection?.bookKey : undefined,
     setContextTranslator,
     fontScale: settings.fontScale ?? 1,
@@ -983,6 +999,7 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
   resolveWebSearchUrl,
   onWebSearchClickTauri,
   noProvidersAtAll,
+  retryLookup,
   xrayBookKey,
   currentWord,
   setContextTranslator,
@@ -996,7 +1013,11 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
   const xrayEnabled = useFeatureEnabled('xray');
   const mirror = (dir ?? getDirFromUILanguage()) === 'rtl';
   const safeAreaInsets = useThemeStore((s) => s.safeAreaInsets);
-  const contextTranslators = getLLMTranslators();
+  const unifiedLookup = useAIUnifiedStore((s) => !!s.routes.lookup);
+  const contextTranslators = unifiedLookup ? [] : getLLMTranslators();
+  const noResult = !visibleDefinitionProviders.length && !webSearchProviders.length;
+  const failed = noResult && Object.values(cards).some((card) => card.state === 'error');
+  const unavailable = noResult && Object.values(cards).some((card) => card.state === 'unsupported');
   const [chosenId, setChosenId] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const context = visibleDefinitionProviders.find((p) => p.id === BUILTIN_PROVIDER_IDS.context);
@@ -1188,7 +1209,7 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
                           className='not-eink:opacity-60 focus-visible:ring-base-content/15 -ms-3 h-6 min-h-6 text-xs focus-visible:ring-2'
                         />
                       ) : (
-                        (!isContext || expanded) && (
+                        (!isContext || expanded || unifiedLookup) && (
                           <span className='not-eink:opacity-60 text-xs'>{labelFor(p)}</span>
                         )
                       )}
@@ -1248,6 +1269,22 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
           </div>
         ) : xrayEnabled && xrayBookKey && !definitionsSection ? (
           <XRayStatus bookKey={xrayBookKey} word={currentWord} />
+        ) : noResult ? (
+          <div
+            className='flex flex-col items-center gap-2 px-4 py-6 text-center text-sm'
+            role='status'
+          >
+            {failed
+              ? _('Dictionary lookup failed.')
+              : unavailable
+                ? _('Dictionary unavailable for this lookup.')
+                : _('No matching entry found.')}
+            {failed && retryLookup && (
+              <button type='button' className='btn btn-sm btn-ghost' onClick={retryLookup}>
+                {_('Try Again')}
+              </button>
+            )}
+          </div>
         ) : webSearchFirst ? (
           <>
             {webSearchSection}

@@ -2,8 +2,10 @@ import { useVocabularyStore } from '@/store/vocabularyStore';
 import { vocabularyLang } from '@/services/vocabulary/entry';
 import SyntaxAnalysisView from './SyntaxAnalysisView';
 import ThinkingDisclosure from './ThinkingDisclosure';
+import { AIRequestError, missingPrimary } from '@/services/ai/unified/providerError';
 import {
   getUnifiedAIService,
+  isPrimaryMissing,
   resolveEffectiveTargetLang,
   resolveTaskProfile,
   resolveThinkingLevel,
@@ -106,6 +108,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   const routed = useAIUnifiedStore(useShallow((s) => resolveTaskProfile(s, 'translate_selection')));
   const selectionModel = routed && `${routed.profile.name} · ${routed.model}`;
   const selectionReady = !!selectionModel;
+  const missing = useAIUnifiedStore((s) => isPrimaryMissing(s, 'translate_selection'));
   const selectionRoute = useAIUnifiedStore((s) => s.routes.translate_selection);
   const providerThinking = routed?.profile.thinking;
   const effectiveSelectionThinking = resolveThinkingLevel(
@@ -119,9 +122,9 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
     if (saved === 'deepl' && isTauriAppPlatform()) {
       const bookProvider = getViewSettings(bookKey)?.translationProvider;
       if (bookProvider && bookProvider !== 'deepl' && bookProvider !== 'azure') return bookProvider;
-      return selectionReady ? 'unified-ai' : 'azure';
+      return selectionReady || missing ? 'unified-ai' : 'azure';
     }
-    return selectionReady ? 'unified-ai' : saved;
+    return selectionReady || missing ? 'unified-ai' : saved;
   });
   const [translation, setTranslation] = useState<string | null>(null);
   const [reasoning, setReasoning] = useState('');
@@ -225,6 +228,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
       try {
         if (provider !== 'unified-ai' && translator?.name !== provider)
           throw Error(_('No translation available.'));
+        if (provider === 'unified-ai' && missing) throw new AIRequestError(missingPrimary);
         if (provider === 'unified-ai' && !selectionReady)
           throw Error(_('Configure Selection Translation in AI Settings.'));
         const input = text.replaceAll('\n', '').trim();
@@ -269,7 +273,13 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
       } catch (err) {
         if (c.signal.aborted) return;
         setError(_('Unable to fetch the translation. Try again later.'));
-        setErrorDetail(err instanceof Error ? err.message : String(err));
+        setErrorDetail(
+          err instanceof AIRequestError
+            ? _(err.message)
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        );
       } finally {
         if (!c.signal.aborted) setLoading(false);
       }
@@ -405,6 +415,11 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
                     <p className='text-base text-red-600'>{error}</p>
                     {errorDetail && (
                       <p className='mt-1 break-words text-xs text-base-content/60'>{errorDetail}</p>
+                    )}
+                    {translation && (
+                      <p dir='auto' className='mt-1 text-base'>
+                        {translation}
+                      </p>
                     )}
                   </div>
                 ) : (

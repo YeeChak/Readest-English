@@ -11,7 +11,8 @@ interface VocabularyFile {
 
 export const parseVocabularyFile = (text: string): VocabularyEntry[] => {
   const data = JSON.parse(text) as Partial<VocabularyFile>;
-  return Array.isArray(data.entries) ? data.entries : [];
+  if (!Array.isArray(data?.entries)) throw new SyntaxError('Invalid vocabulary file');
+  return data.entries;
 };
 
 export const serializeVocabulary = (entries: VocabularyEntry[]): string =>

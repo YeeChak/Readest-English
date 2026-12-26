@@ -12,14 +12,15 @@ import { getBookDirOfPath, getLibraryFilename, getLocalBookFilename } from '@/ut
 import { stampBookConfigSchema } from '@/utils/serializer';
 import { configureZip } from '@/utils/zip';
 import { mergeEntries } from '@/services/vocabulary/entry';
+import type { VocabularyEntry } from '@/services/vocabulary/types';
+import { incomingNoteWins } from '@/utils/booknoteStamp';
 import {
   VOCABULARY_FILENAME,
   parseVocabularyFile,
   readVocabularyFile,
   serializeVocabulary,
-  writeVocabularyFile,
 } from '@/services/vocabulary/persistence';
-import { useVocabularyStore } from '@/store/vocabularyStore';
+import { persistVocabularyRestore, useVocabularyStore } from '@/store/vocabularyStore';
 import { hasCustomHeaders } from '@/utils/customHeaders';
 
 /** Book file extensions for identifying book files in backup directories. */
@@ -34,7 +35,9 @@ export const STATISTICS_BACKUP_FILENAME = 'statistics.json';
 /**
  * Options controlling what a backup zip includes.
  */
+export type BackupPart = 'settings' | 'statistics' | 'vocabulary' | 'books';
 export interface BackupOptions {
+  onSkipped?: (part: BackupPart) => void;
   /**
    * Include account credentials (sync tokens, passwords, API keys) in the
    * settings snapshot. The backup zip is unencrypted, so this is opt-in and
@@ -325,11 +328,13 @@ export function mergeBookConfigs(
   current: Partial<BookConfig>,
   backup: Partial<BookConfig>,
 ): Partial<BookConfig> {
-  const currentPage = current.progress?.[0] ?? 0;
-  const backupPage = backup.progress?.[0] ?? 0;
-
-  // Use the config with higher progress as base
-  const base = backupPage > currentPage ? { ...backup } : { ...current };
+  const fraction = (p: BookConfig['progress']) =>
+    p && p[1] > 0 && p[0] >= 0 && p[0] <= p[1] ? p[0] / p[1] : 0;
+  // Older editions can have a different total for the same book.
+  const preferBackup =
+    fraction(backup.progress) > fraction(current.progress) ||
+    (!current.location && !fraction(current.progress) && !!backup.location);
+  const base = preferBackup ? { ...backup } : { ...current };
 
   // Merge booknotes from both configs
   const noteMap = new Map<string, BookNote>();
@@ -338,7 +343,7 @@ export function mergeBookConfigs(
   }
   for (const note of backup.booknotes ?? []) {
     const existing = noteMap.get(note.id);
-    if (!existing || (note.updatedAt || 0) > (existing.updatedAt || 0)) {
+    if (!existing || incomingNoteWins(existing, note)) {
       noteMap.set(note.id, note);
     }
   }
@@ -452,6 +457,7 @@ async function collectBackupEntries(
     } catch (error) {
       // Settings are the whole backup without the library: never save an empty zip.
       if (!includeLibrary) throw error;
+      options.onSkipped?.('settings');
       console.warn('Skipping settings backup:', error);
     }
   }
@@ -467,6 +473,7 @@ async function collectBackupEntries(
       content: JSON.stringify({ books: statBooks, events }),
     });
   } catch (error) {
+    options.onSkipped?.('statistics');
     console.warn('Skipping statistics backup:', error);
   }
 
@@ -479,6 +486,7 @@ async function collectBackupEntries(
       texts.push({ name: VOCABULARY_FILENAME, content: serializeVocabulary(entries) });
     }
   } catch (error) {
+    options.onSkipped?.('vocabulary');
     console.warn('Skipping vocabulary backup:', error);
   }
 
@@ -546,6 +554,7 @@ export async function addBackupEntriesToZip(
       const data = new Uint8Array(content as ArrayBuffer);
       await writer.add(entryName, new Uint8ArrayReader(data), { level: 0 });
     } catch (error) {
+      options.onSkipped?.('books');
       console.warn(`Skipping file ${file.path}:`, error);
     }
   }
@@ -679,6 +688,7 @@ async function restoreLibraryEntries(
   fileEntries: FileEntry[],
   libraryEntry: FileEntry,
   source: string | undefined,
+  skipped: Set<BackupPart>,
   onProgress?: ProgressCallback,
 ): Promise<{ booksAdded: number; booksUpdated: number }> {
   const { Uint8ArrayWriter } = await import('@zip.js/zip.js');
@@ -686,7 +696,7 @@ async function restoreLibraryEntries(
   const backupBooks: Book[] = JSON.parse(new TextDecoder().decode(libraryData));
 
   // Load current library
-  const currentBooks = await appService.loadLibraryBooks();
+  const currentBooks = (await appService.loadLibraryBooks()).map((book) => ({ ...book }));
 
   const currentBooksMap = new Map<string, Book>();
   for (const book of currentBooks) {
@@ -696,10 +706,14 @@ async function restoreLibraryEntries(
   // Collect orphan hash directories: in zip but not in library.json
   const backupHashes = new Set(backupBooks.map((b) => b.hash));
   const orphanHashes = new Set<string>();
+  const byDirectory = new Map<string, FileEntry[]>();
   for (const entry of fileEntries) {
     const slashIdx = entry.filename.indexOf('/');
     if (slashIdx < 0) continue;
     const dir = entry.filename.slice(0, slashIdx);
+    const entries = byDirectory.get(dir);
+    if (entries) entries.push(entry);
+    else byDirectory.set(dir, [entry]);
     if (dir && !backupHashes.has(dir)) {
       orphanHashes.add(dir);
     }
@@ -720,7 +734,7 @@ async function restoreLibraryEntries(
     const bookDir = backupBook.hash;
 
     // Get all file entries for this book's directory
-    const bookFileEntries = fileEntries.filter((e) => e.filename.startsWith(`${bookDir}/`));
+    const bookFileEntries = byDirectory.get(bookDir) ?? [];
 
     if (existingBook) {
       // Update: override book file and cover, merge config
@@ -754,7 +768,7 @@ async function restoreLibraryEntries(
   for (const hash of orphanHashes) {
     const existingBook = currentBooksMap.get(hash);
     if (existingBook && !existingBook.deletedAt) continue;
-    const orphanEntries = fileEntries.filter((e) => e.filename.startsWith(`${hash}/`));
+    const orphanEntries = byDirectory.get(hash) ?? [];
     // Find the book file by extension
     const bookEntry = orphanEntries.find((e) => {
       const ext = e.filename.split('.').pop()?.toLowerCase() ?? '';
@@ -779,11 +793,18 @@ async function restoreLibraryEntries(
     tick(entry.filename);
     const data = await entry.getData!(new Uint8ArrayWriter());
     let currentConfig: Partial<BookConfig> = {};
+    let str: string | undefined;
     try {
-      const str = (await appService.readFile(entry.filename, 'Books', 'text')) as string;
-      currentConfig = JSON.parse(str);
-    } catch {
-      /* use empty config if current doesn't exist */
+      str = (await appService.readFile(entry.filename, 'Books', 'text')) as string;
+    } catch (error) {
+      // Stop before extracting or writing anything if the local copy could not be read.
+      if (await appService.exists(entry.filename, 'Books')) throw error;
+    }
+    if (str !== undefined) {
+      const parsed = JSON.parse(str);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        throw new Error('Invalid local book configuration');
+      currentConfig = parsed;
     }
     const backupConfig: Partial<BookConfig> = JSON.parse(new TextDecoder().decode(data));
     const mergedConfig = mergeBookConfigs(currentConfig, backupConfig);
@@ -808,6 +829,7 @@ async function restoreLibraryEntries(
         booksAdded++;
       }
     } catch (error) {
+      skipped.add('books');
       console.warn(`Failed to import orphan book from ${bookEntry.filename}:`, error);
     }
   }
@@ -842,101 +864,128 @@ export async function restoreFromBackupZip(
   booksUpdated: number;
   libraryRestored: boolean;
   settingsRestored: boolean;
+  skipped?: BackupPart[];
 }> {
+  const skipped = new Set<BackupPart>();
   await configureZip();
   const { BlobReader, ZipReader, Uint8ArrayWriter } = await import('@zip.js/zip.js');
 
   const reader = new ZipReader(new BlobReader(zipBlob));
-  const entries = await reader.getEntries();
+  try {
+    const entries = await reader.getEntries();
 
-  // Validate structure
-  const entryNames = entries.map((e) => e.filename);
-  if (!validateBackupStructure(entryNames)) {
+    // Validate structure
+    const entryNames = entries.map((e) => e.filename);
+    if (!validateBackupStructure(entryNames)) {
+      throw new Error('Invalid backup file: missing library.json and settings.json');
+    }
+
+    // Filter to file entries only (directories don't have getData)
+    const fileEntries = entries.filter((e) => !e.directory);
+
+    // A backup may hold the library, the settings, or both (#7752).
+    let booksAdded = 0;
+    let booksUpdated = 0;
+    const libraryEntry = fileEntries.find((e) => e.filename === getLibraryFilename());
+    if (libraryEntry) {
+      ({ booksAdded, booksUpdated } = await restoreLibraryEntries(
+        appService,
+        fileEntries,
+        libraryEntry,
+        source,
+        skipped,
+        onProgress,
+      ));
+    }
+
+    // Restore global settings if the backup carries them. The current
+    // device keeps its own values for blacklisted fields.
+    let settingsRestored = false;
+    const settingsEntry = fileEntries.find((e) => e.filename === SETTINGS_BACKUP_FILENAME);
+    if (settingsEntry) {
+      try {
+        const data = await settingsEntry.getData!(new Uint8ArrayWriter());
+        const backupSettings: Partial<SystemSettings> = JSON.parse(new TextDecoder().decode(data));
+        const currentSettings = await appService.loadSettings();
+        await appService.saveSettings(mergeRestoredSettings(currentSettings, backupSettings));
+        settingsRestored = true;
+      } catch (error) {
+        // Settings are the whole restore without a library: report the failure.
+        if (!libraryEntry) {
+          throw error;
+        }
+        skipped.add('settings');
+        console.warn('Failed to restore settings from backup:', error);
+      }
+    }
+
+    // Merge reading statistics the same way a stats sync pull does: book rows
+    // matched by md5, a session already on this device keeps its longer duration.
+    const statsEntry = fileEntries.find((e) => e.filename === STATISTICS_BACKUP_FILENAME);
+    if (statsEntry) {
+      try {
+        const data = await statsEntry.getData!(new Uint8ArrayWriter());
+        const { books, events }: { books: StatBook[]; events: PageStatEvent[] } = JSON.parse(
+          new TextDecoder().decode(data),
+        );
+        const stats = await StatisticsDb.open(appService);
+        await stats.applyRemoteEvents(books, events);
+      } catch (error) {
+        skipped.add('statistics');
+        console.warn('Failed to restore statistics from backup:', error);
+      }
+    }
+
+    // Merge vocabulary like a sync pull, and mark the backed-up words dirty so
+    // the next sync pushes them (the server merge makes a repeat push harmless).
+    const vocabularyEntry = fileEntries.find((e) => e.filename === VOCABULARY_FILENAME);
+    if (vocabularyEntry) {
+      try {
+        const data = await vocabularyEntry.getData!(new Uint8ArrayWriter());
+        const backup = parseVocabularyFile(new TextDecoder().decode(data));
+        // Let pending saves finish first, so none lands over the restored list.
+        await useVocabularyStore.getState().flush();
+        const incoming = Object.fromEntries(backup.map((e) => [e.id, e]));
+        // File sync replays independent reviews and separates independently paired notes.
+        const { mergeVocabularyMaps } = await import('@/services/sync/file/entities');
+        await persistVocabularyRestore(appService, (entries, pending) => {
+          const local =
+            pending && Object.keys(pending).length
+              ? (mergeVocabularyMaps(entries, pending) as Record<string, VocabularyEntry>)
+              : entries;
+          const restored = mergeVocabularyMaps(local, incoming) as Record<string, VocabularyEntry>;
+          for (const [id, entry] of Object.entries(restored)) {
+            const a = local[id],
+              b = incoming[id];
+            // A peer can move to a suffixed key during the merge. Only an
+            // unchanged local object is guaranteed to have no incoming edits.
+            if (a === entry) continue;
+            if (a && b && !a.readFrogItemId && !b.readFrogItemId) {
+              const basic = mergeEntries(a, b);
+              if (a.deletedAt || b.deletedAt || (!entry.fsrs && !entry.reviewHistory))
+                restored[id] = basic;
+              else entry.occurrences = basic.occurrences;
+            }
+            restored[id] = { ...restored[id]!, dirty: true };
+          }
+          return restored;
+        });
+      } catch (error) {
+        skipped.add('vocabulary');
+        console.warn('Failed to restore vocabulary from backup:', error);
+      }
+    }
+
+    return {
+      booksAdded,
+      booksUpdated,
+      libraryRestored: !!libraryEntry,
+      settingsRestored,
+      ...(skipped.size ? { skipped: [...skipped] } : {}),
+    };
+  } finally {
     await reader.close();
-    throw new Error('Invalid backup file: missing library.json and settings.json');
   }
-
-  // Filter to file entries only (directories don't have getData)
-  const fileEntries = entries.filter((e) => !e.directory);
-
-  // A backup may hold the library, the settings, or both (#7752).
-  let booksAdded = 0;
-  let booksUpdated = 0;
-  const libraryEntry = fileEntries.find((e) => e.filename === getLibraryFilename());
-  if (libraryEntry) {
-    ({ booksAdded, booksUpdated } = await restoreLibraryEntries(
-      appService,
-      fileEntries,
-      libraryEntry,
-      source,
-      onProgress,
-    ));
-  }
-
-  // Restore global settings if the backup carries them. The current
-  // device keeps its own values for blacklisted fields.
-  let settingsRestored = false;
-  const settingsEntry = fileEntries.find((e) => e.filename === SETTINGS_BACKUP_FILENAME);
-  if (settingsEntry) {
-    try {
-      const data = await settingsEntry.getData!(new Uint8ArrayWriter());
-      const backupSettings: Partial<SystemSettings> = JSON.parse(new TextDecoder().decode(data));
-      const currentSettings = await appService.loadSettings();
-      await appService.saveSettings(mergeRestoredSettings(currentSettings, backupSettings));
-      settingsRestored = true;
-    } catch (error) {
-      // Settings are the whole restore without a library: report the failure.
-      if (!libraryEntry) {
-        await reader.close();
-        throw error;
-      }
-      console.warn('Failed to restore settings from backup:', error);
-    }
-  }
-
-  // Merge reading statistics the same way a stats sync pull does: book rows
-  // matched by md5, a session already on this device keeps its longer duration.
-  const statsEntry = fileEntries.find((e) => e.filename === STATISTICS_BACKUP_FILENAME);
-  if (statsEntry) {
-    try {
-      const data = await statsEntry.getData!(new Uint8ArrayWriter());
-      const { books, events }: { books: StatBook[]; events: PageStatEvent[] } = JSON.parse(
-        new TextDecoder().decode(data),
-      );
-      const stats = await StatisticsDb.open(appService);
-      await stats.applyRemoteEvents(books, events);
-    } catch (error) {
-      console.warn('Failed to restore statistics from backup:', error);
-    }
-  }
-
-  // Merge vocabulary like a sync pull, and mark the backed-up words dirty so
-  // the next sync pushes them (the server merge makes a repeat push harmless).
-  const vocabularyEntry = fileEntries.find((e) => e.filename === VOCABULARY_FILENAME);
-  if (vocabularyEntry) {
-    try {
-      const data = await vocabularyEntry.getData!(new Uint8ArrayWriter());
-      const backup = parseVocabularyFile(new TextDecoder().decode(data));
-      // Let pending saves finish first, so none lands over the restored list.
-      await useVocabularyStore.getState().flush();
-      const merged = new Map((await readVocabularyFile(appService)).map((e) => [e.id, e]));
-      for (const b of backup) {
-        const local = merged.get(b.id);
-        merged.set(b.id, { ...(local ? mergeEntries(local, b) : b), dirty: true });
-      }
-      await writeVocabularyFile(appService, [...merged.values()]);
-      if (useVocabularyStore.getState().loaded) {
-        useVocabularyStore.setState({ loaded: false });
-        await useVocabularyStore.getState().load(appService);
-      }
-    } catch (error) {
-      console.warn('Failed to restore vocabulary from backup:', error);
-    }
-  }
-
-  await reader.close();
-
-  return { booksAdded, booksUpdated, libraryRestored: !!libraryEntry, settingsRestored };
 }
 
 /**
@@ -986,7 +1035,9 @@ export async function saveBackupFile(
   filename: string,
   options: BackupOptions = {},
   onProgress?: ProgressCallback,
+  onSkipped?: BackupOptions['onSkipped'],
 ): Promise<boolean> {
+  if (onSkipped) options = { ...options, onSkipped };
   if (isTauriAppPlatform() && appService.isIOSApp) {
     // The iOS save picker only exports a file: the URL it returns is not
     // writable afterwards (EPERM, #6375). Write the zip inside the sandbox

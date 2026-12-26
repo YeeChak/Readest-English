@@ -12,7 +12,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { useScreenWakeLock } from '@/hooks/useScreenWakeLock';
 import { useEinkMode } from '@/hooks/useEinkMode';
-import { restoreFromBackupZip, saveBackupFile } from '@/services/backupService';
+import { type BackupPart, restoreFromBackupZip, saveBackupFile } from '@/services/backupService';
 import { toDateKey } from '@/services/statistics/readingStats';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -102,6 +102,21 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
     };
   }, []);
 
+  const showSkipped = (parts: Iterable<BackupPart>) => {
+    const names = {
+      vocabulary: _('Vocabulary'),
+      statistics: _('Reading Statistics'),
+      settings: _('Settings'),
+      books: _('Book files'),
+    };
+    setErrorMessage(
+      _('Some items could not be processed ({{items}}). Keep the original files and try again.', {
+        items: Array.from(parts, (part) => names[part]).join(', '),
+      }),
+    );
+    setStatus('error');
+  };
+
   const handleBackup = async () => {
     if (!appService) return;
 
@@ -113,6 +128,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
       // The user's own date: in UTC an early-morning backup carried yesterday's.
       const timestamp = toDateKey(new Date());
       const filename = `readest-backup-${timestamp}.zip`;
+      const skipped = new Set<BackupPart>();
       const saved = await saveBackupFile(
         appService,
         filename,
@@ -124,7 +140,9 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         (current, total, currentFile) => {
           setProgress({ current, total, currentFile });
         },
+        (part) => skipped.add(part),
       );
+      if (saved && skipped.size) return showSkipped(skipped);
       if (saved) {
         setResult({ type: 'backup' });
         setStatus('completed');
@@ -158,7 +176,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         ? result.files[0].file
         : await appService.openFile(result.files[0]!.path!, 'None');
 
-      const { booksAdded, booksUpdated, libraryRestored, settingsRestored } =
+      const { booksAdded, booksUpdated, libraryRestored, settingsRestored, skipped } =
         await restoreFromBackupZip(
           appService,
           zipFile,
@@ -199,6 +217,7 @@ export const BackupWindow: React.FC<BackupWindowProps> = ({ onPullLibrary }) => 
         libraryRestored,
         settingsRestored,
       });
+      if (skipped?.length) return showSkipped(skipped);
       setStatus('completed');
       onPullLibrary(true);
       if (reloadForDirection) {

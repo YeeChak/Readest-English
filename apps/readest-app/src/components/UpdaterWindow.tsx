@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import semver from 'semver';
+import { editionReleases, editionReleaseApi, editionChangelog } from '@/helpers/editionReleases';
 import Image from 'next/image';
 import { useEnv } from '@/context/EnvContext';
 import { useEffect, useState } from 'react';
@@ -419,8 +420,10 @@ export const UpdaterContent = ({
     const fetchChangelogs = async (fromVersion: string): Promise<Changelog[]> => {
       try {
         const fetch = isTauriAppPlatform() ? tauriFetch : window.fetch;
-        const res = await fetch(READEST_CHANGELOG_FILE);
-        const data: ReleaseNotes = await res.json();
+        const edition = READEST_CHANGELOG_FILE.startsWith(editionReleases + '/');
+        const res = await fetch(edition ? editionReleaseApi : READEST_CHANGELOG_FILE);
+        const body = await res.json();
+        const data: ReleaseNotes = edition ? editionChangelog(body) : body;
         const releases = data.releases;
 
         let entries = Object.entries(releases)

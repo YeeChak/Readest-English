@@ -78,6 +78,25 @@ it('sorts overdue cards first and limits new and scheduled cards independently',
     'started',
   ]);
 });
+it('counts the first grade even after 31 retries, then resets the daily limit at local midnight', () => {
+  const first = legacy('alpha');
+  const next = legacy('beta');
+  useVocabularyStore.setState({ entries: { [first.id]: first, [next.id]: next } });
+  const store = useVocabularyStore.getState();
+  const current = () => useVocabularyStore.getState().entries[first.id]!;
+  let time = new Date(2026, 0, 5, 10).getTime();
+  for (let i = 1; i <= 31; i++) {
+    store.recordReview(first.id, 1, time);
+    if (i >= 30) expect(store.getDueForReview(time, { maxNew: 1 })).toEqual([]);
+    time = current().fsrs!.due;
+  }
+  expect(current().reviewLogs).toHaveLength(30);
+  expect(current().reviewHistory).toHaveLength(31);
+  const limits = { maxNew: 1, maxReview: 0 };
+  expect(store.getDueForReview(time, limits).map((e) => e.id)).toEqual([first.id]);
+  const midnight = new Date(2026, 0, 6).getTime();
+  expect(store.getDueForReview(midnight, limits).map((e) => e.id)).toEqual([next.id]);
+});
 it('reads legacy entries, maps familiar, counts reading and caps logs', () => {
   const e = legacy('read');
   expect(getMasteryLevel(e)).toBe('new');

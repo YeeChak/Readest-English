@@ -109,13 +109,19 @@ vi.mock('@/utils/lang', () => ({
   isCJKLang: vi.fn(() => false),
 }));
 
-const makeView = (): FoliateView => {
-  const doc = document.implementation.createHTMLDocument('t');
+const makeView = (count = 1, primaryIndex = 0): FoliateView => {
+  const contents = Array.from({ length: count }, (_, index) => ({
+    doc: document.implementation.createHTMLDocument('section ' + index),
+    index,
+    overlayer: { add: vi.fn(), remove: vi.fn() },
+  }));
   return {
-    book: { sections: [{ createDocument: vi.fn().mockResolvedValue(doc) }] },
+    book: {
+      sections: contents.map(({ doc }) => ({ createDocument: vi.fn().mockResolvedValue(doc) })),
+    },
     renderer: {
-      getContents: () => [{ doc, index: 0, overlayer: { add: vi.fn(), remove: vi.fn() } }],
-      primaryIndex: 0,
+      getContents: () => contents,
+      primaryIndex,
     },
     language: { isCJK: false },
     getCFI: vi.fn().mockReturnValue('epubcfi(/6/2!/4/2)'),
@@ -146,6 +152,95 @@ describe('TTSController lifecycle', () => {
     controller.state = 'playing';
     await controller.forward();
     expect(mockTtsInstances[0]!.next).toHaveBeenCalled();
+  });
+
+  test.each([
+    { primary: 1, requested: 0, expected: 0 },
+    { primary: 0, requested: 1, expected: 1 },
+    { primary: 1, requested: undefined, expected: 1 },
+  ])('starts at section $expected with primary $primary and request $requested', async ({
+    primary,
+    requested,
+    expected,
+  }) => {
+    const session = new TTSController(null, makeView(2, primary));
+    await session.init();
+    await session.initViewTTS(requested);
+    expect(session.getSectionIndex()).toBe(expected);
+  });
+
+  const delayChapter = async () => {
+    view = makeView(2);
+    controller = new TTSController(null, view);
+    await controller.init();
+    await controller.initViewTTS(0);
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    controller.onSectionChange = async () => {
+      entered.resolve();
+      await gate.promise;
+    };
+    const speak = vi
+      .mocked(controller.ttsClient.speak)
+      .mockImplementation(async function* (): AsyncIterable<TTSMessageEvent> {
+        yield { code: 'boundary', message: 'chunk', mark: '0' };
+      });
+    controller.state = 'playing';
+    const opening = controller.forward(false, true);
+    await entered.promise;
+    return {
+      speak,
+      finish: async () => {
+        gate.resolve();
+        await opening;
+        await flushMicrotasks();
+      },
+    };
+  };
+
+  test('retired auto-advance cannot overwrite a new session or speak after shutdown', async () => {
+    const { speak, finish } = await delayChapter();
+    await controller.shutdown();
+    const replacement = new TTSController(null, view);
+    await replacement.init();
+    await replacement.initViewTTS(0);
+    const owned = view.tts;
+    await finish();
+    expect(view.tts).toBe(owned);
+    expect(controller.getSectionIndex()).toBeNull();
+    expect(controller.state).toBe('stopped');
+    expect(controller.terminated).toBe(false);
+    expect(speak).not.toHaveBeenCalled();
+  });
+
+  test('stopping a pending chapter leaves the previous cursor ready for a later advance', async () => {
+    const { speak, finish } = await delayChapter();
+    const owned = view.tts;
+    await controller.stop();
+    await finish();
+    expect(view.tts).toBe(owned);
+    expect(controller.getSectionIndex()).toBe(0);
+    expect(controller.state).toBe('stopped');
+    expect(speak).not.toHaveBeenCalled();
+    controller.state = 'playing';
+    await controller.forward(false, true);
+    await flushMicrotasks();
+    expect(controller.getSectionIndex()).toBe(1);
+    expect(controller.state).toBe('playing');
+    expect(speak.mock.calls.filter(([, , preload]) => !preload)).toHaveLength(1);
+  });
+
+  test('a newer manual navigation wins over a pending auto-advance', async () => {
+    const { speak, finish } = await delayChapter();
+    controller.onSectionChange = undefined;
+    await controller.forward();
+    const latest = view.tts;
+    await finish();
+    expect(view.tts).toBe(latest);
+    expect(controller.getSectionIndex()).toBe(1);
+    expect(controller.state).toBe('forward-paused');
+    expect(controller.terminated).toBe(false);
+    expect(speak).not.toHaveBeenCalled();
   });
 
   test('a replaced controller shutting down leaves the new one its view', async () => {

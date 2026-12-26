@@ -58,6 +58,7 @@ import {
   releaseImageHoldClick,
   setImageHoldClick,
   markSelectionDismissClick,
+  setTouchDismissClick,
 } from '../utils/iframeEventHandlers';
 
 // Instant-highlight quick action: on touch a plain tap and a swipe are both
@@ -175,6 +176,14 @@ export const useTextSelector = (
   // the tap's single click arrives, and that click must not also turn the page.
   // A mouse release marks its click instead (markSelectionDismissClick).
   const isTapDismissingPopup = useRef(false);
+  const linkHoldDocs = useRef(new Set<Document>());
+  const releaseLinkHold = (doc?: Document) => {
+    for (const held of linkHoldDocs.current) {
+      if (doc && doc !== held) continue;
+      held.documentElement?.classList.remove(LINK_TOUCH_HOLD_CLASS);
+      linkHoldDocs.current.delete(held);
+    }
+  };
   const isTouchStarted = useRef(false);
   const wordHold = useRef<{
     timer: ReturnType<typeof setTimeout>;
@@ -1065,6 +1074,7 @@ export const useTextSelector = (
         'a,button,input,textarea,select,[contenteditable],[role=button],[role=toolbar],[role=dialog]',
       ) &&
       (!!pendingRestore.current || hasBookSelection());
+    if (ev.isPrimary) setTouchDismissClick(doc, !!dismissedSelection);
     if (dismissedSelection) {
       isTapDismissingPopup.current = true;
       clearPreviousSelection();
@@ -1084,6 +1094,7 @@ export const useTextSelector = (
         ? { range: null, changed: false }
         : null;
     if (appService?.isAndroidApp && isTouchPress) {
+      linkHoldDocs.current.add(doc);
       doc.documentElement.classList.add(LINK_TOUCH_HOLD_CLASS);
     }
     if ((appService?.isIOSApp || osPlatform === 'ios') && isTouchPress) armImageHold(ev);
@@ -1254,11 +1265,27 @@ export const useTextSelector = (
     // A normal word halfway through a paragraph can lag by several words
     // too. Check the release as well: the bridge throttles intermediate moves.
     const initial = gestureInitialRef.current;
-    if (!initial?.paginated || initial.tracking || crossDocRef.current || !isTouchStarted.current)
-      return;
+    if (!initial?.paginated || crossDocRef.current || !isTouchStarted.current) return;
+    if (initial.tracking && !earlyWord.current) return;
     const doc = initial.original.startContainer.ownerDocument;
     const sel = doc?.getSelection();
-    if (!doc || !sel || !isValidSelection(sel)) return;
+    if (!doc || !sel) return;
+    // Blink can also collapse the newly promoted range at the hand-off.
+    // Only the bridge for this held word may resume it, never a fresh swipe.
+    if (
+      earlyWord.current &&
+      sel.isCollapsed &&
+      !isHandleDragging.current &&
+      !navigatedSelectionRef.current &&
+      !isLayeredTurnTouchClaimed(bookKey) &&
+      !initial.original.collapsed &&
+      initial.original.startContainer.isConnected
+    ) {
+      sel.removeAllRanges();
+      sel.addRange(initial.original.cloneRange());
+      handleSelectionchange(doc, initial.index);
+    }
+    if (initial.tracking || !isValidSelection(sel)) return;
     const point = toDocPoint(doc, pointerPos.current);
     if (!point) return;
     const { left, right, top, bottom } = initial.original.getBoundingClientRect();
@@ -1363,16 +1390,16 @@ export const useTextSelector = (
   };
 
   const handlePointerCancel = (doc: Document, _index: number, _ev: PointerEvent) => {
-    // Blink can cancel DOM pointer events just before its native selection
-    // appears. Keep only the paint until selectionchange or native release.
-    if (wordHold.current?.range && isTouchStarted.current) wordHold.current = null;
-    else cancelWordHold();
+    // Blink can stop DOM pointer events without delivering a native selection.
+    // Keep a confirmed word as the bridge's anchor until a native selection,
+    // page turn, release or real touchcancel takes ownership.
+    if (!wordHold.current?.range || !isTouchStarted.current) cancelWordHold();
     isPointerDown.current = false;
     // A cancelled press never clicks, so it has no single click to consume.
     isTapDismissingPopup.current = false;
     mouseSelectionAtPointerDown.current = null;
     cancelImageHold();
-    doc.documentElement.classList.remove(LINK_TOUCH_HOLD_CLASS);
+    releaseLinkHold(doc);
     mouseDoubleClickRef.current = null;
     clearCrossDoc();
     dragAnchorRef.current = null;
@@ -1522,7 +1549,7 @@ export const useTextSelector = (
     const mouseSelectionAtDown = mouseSelectionAtPointerDown.current;
     mouseSelectionAtPointerDown.current = null;
     cancelImageHold();
-    doc.documentElement.classList.remove(LINK_TOUCH_HOLD_CLASS);
+    releaseLinkHold(doc);
     endSelectionDrag();
     const mouseDoubleClick = mouseDoubleClickRef.current;
     mouseDoubleClickRef.current = null;
@@ -1767,6 +1794,8 @@ export const useTextSelector = (
   // while the finger was down (see handleSelectionchange): the selection state
   // updates once, so the annotation popup appears once, at the release.
   const handleTouchEnd = (ev?: TouchEvent) => {
+    // A native release may refer to a different section after a page turn.
+    if (!ev?.touches?.length) releaseLinkHold();
     // DOM touchend can precede the native release. Its coordinates are local
     // to the original iframe and still describe the last unsampled movement.
     const last = ev?.changedTouches?.[0];
@@ -1808,6 +1837,7 @@ export const useTextSelector = (
   };
 
   const handleTouchCancel = () => {
+    releaseLinkHold();
     cancelWordHold();
     earlyWord.current = false;
     if (gestureInitialRef.current?.paginated) {
@@ -1846,6 +1876,7 @@ export const useTextSelector = (
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      releaseLinkHold();
       clearTimeout(blurTimer);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibilityChange);

@@ -1,4 +1,5 @@
 import semver from 'semver';
+import { editionReleases, editionReleaseApi, editionVersions } from './editionReleases';
 import { check } from '@tauri-apps/plugin-updater';
 import { type as osType, arch as osArch } from '@tauri-apps/plugin-os';
 import { fetch } from '@tauri-apps/plugin-http';
@@ -159,6 +160,46 @@ export const checkForAppUpdates = async (
   const OS_TYPE = osType();
 
   try {
+    // Installer-only releases have no Tauri manifest. Never send them to the
+    // installer plugin or fall back to the original project's release channel.
+    if (READEST_UPDATER_FILE.startsWith(editionReleases + '/')) {
+      const response = await fetch(editionReleaseApi, { connectTimeout: 5000 });
+      if (!response.ok) throw new Error('Failed to fetch English edition releases');
+      const nightly = updateChannel === 'nightly';
+      const releases = editionVersions(await response.json(), nightly);
+      const manifest = releases.some((r) => r.files.includes('latest.json'));
+      if (!manifest) {
+        const extension = {
+          windows: /\.(exe|msi)$/i,
+          android: /\.apk$/i,
+          macos: /\.dmg$/i,
+          linux: /\.AppImage$/i,
+        }[OS_TYPE as string];
+        const current = getAppVersion();
+        const update = releases
+          .filter(
+            (r) =>
+              extension &&
+              r.files.some((name) => extension.test(name)) &&
+              isUpdateNewer(r.version, current),
+          )
+          .sort((a, b) => (isUpdateNewer(a.version, b.version) ? -1 : 1))[0];
+        if (!update) return false;
+        const { ask } = await import('@tauri-apps/plugin-dialog');
+        const { openExternalUrl } = await import('@/utils/open');
+        void ask(
+          _('Readest English {{version}} is available. Open its GitHub release page?', {
+            version: update.version,
+          }),
+          { title: _('Software Update') },
+        )
+          .then((yes) => {
+            if (yes) openExternalUrl(update.url);
+          })
+          .catch((err) => console.warn('Update prompt failed', err));
+        return true;
+      }
+    }
     if (updateChannel === 'nightly') {
       const platformKey = getNightlyPlatformKey(
         OS_TYPE,
@@ -229,7 +270,11 @@ export const checkAppReleaseNotes = async (isAutoCheck = true) => {
   if ((lastShownVersion && semver.gt(currentVersion, lastShownVersion)) || !isAutoCheck) {
     try {
       const fetchFunc = isTauriAppPlatform() ? fetch : window.fetch;
-      const res = await fetchFunc(READEST_CHANGELOG_FILE);
+      const res = await fetchFunc(
+        READEST_CHANGELOG_FILE.startsWith(editionReleases + '/')
+          ? editionReleaseApi
+          : READEST_CHANGELOG_FILE,
+      );
       if (res.ok) {
         setUpdaterWindowVisible(true, currentVersion, lastShownVersion, false);
         return true;

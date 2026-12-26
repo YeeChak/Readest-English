@@ -65,6 +65,8 @@ const setup = (panX: number | null, { atStart = false, atEnd = false } = {}) => 
   const view = {
     renderer: {
       scrolled: false,
+      scrollLocked: false,
+      getContents: () => [{ doc: document }],
       panX,
       atStart,
       atEnd,
@@ -114,6 +116,51 @@ afterEach(() => {
 });
 
 describe('swipe on a zoomed fixed-layout page', () => {
+  test.each([
+    ['start', 200],
+    ['move', 200],
+    ['end', 200],
+    ['locked', 200],
+    ['move', 100],
+    ['end', 100],
+  ] as const)('selection at %s with %i%% zoom blocks only this swipe and zoom reset', (stage, zoomLevel) => {
+    h.viewSettings['zoomLevel'] = zoomLevel;
+    const { view, swipe } = setup(1);
+    const start = { screenX: 500, screenY: 400 };
+    const text = document.createTextNode('selected');
+    document.body.append(text);
+    try {
+      for (const phase of ['start', 'move', 'end'] as const) {
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        if (phase === stage) {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          selection.addRange(range);
+          expect(selection.toString()).toBe('selected');
+        }
+        view.renderer.scrollLocked = stage === 'locked' && phase === 'move';
+        const deltaX = phase === 'start' ? 0 : -210;
+        dispatchTouchInterceptors(BOOK_KEY, {
+          phase,
+          touchStart: start,
+          touch: { ...start, screenX: start.screenX + deltaX },
+          deltaX,
+          deltaY: 0,
+          deltaT: phase === 'start' ? 0 : 700,
+        });
+      }
+      expect(view.next).not.toHaveBeenCalled();
+      expect(view.renderer.setAttribute).not.toHaveBeenCalled();
+      document.getSelection()!.removeAllRanges();
+      expect(swipe(-210)).toBe(true);
+      expect(view.next).toHaveBeenCalledOnce();
+    } finally {
+      document.getSelection()!.removeAllRanges();
+      text.remove();
+    }
+  });
+
   test('dragging past the right edge turns to the next page', () => {
     const { view, swipe } = setup(1);
     expect(swipe(-200)).toBe(true);

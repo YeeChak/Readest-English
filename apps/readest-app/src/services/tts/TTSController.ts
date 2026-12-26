@@ -241,6 +241,9 @@ export class TTSController extends EventTarget {
   #consecutiveSpeakErrors: number = 0;
   #currentSpeakAbortController: AbortController | null = null;
   #currentSpeakPromise: Promise<void> | null = null;
+  // Section loading can outlive the utterance that requested it. A stop
+  // or a newer navigation must also retire work between utterances.
+  #navigationEpoch = 0;
 
   #ttsSectionIndex: number = -1;
   // The section #tts reads. #ttsSectionIndex moves first, while the next
@@ -1100,7 +1103,7 @@ export class TTSController extends EventTarget {
 
   async initViewTTS(index?: number) {
     if (this.#ttsSectionIndex === -1) {
-      const fromSectionIndex = (index || this.#getPrimaryContent()?.index) ?? 0;
+      const fromSectionIndex = index ?? this.#getPrimaryContent()?.index ?? 0;
       await this.#initTTSForSection(fromSectionIndex);
     }
   }
@@ -1122,6 +1125,7 @@ export class TTSController extends EventTarget {
   }
 
   async #initTTSForSection(sectionIndex: number): Promise<boolean> {
+    const epoch = this.#navigationEpoch;
     const sections = this.view.book.sections;
     if (!sections || sectionIndex < 0 || sectionIndex >= sections.length) {
       return false;
@@ -1154,6 +1158,7 @@ export class TTSController extends EventTarget {
     const currentSection = this.#getPrimaryContent();
     if (currentSection?.index !== sectionIndex) {
       await this.onSectionChange?.(sectionIndex);
+      if (epoch !== this.#navigationEpoch) return false;
     }
 
     // Prefer a live rendered document for the section, re-queried AFTER the
@@ -1167,32 +1172,26 @@ export class TTSController extends EventTarget {
     const doc =
       this.#getLiveSectionDoc(sectionIndex) ??
       (warmed?.index === sectionIndex ? warmed.doc : await this.#createSectionDoc(section));
-
-    // The section changed (or is initializing): any previous timeline maps a
-    // dead document.
-    this.#sectionTimeline = null;
-    this.#timelineSectionIndex = -1;
-    this.#currentSentenceIndex = -1;
-    if (this.#ttsDoc !== doc) this.#ttsDocSheet++;
-    this.#ttsDoc = doc;
+    if (epoch !== this.#navigationEpoch) return false;
 
     const existing = this.#getTts();
     if (existing && existing.doc === doc) {
-      this.#tts = existing;
-      this.view.tts = existing;
-      this.#ttsTextSectionIndex = sectionIndex;
+      this.#installSection(sectionIndex, doc, existing);
       return true;
     }
 
     if (this.narrationActive) {
       const narration = await this.#loadNarrationSection(this.view, sectionIndex, doc);
+      if (epoch !== this.#navigationEpoch) return false;
       if (narration) {
         this.#mediaOverlaySection = narration;
         this.ttsMediaOverlayClient.setSection(narration);
         this.#ttsGranularity = 'sentence';
-        this.#tts = new MediaOverlayTTS(doc, narration, this.#getHighlighter());
-        this.view.tts = this.#tts;
-        this.#ttsTextSectionIndex = sectionIndex;
+        this.#installSection(
+          sectionIndex,
+          doc,
+          new MediaOverlayTTS(doc, narration, this.#getHighlighter()),
+        );
         console.log(`[TTS] Initialized narration for section ${sectionIndex}`);
         return true;
       }
@@ -1204,9 +1203,10 @@ export class TTSController extends EventTarget {
       return await this.#initTTSForSection(sectionIndex + direction);
     }
 
-    this.#mediaOverlaySection = null;
     const { TTS } = await import('foliate-js/tts.js');
     const { textWalker } = await import('foliate-js/text-walker.js');
+    if (epoch !== this.#navigationEpoch) return false;
+    this.#mediaOverlaySection = null;
     let granularity: TTSGranularity = this.view.language.isCJK ? 'sentence' : 'word';
     const supportedGranularities = this.ttsClient.getGranularities();
     if (!supportedGranularities.includes(granularity)) {
@@ -1215,12 +1215,27 @@ export class TTSController extends EventTarget {
     this.#ttsGranularity = granularity;
 
     this.#ttsNodeFilter = this.#createNodeFilter();
-    this.#tts = new TTS(doc, textWalker, this.#ttsNodeFilter, this.#getHighlighter(), granularity);
-    this.view.tts = this.#tts;
-    this.#ttsTextSectionIndex = sectionIndex;
+    this.#installSection(
+      sectionIndex,
+      doc,
+      new TTS(doc, textWalker, this.#ttsNodeFilter, this.#getHighlighter(), granularity),
+    );
     console.log(`[TTS] Initialized TTS for section ${sectionIndex}`);
 
     return true;
+  }
+
+  // Commit the document, timeline and text source together after the last
+  // async step, so cancellation leaves the previous cursor usable.
+  #installSection(sectionIndex: number, doc: Document, tts: ViewTTS) {
+    this.#sectionTimeline = null;
+    this.#timelineSectionIndex = -1;
+    this.#currentSentenceIndex = -1;
+    if (this.#ttsDoc !== doc) this.#ttsDocSheet++;
+    this.#ttsDoc = doc;
+    this.#tts = tts;
+    this.view.tts = tts;
+    this.#ttsTextSectionIndex = sectionIndex;
   }
 
   // Rebuild the current section's mark source after switching between the
@@ -1235,6 +1250,7 @@ export class TTSController extends EventTarget {
     this.#tts = null;
     if (this.#attached) this.view.tts = null;
     this.#ttsSectionIndex = -1;
+    this.#ttsTextSectionIndex = -1;
     this.#sectionTimeline = null;
     this.#timelineSectionIndex = -1;
     this.#currentSentenceIndex = -1;
@@ -1823,8 +1839,10 @@ export class TTSController extends EventTarget {
   // section navigates there first — the page turns only when the recording
   // moves to a different mapped chapter.
   async #stepAudioChapter(direction: 1 | -1): Promise<void> {
+    const epoch = this.#beginNavigation();
     await this.initViewTTS();
     await this.ensureTimeline();
+    if (epoch !== this.#navigationEpoch) return;
     const association = this.#pairedAudiobook;
     const current = this.#narrationPosition();
     if (!association || !current) return;
@@ -1837,14 +1855,18 @@ export class TTSController extends EventTarget {
       return;
     }
     const isPlaying = this.state === 'playing';
-    await this.stop(isPlaying);
+    await this.#stopPlayback(isPlaying);
+    if (epoch !== this.#navigationEpoch) return;
     if (!isPlaying) this.state = direction > 0 ? 'forward-paused' : 'backward-paused';
     if (!(await this.#initTTSForSection(target.sectionIndex))) return;
+    if (epoch !== this.#navigationEpoch) return;
     await this.#startSectionAt(target, isPlaying);
   }
 
   async #startSectionAt(target: NarratedAudioChapter, isPlaying: boolean): Promise<void> {
+    const epoch = this.#navigationEpoch;
     const timeline = await this.ensureTimeline();
+    if (epoch !== this.#navigationEpoch) return;
     const seconds = this.#sectionTimeAt(target.audioHref, target.chapter.start);
     const located = seconds === null ? null : timeline?.sentenceAtTime(seconds);
     if (!located) {
@@ -1866,15 +1888,19 @@ export class TTSController extends EventTarget {
   // even when the user has paged away: a chunk's text exists only once it is
   // rendered.
   async #initTTSForAdjacentChunk(direction: 1 | -1): Promise<boolean> {
+    const epoch = this.#navigationEpoch;
     const anchor = this.#adjacentChunkAnchor(direction);
     if (!anchor) return false;
     const index = this.#ttsSectionIndex;
     await this.view.renderer.goTo({ index, anchor });
+    if (epoch !== this.#navigationEpoch) return false;
     return await this.#initTTSForSection(index);
   }
 
   async #initTTSForNextSection(): Promise<boolean> {
+    const epoch = this.#navigationEpoch;
     if (await this.#initTTSForAdjacentChunk(1)) return true;
+    if (epoch !== this.#navigationEpoch) return false;
     const nextIndex = this.#ttsSectionIndex + 1;
     const sections = this.view.book.sections;
 
@@ -1883,6 +1909,7 @@ export class TTSController extends EventTarget {
     }
 
     if (!(await this.#initTTSForSection(nextIndex))) return false;
+    if (epoch !== this.#navigationEpoch) return false;
     // Until its first sentence is marked, all of the new section is unread.
     // Narration may have stepped past nextIndex to a narrated section.
     const index = this.#ttsSectionIndex;
@@ -1897,7 +1924,9 @@ export class TTSController extends EventTarget {
   }
 
   async #initTTSForPrevSection(): Promise<boolean> {
+    const epoch = this.#navigationEpoch;
     if (await this.#initTTSForAdjacentChunk(-1)) return true;
+    if (epoch !== this.#navigationEpoch) return false;
     const prevIndex = this.#ttsSectionIndex - 1;
 
     if (prevIndex < 0) {
@@ -1944,7 +1973,10 @@ export class TTSController extends EventTarget {
   // Falls back to a full stop only at end of book, where there is nothing
   // left to pause on.
   async #stopAtChapterBoundary() {
-    if (await this.#initTTSForNextSection()) {
+    const epoch = this.#navigationEpoch;
+    const opened = await this.#initTTSForNextSection();
+    if (epoch !== this.#navigationEpoch) return;
+    if (opened) {
       this.state = 'forward-paused';
       this.#syncAudioKeepAlive();
     } else {
@@ -1975,7 +2007,10 @@ export class TTSController extends EventTarget {
     read = () => this.#getTts()?.start(),
     isAutoAdvance = false,
   ) {
-    if (await initSection()) {
+    const epoch = this.#navigationEpoch;
+    const opened = await initSection();
+    if (epoch !== this.#navigationEpoch) return;
+    if (opened) {
       const ssml = read();
       if (isPlaying) this.#speak(ssml, false, isAutoAdvance);
     } else {
@@ -2226,7 +2261,9 @@ export class TTSController extends EventTarget {
     // A handover, not a stop: this clears the previous utterance so the next one
     // can start. Recorded narration stays rolling through it, because the next
     // utterance is the same recording playing on.
-    await this.stop(true);
+    const epoch = this.#beginNavigation();
+    await this.#stopPlayback(true);
+    if (epoch !== this.#navigationEpoch) return;
     this.#terminated = false;
     const abortController = new AbortController();
     this.#currentSpeakAbortController = abortController;
@@ -2287,7 +2324,9 @@ export class TTSController extends EventTarget {
               await this.#stopAtChapterBoundary();
               return;
             }
-            if (await this.#initTTSForNextSection()) {
+            const opened = await this.#initTTSForNextSection();
+            if (signal.aborted || epoch !== this.#navigationEpoch) return;
+            if (opened) {
               await this.forward(false, true);
             } else {
               // End of book: nothing left to speak.
@@ -2635,15 +2674,20 @@ export class TTSController extends EventTarget {
 
   async #goToLoopStart(isPlaying: boolean) {
     const { sectionIndex, cfi } = this.#loopA!;
-    if (sectionIndex !== this.#ttsSectionIndex) await this.#initTTSForSection(sectionIndex);
+    const epoch = this.#navigationEpoch;
+    if (sectionIndex !== this.#ttsSectionIndex && !(await this.#initTTSForSection(sectionIndex)))
+      return;
+    if (epoch !== this.#navigationEpoch) return;
     const range = this.view.resolveCFI(cfi).anchor(this.#ttsDoc!);
     await this.#handleNavigationWithSSML(this.#getTts()?.from(startInNextText(range)), isPlaying);
     if (!isPlaying) this.reapplyCurrentHighlight();
   }
 
   async speak(ssml: string | Promise<string>, oneTime = false, oneTimeCallback?: () => void) {
+    const epoch = this.#beginNavigation();
     this.#syncSilentAudio();
     await this.initViewTTS();
+    if (epoch !== this.#navigationEpoch) return;
     this.#speak(ssml, oneTime)
       .then(() => {
         if (oneTime && oneTimeCallback) {
@@ -2663,8 +2707,10 @@ export class TTSController extends EventTarget {
   }
 
   async start() {
+    const epoch = this.#beginNavigation();
     this.#syncSilentAudio();
     await this.initViewTTS();
+    if (epoch !== this.#navigationEpoch) return;
     // Always resume from the current list position instead of calling tts.start().
     // tts.start() resets the TTS list to position 0 (section beginning), which is
     // wrong when state transiently becomes 'stopped' during forward()/backward()
@@ -2715,7 +2761,24 @@ export class TTSController extends EventTarget {
     this.#preloadAbort = new AbortController();
   }
 
-  async stop(handover = false) {
+  #beginNavigation() {
+    const epoch = ++this.#navigationEpoch;
+    // A cancelled section change announced its target before the text was
+    // ready. Restore the actual cursor before starting another navigation.
+    if (this.#ttsSectionIndex !== this.#ttsTextSectionIndex) {
+      if (this.#ttsTextSectionIndex < 0) this.#ttsSectionIndex = -1;
+      else this.#setSectionIndex(this.#ttsTextSectionIndex);
+    }
+    return epoch;
+  }
+
+  stop(handover = false) {
+    this.#beginNavigation();
+    return this.#stopPlayback(handover);
+  }
+
+  async #stopPlayback(handover: boolean) {
+    const epoch = this.#navigationEpoch;
     if (!handover && this.bookKey) flushTTSBreakpoint(this.bookKey.split('-')[0]!);
     this.#awaitingAudioSince = null;
     // A handover (the next paragraph starting) keeps them: they are its audio.
@@ -2724,6 +2787,7 @@ export class TTSController extends EventTarget {
       this.#currentSpeakAbortController.abort();
     }
     await this.ttsClient.stop(handover).catch((e) => this.error(e));
+    if (epoch !== this.#navigationEpoch) return;
 
     if (this.#currentSpeakPromise) {
       const timeout = new Promise((_, reject) =>
@@ -2732,6 +2796,7 @@ export class TTSController extends EventTarget {
       await Promise.race([this.#currentSpeakPromise.catch((e) => this.error(e)), timeout]).catch(
         (e) => this.error(e),
       );
+      if (epoch !== this.#navigationEpoch) return;
       this.#currentSpeakPromise = null;
     }
     this.state = 'stopped';
@@ -2744,11 +2809,14 @@ export class TTSController extends EventTarget {
       else await this.#stepAudioChapter(-1);
       return;
     }
+    const epoch = this.#beginNavigation();
     await this.initViewTTS();
+    if (epoch !== this.#navigationEpoch) return;
     const isPlaying = this.state === 'playing';
     // While playing, this is a handover to the utterance about to be spoken
     // below; only a stopped session should actually be silenced here.
-    await this.stop(isPlaying);
+    await this.#stopPlayback(isPlaying);
+    if (epoch !== this.#navigationEpoch) return;
     if (!isPlaying) this.state = 'backward-paused';
 
     const tts = this.#getTts();
@@ -2782,13 +2850,16 @@ export class TTSController extends EventTarget {
       else await this.#stepAudioChapter(1);
       return;
     }
+    const epoch = this.#beginNavigation();
     await this.initViewTTS();
+    if (epoch !== this.#navigationEpoch) return;
     const isPlaying = this.state === 'playing';
     // While playing, this is a handover to the utterance about to be spoken
     // below; only a stopped session should actually be silenced here. This is
     // the auto-advance path, so for recorded narration it is what decides
     // whether every paragraph boundary gets a gap.
-    await this.stop(isPlaying);
+    await this.#stopPlayback(isPlaying);
+    if (epoch !== this.#navigationEpoch) return;
     if (!isPlaying) this.state = 'forward-paused';
 
     const tts = this.#getTts();
@@ -3348,6 +3419,7 @@ export class TTSController extends EventTarget {
 
   async shutdown() {
     stopAudioKeepAlive();
+    this.#attachEpoch++;
     await this.stop();
     // A controller replaced by a newer session leaves that session's text
     // and highlights on the shared view alone.
@@ -3355,6 +3427,7 @@ export class TTSController extends EventTarget {
     if (ownsView) this.#clearAllHighlights();
     if (ownsView && this.#attached) clearAheadMask(this.view);
     this.#ttsSectionIndex = -1;
+    this.#ttsTextSectionIndex = -1;
     this.#sectionTimeline = null;
     this.#timelineSectionIndex = -1;
     this.#currentSentenceIndex = -1;

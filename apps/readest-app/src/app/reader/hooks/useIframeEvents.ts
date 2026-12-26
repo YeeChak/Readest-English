@@ -10,6 +10,7 @@ import {
   beginLayeredTurnTouch,
   cancelLayeredTurnTouch,
   endLayeredTurnTouch,
+  isWordHoldTouch,
 } from '@/app/reader/utils/iframeEventHandlers';
 import { NATIVE_CAPTURED_TURN_ATTRIBUTE } from '@/app/reader/utils/turnGestureArena';
 import { getCapturedTurnStyle } from '@/app/reader/hooks/useCapturedTurn';
@@ -20,7 +21,7 @@ import {
   TOUCH_SWIPE_THRESHOLD_PX,
   TouchDetail,
 } from './useTouchInterceptor';
-import { hasVerticalPanning } from './usePagination';
+import { hasVerticalPanning, isSelectingText } from './usePagination';
 
 const WHEEL_PINCH_SETTLE_MS = 120;
 // WKWebView sends a trackpad pinch as ctrl+wheel with deltaY = -100 times the
@@ -131,6 +132,7 @@ export const useMouseEvent = (
     if (msg instanceof MessageEvent) {
       if (msg.data && msg.data.bookKey === bookKey) {
         if (msg.data.type === 'iframe-wheel') {
+          const timeStamp = Number.isFinite(msg.data.timeStamp) ? msg.data.timeStamp : Date.now();
           if (msg.data.ctrlKey) {
             // Pinch/ctrl-wheel zoom is not a page-turn gesture — drop any
             // travel accumulated so far so it can't bleed into a later flip.
@@ -146,13 +148,13 @@ export const useMouseEvent = (
             // The page scrolls within itself (fit-width or zoomed PDF): this
             // gesture belongs to the scroll, and only a fresh one at the edge
             // turns the page.
-            wheelDetectorRef.current!.suppress(Date.now());
+            wheelDetectorRef.current!.suppress(timeStamp);
           } else {
             const flip = wheelDetectorRef.current!.feed({
               deltaX: msg.data.deltaX ?? 0,
               deltaY: msg.data.deltaY ?? 0,
               deltaMode: msg.data.deltaMode ?? 0,
-              timeStamp: Date.now(),
+              timeStamp,
             });
             if (flip) {
               handlePageFlipRef.current(
@@ -788,6 +790,12 @@ export const useTouchEvent = (bookKey: string) => {
 
     // Gesture was not consumed — handle hover bar toggle
     if (touchEnd && touchStart) {
+      // A word preview reserves the gesture before Blink creates a range.
+      // Interceptors still need their end event to release pending captures.
+      if (isWordHoldTouch(bookKey) || isSelectingText(getView(bookKey))) {
+        clearSingleTouchState();
+        return;
+      }
       const windowWidth = window.innerWidth;
       const deltaY = touchEnd.screenY - touchStart.screenY;
       const deltaX = touchEnd.screenX - touchStart.screenX;

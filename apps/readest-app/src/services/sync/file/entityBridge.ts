@@ -275,6 +275,7 @@ export async function syncLocalFirstEntitiesWithStore(
       if (kind === 'bookshelves') data.bookshelves = shelves();
       if (kind === 'vocabulary') {
         await useVocabularyStore.getState().load(await env.getAppService());
+        if (useVocabularyStore.getState().loadFailed) throw Error('Vocabulary unavailable');
         data.vocabulary = useVocabularyStore.getState().entries;
       }
       if (kind === 'dictionaries') data.dictionaries = await dictionaryData(env);
@@ -282,6 +283,12 @@ export async function syncLocalFirstEntitiesWithStore(
         strategy,
         data,
         encryptSettings: true,
+        dictionarySize: async (id, file) => {
+          const app = await env.getAppService();
+          const path = filePath(id, file);
+          if (!(await app.exists(path, 'Dictionaries'))) return null;
+          return (await app.stats(path, 'Dictionaries')).size;
+        },
         readDictionary: async (id, file) => {
           const app = await env.getAppService();
           const path = filePath(id, file);

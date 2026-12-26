@@ -33,6 +33,21 @@ function makeNote(overrides: Partial<BookNote> = {}): BookNote {
 }
 
 describe('mergeBookConfigs', () => {
+  it('uses comparable progress and honors the most recent deletion', () => {
+    const deleted = makeNote({ id: 'one', updatedAt: 100, deletedAt: 300 });
+    const live = makeNote({ id: 'one', updatedAt: 200 });
+    const merged = mergeBookConfigs(
+      { progress: [90, 100], booknotes: [deleted] },
+      { progress: [100, 500], booknotes: [live] },
+    );
+    expect(merged.progress).toEqual([90, 100]);
+    expect(merged.booknotes?.[0]?.deletedAt).toBe(300);
+    expect(
+      mergeBookConfigs({ booknotes: [deleted] }, { booknotes: [{ ...live, updatedAt: 301 }] })
+        .booknotes?.[0]?.deletedAt,
+    ).toBeFalsy();
+  });
+
   it('should keep higher progress from backup', () => {
     const current: BookConfig = { progress: [50, 200], updatedAt: 100 };
     const backup: BookConfig = { progress: [100, 200], updatedAt: 90 };

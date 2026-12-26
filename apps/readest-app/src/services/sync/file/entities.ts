@@ -385,6 +385,7 @@ export interface EntitySyncContext extends CasOptions {
   encryptSettings?: boolean;
   uploadDictionaryFiles?: boolean;
   maxDictionaryFileSizeMB?: number;
+  dictionarySize?: (id: string, file: string) => Promise<number | null>;
   readDictionary?: (id: string, file: string) => Promise<ArrayBuffer | null>;
   saveDictionary?: (id: string, file: string, bytes: ArrayBuffer) => Promise<void>;
   onStatus?: (kind: SyncEntityKind, status: 'syncing' | 'ok' | 'error') => void;
@@ -395,8 +396,13 @@ export async function sha256(text: string) {
     (v) => v.toString(16).padStart(2, '0'),
   ).join('');
 }
-async function binaries(provider: FileSyncProvider, index: Dictionaries, ctx: EntitySyncContext) {
-  if (!(ctx.uploadDictionaryFiles ?? ctx.prefs?.dictionaryBinaries)) return;
+async function planDictionaryTransfers(
+  provider: FileSyncProvider,
+  index: Dictionaries,
+  ctx: EntitySyncContext,
+) {
+  const transfers: Array<() => Promise<void>> = [];
+  if (!(ctx.uploadDictionaryFiles ?? ctx.prefs?.dictionaryBinaries)) return transfers;
   const limit =
     (ctx.maxDictionaryFileSizeMB ?? ctx.prefs?.maxDictionaryBinaryMB ?? 100) * 1024 * 1024;
   for (const { contentId, files, deletedAt } of Object.values(index)) {
@@ -405,17 +411,39 @@ async function binaries(provider: FileSyncProvider, index: Dictionaries, ctx: En
       if (!Number.isSafeInteger(size) || size < 0 || !(size <= limit)) continue;
       const path = buildDictionaryFilePath(provider.rootPath, contentId, filename);
       const head = await provider.head(path);
-      const local = await ctx.readDictionary?.(contentId, filename);
-      if (ctx.strategy !== 'receive' && local && !head && local.byteLength === size) {
-        await provider.ensureDir(ancestorsOf(path));
-        if (provider.put) await provider.put(path, local, { ifNoneMatch: '*' });
-        else await provider.writeBinary(path, local);
-      } else if (ctx.strategy !== 'send' && !local && ctx.saveDictionary && head?.size === size) {
-        const bytes = await provider.readBinary(path);
-        if (bytes?.byteLength === size) await ctx.saveDictionary(contentId, filename, bytes);
+      // Avoid reading large MDX/MDD files on every no-op sync. Never overwrite
+      // an existing mismatched copy without knowing which side is intact.
+      const localSize = ctx.dictionarySize
+        ? await ctx.dictionarySize(contentId, filename)
+        : ((await ctx.readDictionary?.(contentId, filename))?.byteLength ?? null);
+      if ((head?.size != null && head.size !== size) || (localSize != null && localSize !== size))
+        throw new Error('Dictionary file size mismatch');
+      if (ctx.strategy !== 'receive' && localSize != null && !head) {
+        transfers.push(async () => {
+          const local = await ctx.readDictionary?.(contentId, filename);
+          if (!local || local.byteLength !== size)
+            throw new Error('Dictionary changed during sync');
+          await provider.ensureDir(ancestorsOf(path));
+          if (provider.put) await provider.put(path, local, { ifNoneMatch: '*' });
+          else await provider.writeBinary(path, local);
+        });
+      } else if (
+        ctx.strategy !== 'send' &&
+        localSize == null &&
+        ctx.saveDictionary &&
+        head?.size === size
+      ) {
+        const save = ctx.saveDictionary;
+        transfers.push(async () => {
+          const download = await provider.readBinary(path);
+          if (!download || download.byteLength !== size)
+            throw new Error('Incomplete dictionary download');
+          await save(contentId, filename, download);
+        });
       }
     }
   }
+  return transfers;
 }
 function parseManifest(raw: string): SyncManifest {
   const manifest = JSON.parse(raw);
@@ -453,6 +481,7 @@ export async function syncAllLocalFirstEntities(
       const entry = manifest[kind];
       if (entry && entry.schemaVersion !== 1) throw new Error('Unsupported sync schema');
       let data = local;
+      let transfers: Array<() => Promise<void>> | undefined;
       const hash = await sha256(canonicalJson(local));
       if (
         !(
@@ -486,6 +515,10 @@ export async function syncAllLocalFirstEntities(
             local,
             merge,
             async (value) => {
+              // Validate each merged index before publishing it. Only run the
+              // transfer plan from the successful CAS attempt.
+              if (kind === 'dictionaries')
+                transfers = await planDictionaryTransfers(provider, value as Dictionaries, ctx);
               const json = canonicalJson(value);
               if (original && plaintext === json) return original;
               if (!encrypted) return json;
@@ -513,7 +546,11 @@ export async function syncAllLocalFirstEntities(
         }
       }
       result[kind] = data;
-      if (kind === 'dictionaries') await binaries(provider, data as Dictionaries, ctx);
+      if (kind === 'dictionaries') {
+        // Receive-only sync and manifest hits bypass the CAS serializer.
+        transfers ??= await planDictionaryTransfers(provider, data as Dictionaries, ctx);
+        for (const transfer of transfers) await transfer();
+      }
     } catch (error) {
       ctx.onStatus?.(kind, 'error');
       throw error;

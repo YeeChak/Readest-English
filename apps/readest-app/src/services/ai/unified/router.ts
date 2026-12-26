@@ -2,8 +2,10 @@ import { useAIUnifiedStore, type AIUnifiedSettings } from '@/store/aiUnifiedStor
 import { cacheKey, UnifiedCache } from './cache';
 import { RequestPool, backoff, retryable } from './requestPool';
 import { renderPrompt } from './prompts';
+import { AIRequestError, missingPrimary } from './providerError';
 import {
   completeProvider,
+  budgetedOutputLimit,
   streamProviderEvents,
   type ProviderEvent,
   isLocalProvider,
@@ -16,9 +18,17 @@ function routeCandidates(route: AITaskRoute) {
   return [{ profileId: route.primaryProfileId, model: route.primaryModel }, ...route.fallbackChain];
 }
 
+// Profiles with potentially sensitive URLs are deliberately session-only
+// when local key storage is off. A dangling primary is not permission to
+// send the text to a different service on the next launch.
+export function isPrimaryMissing(config: AIUnifiedSettings, task: AITaskType) {
+  const route = config.routes[task];
+  return !!route && !config.profiles.some((p) => p.id === route.primaryProfileId);
+}
+
 export function resolveTaskProfile(config: AIUnifiedSettings, task: AITaskType) {
   const route = config.routes[task];
-  if (!route) return;
+  if (!route || isPrimaryMissing(config, task)) return;
   for (const { profileId, model } of routeCandidates(route)) {
     const profile = config.profiles.find((p) => p.id === profileId && p.enabled);
     if (profile && (config.privacyMode !== 'local-only' || isLocalProvider(profile))) {
@@ -60,10 +70,11 @@ export class AIRouter {
     const config = state();
     const route = config.routes[task];
     if (!route) throw new PolicyError('No route configured for ' + task);
-    const prompt = renderPrompt(
-      request,
-      config.templates.find((t) => t.id === route.promptTemplateId && t.task === task),
+    if (isPrimaryMissing(config, task)) throw new AIRequestError(missingPrimary);
+    const template = config.templates.find(
+      (t) => t.id === route.promptTemplateId && t.task === task,
     );
+    const prompt = renderPrompt(request, template);
     this.pool.maxConcurrent = config.maxConcurrentRequests;
     this.pool.maxPrefetch = config.pretranslationConcurrency;
     // An explicit reanalysis must not return a cached result from a different
@@ -85,6 +96,32 @@ export class AIRouter {
       };
       const allowed = () => state().privacyMode !== 'local-only' || isLocalProvider(p);
       if (!allowed()) continue;
+      const checkRoute = () => {
+        const current = state();
+        const latest = current.profiles.find((item) => item.id === profile.id);
+        // Refreshing the access token updates the profile while send() is
+        // waiting. Accept that rotation only within the same OAuth session.
+        const refreshed =
+          profile.oauth &&
+          latest?.oauth &&
+          latest.oauth.clientId === profile.oauth.clientId &&
+          latest.oauth.accountEmail === profile.oauth.accountEmail &&
+          latest.kind === profile.kind &&
+          latest.baseUrl === profile.baseUrl &&
+          latest.defaultModel === profile.defaultModel &&
+          latest.thinking === profile.thinking &&
+          latest.customHeaders === profile.customHeaders &&
+          latest.apiKey === profile.apiKey;
+        if (
+          !latest?.enabled ||
+          (latest !== profile && !refreshed) ||
+          current.routes[task] !== route ||
+          current.templates.find((t) => t.id === route.promptTemplateId && t.task === task) !==
+            template ||
+          !allowed()
+        )
+          throw new AIRequestError('AI settings changed. Please try again.');
+      };
       const model = candidate.model || p.defaultModel;
       const key = cacheKey(request, prompt, p.id, model, [
         p.kind,
@@ -99,6 +136,7 @@ export class AIRouter {
       const meta = { providerId: p.id, model, usedFallback: index > 0 };
       const hit = request.bypassCache ? undefined : await this.cache.get(key);
       signal?.throwIfAborted();
+      checkRoute();
       if (hit !== undefined) {
         if (index) config.record('fallbacks');
         config.record('cacheHits');
@@ -113,9 +151,10 @@ export class AIRouter {
         };
         return;
       }
-      pending.push({ p, key, model, meta, allowed });
+      pending.push({ p, key, model, meta, checkRoute });
     }
-    for (const { p, key, model, meta, allowed } of pending) {
+    for (const { p, key, model, meta, checkRoute } of pending) {
+      checkRoute();
       if (meta.usedFallback) config.record('fallbacks');
       let result = '';
       try {
@@ -126,7 +165,7 @@ export class AIRouter {
             let output = '';
             for (let attempt = 0; ; attempt++) {
               shared.throwIfAborted();
-              if (!allowed()) throw new PolicyError('Cloud provider blocked');
+              checkRoute();
               const { usageDay, usage, dailyTokenBudget, record } = state();
               const used =
                 usageDay === new Date().toISOString().slice(0, 10) ? usage.estimatedTokens : 0;
@@ -135,15 +174,23 @@ export class AIRouter {
                 dailyTokenBudget === undefined
                   ? Infinity
                   : dailyTokenBudget - used - cost - this.reservedTokens;
-              if (remaining < 1) throw new PolicyError('Daily AI token budget exhausted');
+              if (remaining < 1) throw new AIRequestError('Daily AI token budget exhausted');
               const reserved = Number.isFinite(remaining)
-                ? Math.min(p.maxTokens ?? 2048, remaining)
+                ? budgetedOutputLimit(p, model, remaining)
                 : 0;
               this.reservedTokens += reserved;
               record('requests');
               record('estimatedTokens', cost);
               let failure: unknown;
-              const input = { ...prompt, model, signal: shared };
+              const generated: { outputTokens?: number; characters: number } = { characters: 0 };
+              const input = {
+                ...prompt,
+                model,
+                signal: shared,
+                checkRoute,
+                usage: generated,
+                outputBudget: reserved || undefined,
+              };
               try {
                 const effective = reserved ? { ...p, maxTokens: reserved } : p;
                 if (stream) {
@@ -158,7 +205,8 @@ export class AIRouter {
                 if (output || attempt >= this.retries || !retryable(error)) throw error;
               } finally {
                 this.reservedTokens -= reserved;
-                if (output) record('estimatedTokens', estimate(output));
+                const tokens = generated.outputTokens ?? Math.ceil(generated.characters / 4);
+                if (tokens) record('estimatedTokens', tokens);
               }
               await backoff(attempt, failure, shared);
             }
@@ -192,6 +240,7 @@ export class AIRouter {
         // Never append a second model's answer to a partial stream.
         if (
           result ||
+          error instanceof AIRequestError ||
           error instanceof PolicyError ||
           (error instanceof Error && error.name === 'AbortError') ||
           (error instanceof ProviderError && [400, 401, 403].includes(error.status))

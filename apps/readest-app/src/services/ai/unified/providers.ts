@@ -2,7 +2,7 @@ import { useAIUnifiedStore } from '@/store/aiUnifiedStore';
 import type { AIProviderProfile as Profile, AIThinkingLevel } from './types';
 
 import { ensureValidChatGPTToken, OPENAI_API_RESOURCE } from './chatgptOAuth';
-import { ProviderError, ChatGPTUsageLimitError } from './providerError';
+import { AIRequestError, ProviderError, ChatGPTUsageLimitError } from './providerError';
 export { ProviderError };
 export const openAIResponsesModels = [
   'gpt-5-mini',
@@ -17,6 +17,10 @@ export interface ProviderInput {
   user: string;
   model?: string;
   signal?: AbortSignal;
+  /** The router reserves this many output tokens across all compatibility retries. */
+  outputBudget?: number;
+  checkRoute?: () => void;
+  usage?: { outputTokens?: number; characters: number };
 }
 const defaults = {
   'openai-responses': OPENAI_API_RESOURCE,
@@ -69,6 +73,27 @@ function geminiThinking(model: string, level: ExplicitThinking) {
 }
 function isOpenAIReasoningModel(model: string) {
   return /^(?:o[1-9](?:$|[-.])|gpt-5|gpt-6)/i.test(model) || /codex/i.test(model);
+}
+
+const unsupportedBudget =
+  'This provider cannot enforce the daily token budget. Choose another provider.';
+
+export function budgetedOutputLimit(p: Profile, model: string, remaining: number) {
+  if (p.oauth?.provider === 'openai-chatgpt') throw new AIRequestError(unsupportedBudget);
+  const level = p.thinking;
+  let reasoning = 0;
+  if (level && level !== 'off' && level !== 'default') {
+    if (p.kind === 'anthropic') reasoning = anthropicBudgets[level];
+    if (p.kind === 'gemini') reasoning = geminiThinking(model, level).thinkingBudget ?? 0;
+    if (p.kind === 'openai-compatible') {
+      const fields = openAIThinking(endpoint(p, '/').hostname, level);
+      if ('thinking_budget' in fields) reasoning = fields.thinking_budget ?? 0;
+    }
+  }
+  const limit = Math.min(p.maxTokens ?? reasoning + 2048, Math.floor(remaining));
+  if (limit <= reasoning)
+    throw new AIRequestError('Lower the thinking depth or increase the daily token budget.');
+  return limit;
 }
 
 function build(
@@ -124,7 +149,7 @@ function build(
           ...(budget
             ? {
                 thinking: { type: 'enabled', budget_tokens: budget },
-                max_tokens: Math.max(max_tokens ?? 2048, budget + 2048),
+                max_tokens: input.outputBudget ?? Math.max(max_tokens ?? 2048, budget + 2048),
               }
             : {
                 temperature,
@@ -266,6 +291,8 @@ async function send(
   options: { retriedParams?: boolean; omitSummary?: boolean } = {},
 ): Promise<{ res: Response; errorDetail: (message: string) => string }> {
   signal.throwIfAborted();
+  const input = request instanceof URL ? undefined : request.input;
+  input?.checkRoute?.();
   if (useAIUnifiedStore.getState().privacyMode === 'local-only' && !isLocalProvider(p))
     throw new Error('Cloud provider blocked');
   const { url, body } =
@@ -298,6 +325,10 @@ async function send(
     typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
       ? (await import('../utils/httpFetch')).getAIFetch()
       : fetch;
+  // Loading the native fetch bridge or refreshing OAuth may have yielded to
+  // changes in Settings. Revalidate at the last point before every POST.
+  signal.throwIfAborted();
+  input?.checkRoute?.();
   const res = await transport(url.href, {
     method: body ? 'POST' : 'GET',
     headers,
@@ -310,6 +341,7 @@ async function send(
   if (!res.ok) {
     if (res.status === 401 && retryAuth && !retryAuth.refreshed && p.oauth?.refreshToken) {
       await res.body?.cancel().catch(() => {});
+      input?.checkRoute?.();
       const latest = useAIUnifiedStore.getState().profiles.find((row) => row.id === p.id) ?? p;
       if (latest.oauth?.clientId !== p.oauth.clientId)
         throw new ProviderError('ChatGPT session changed. Please try again.', 401);
@@ -328,6 +360,13 @@ async function send(
       ? await errorSnippet(res.body)
       : '';
     await res.body?.cancel().catch(() => {});
+    if (
+      input?.outputBudget &&
+      (res.status === 400 || res.status === 422) &&
+      /max_(?:output_|completion_)?tokens|maxOutputTokens|num_predict/i.test(snippet)
+    ) {
+      throw new AIRequestError(unsupportedBudget);
+    }
     if (body && !options.retriedParams && (res.status === 400 || res.status === 422)) {
       const explicitThinking = p.thinking && p.thinking !== 'default';
       if (
@@ -340,7 +379,10 @@ async function send(
         return send(p, signal, request, retryAuth, { omitSummary: true, retriedParams: true });
       }
       if (
-        (explicitThinking || p.temperature != null || p.topP != null || p.maxTokens != null) &&
+        (explicitThinking ||
+          p.temperature != null ||
+          p.topP != null ||
+          (!input?.outputBudget && p.maxTokens != null)) &&
         rejectsOptionalParams(snippet)
       ) {
         return send(
@@ -349,7 +391,7 @@ async function send(
             thinking: 'default',
             temperature: undefined,
             topP: undefined,
-            maxTokens: undefined,
+            maxTokens: input?.outputBudget,
           },
           signal,
           request,
@@ -408,8 +450,14 @@ interface ChatMessage {
   reasoning?: string;
 }
 interface Payload {
+  usage?: { completion_tokens?: number; output_tokens?: number };
+  usageMetadata?: { candidatesTokenCount?: number; thoughtsTokenCount?: number };
+  eval_count?: number;
   error?: { message?: string } | string;
-  response?: { error?: { message?: string } };
+  status?: string;
+  stop_reason?: string;
+  done_reason?: string;
+  response?: { error?: { message?: string }; status?: string; usage?: { output_tokens?: number } };
   object?: string;
   output_text?: string;
   output?: {
@@ -418,11 +466,14 @@ interface Payload {
     summary?: { text?: string }[];
   }[];
   type?: string;
-  delta?: string | { type?: string; text?: string; thinking?: string };
+  delta?: string | { type?: string; text?: string; thinking?: string; stop_reason?: string };
   content?: { type?: string; text?: string; thinking?: string }[];
   message?: string | { content?: string; thinking?: string };
-  choices?: { message?: ChatMessage; delta?: ChatMessage }[];
-  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+  choices?: { message?: ChatMessage; delta?: ChatMessage; finish_reason?: string }[];
+  candidates?: {
+    content?: { parts?: { text?: string; thought?: boolean }[] };
+    finishReason?: string;
+  }[];
 }
 
 function extract(data: Payload, errorDetail: (message: string) => string): ProviderEvent {
@@ -434,6 +485,19 @@ function extract(data: Payload, errorDetail: (message: string) => string): Provi
     throw new ProviderError(errorDetail(message ?? '') || 'Provider returned an error');
   }
   if (data.error) throw new ProviderError('Provider returned an error');
+  if (
+    data.type === 'response.incomplete' ||
+    data.status === 'incomplete' ||
+    data.response?.status === 'incomplete' ||
+    data.choices?.[0]?.finish_reason === 'length' ||
+    data.done_reason === 'length' ||
+    data.stop_reason === 'max_tokens' ||
+    (typeof data.delta === 'object' && data.delta?.stop_reason === 'max_tokens') ||
+    data.candidates?.[0]?.finishReason === 'MAX_TOKENS'
+  )
+    throw new AIRequestError(
+      'The AI response was cut short. Increase the output limit or shorten the text.',
+    );
   if (data.type === 'response.output_text.delta')
     return { text: typeof data.delta === 'string' ? data.delta : undefined };
   if (
@@ -506,6 +570,31 @@ function extract(data: Payload, errorDetail: (message: string) => string): Provi
   };
 }
 
+function parseReply(
+  raw: string,
+  errorDetail: (message: string) => string,
+  usage: ProviderInput['usage'],
+) {
+  const data: Payload = JSON.parse(raw);
+  if (!data || typeof data !== 'object') throw new ProviderError('Empty provider response');
+  if (usage) {
+    // These are cumulative counts, including reasoning even when the service
+    // does not return the underlying text. Never persist the reasoning itself.
+    const count =
+      data.usage?.completion_tokens ??
+      data.usage?.output_tokens ??
+      data.response?.usage?.output_tokens ??
+      data.eval_count ??
+      (data.usageMetadata?.candidatesTokenCount ?? 0) +
+        (data.usageMetadata?.thoughtsTokenCount ?? 0);
+    if (Number.isSafeInteger(count) && count > 0)
+      usage.outputTokens = Math.max(usage.outputTokens ?? 0, count);
+  }
+  const event = extract(data, errorDetail);
+  if (usage) usage.characters += (event.text?.length ?? 0) + (event.reasoning?.length ?? 0);
+  return event;
+}
+
 // Only hold a suffix that could become a tag in the next delta.
 function thinkSplitter() {
   let pending = '';
@@ -563,10 +652,18 @@ async function* generate(
   const split = thinkSplitter();
   try {
     const { res, errorDetail } = await send(p, signal, { input, stream: wireStream });
-    if (!timer || (!stream && res.headers.get('content-type')?.includes('application/json'))) {
-      const { text, reasoning } = extract(await res.json(), errorDetail);
+    const mime = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (!timer || mime === 'application/json' || mime?.endsWith('+json')) {
+      const raw = await res.text();
+      if (!raw.trim()) throw new ProviderError('Empty provider response');
+      const { text, reasoning } = parseReply(raw, errorDetail, input.usage);
       if (reasoning) yield { reasoning };
-      yield* split(text ?? '', true);
+      let answered = false;
+      for (const event of split(text ?? '', true)) {
+        if (event.text) answered = true;
+        yield event;
+      }
+      if (!answered) throw new ProviderError('Empty provider response');
       return;
     }
     let answered = false;
@@ -575,7 +672,7 @@ async function* generate(
       const raw = (p.kind === 'ollama' ? line : line.slice(5)).trim();
       if (!raw) continue;
       if (raw === '[DONE]') break;
-      const { text, reasoning } = extract(JSON.parse(raw), errorDetail);
+      const { text, reasoning } = parseReply(raw, errorDetail, input.usage);
       if (reasoning) yield { reasoning };
       if (!text) continue;
       for (const event of split(text)) {

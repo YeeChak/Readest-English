@@ -90,6 +90,10 @@ export const hasVerticalPanning = (
   return isPanningView(view, viewSettings) && view.isOverflowY();
 };
 
+export const isSelectingText = (view: FoliateView | null | undefined) =>
+  !!view?.renderer.scrollLocked ||
+  !!view?.renderer.getContents?.().some(({ doc }) => doc?.getSelection()?.isCollapsed === false);
+
 // In scrolled mode, snap the page-scroll distance to whole lines so the new view
 // tiles cleanly: forward, the new view's top aligns to the first line that wasn't
 // fully visible (so no already-shown line repeats and lines aren't cut at the top);
@@ -102,27 +106,32 @@ const snapScrolledDistanceToLines = (
 ): number => {
   try {
     let doc: Document | undefined;
-    let container: Element | null = null;
+    let viewport: { top: number; height: number; scrollTop: number } | undefined;
     let frameTop = 0;
     for (const content of view.renderer.getContents()) {
       const frame = content.doc?.defaultView?.frameElement;
       if (!frame) continue;
       const bounds = frame.getBoundingClientRect();
       if (bounds.bottom <= 1 || bounds.top >= window.innerHeight) continue;
+      if (!viewport) {
+        let parent: Element | null = frame;
+        while (parent && parent.id !== 'container') parent = parent.parentElement;
+        if (!(parent instanceof HTMLElement)) continue;
+        const { top, height } = parent.getBoundingClientRect();
+        viewport = { top, height, scrollTop: parent.scrollTop };
+      }
+      // Only the chapter crossing the outgoing viewport edge can have a
+      // clipped line. Both neighbours may be visible, in either load order.
+      const edge = viewport.top + (forward ? viewport.height : 0);
+      if (bounds.top >= edge || bounds.bottom <= edge) continue;
       doc = content.doc;
-      container = frame;
       frameTop = bounds.top;
       break;
     }
-    if (!doc) return distance;
-    while (container && container.id !== 'container') container = container.parentElement;
-    if (!(container instanceof HTMLElement)) return distance;
-
-    const cRect = container.getBoundingClientRect();
-    const size = cRect.height;
-    const scrollTop = container.scrollTop;
+    if (!doc || !viewport) return distance;
+    const { top, height: size, scrollTop } = viewport;
     const bottomEdge = scrollTop + size;
-    const toContent = (localY: number) => localY + frameTop - cRect.top + scrollTop;
+    const toContent = (localY: number) => localY + frameTop - top + scrollTop;
 
     const range = doc.createRange();
     range.selectNodeContents(doc.body);
@@ -815,6 +824,7 @@ export const usePagination = (
   // Horizontal pan of a zoomed page when the current touch began (see below);
   // undefined when this interceptor did not see the touch start.
   const swipeStartPanXRef = useRef<number | null | undefined>(undefined);
+  const selectingRef = useRef(false);
 
   // Touch swipe page flip for fixed-layout books — registered as a touch interceptor
   // so it participates in the priority-based consumption chain.
@@ -822,13 +832,31 @@ export const usePagination = (
     `swipe-flip-${bookKey}`,
     (bk, detail) => {
       if (bk !== bookKey) return false;
-      if (detail.phase === 'start') {
-        swipeStartPanXRef.current = viewRef.current?.renderer.panX ?? null;
+      if (detail.phase === 'cancel') {
+        selectingRef.current = false;
+        swipeStartPanXRef.current = undefined;
         return false;
+      }
+      if (detail.phase === 'start') {
+        selectingRef.current = false;
+        swipeStartPanXRef.current = viewRef.current?.renderer.panX ?? null;
+      }
+      // The captured-turn interceptor yields during text selection. Don't
+      // reinterpret the release as a swipe, even if a handle briefly collapsed.
+      const currentView = viewRef.current;
+      if (
+        currentView?.book?.rendition?.layout === 'pre-paginated' &&
+        !currentView.renderer.scrolled
+      ) {
+        selectingRef.current ||= isSelectingText(currentView);
       }
       if (detail.phase !== 'end') return false;
       const startPanX = swipeStartPanXRef.current;
       swipeStartPanXRef.current = undefined;
+      if (selectingRef.current) {
+        selectingRef.current = false;
+        return false;
+      }
       const bookData = getBookData(bookKey);
       const viewSettings = getViewSettings(bookKey);
       if (!bookData?.isFixedLayout || viewSettings?.scrolled) return false;

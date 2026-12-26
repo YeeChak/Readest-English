@@ -14,6 +14,7 @@ import {
 } from '@/services/vocabulary/entry';
 import {
   VOCABULARY_FILENAME,
+  parseVocabularyFile,
   readVocabularyFile,
   writeVocabularyFile,
 } from '@/services/vocabulary/persistence';
@@ -69,6 +70,7 @@ interface VocabularyStore {
   getLearningStats(now?: number): ReturnType<typeof learningStats>;
   entries: Record<string, VocabularyEntry>;
   loaded: boolean;
+  loadFailed?: boolean;
   /**
    * Words the data file held at load (0 when missing or unreadable). Sync
    * ignores its saved cursor then, so the server can rebuild the list.
@@ -130,15 +132,21 @@ const schedulePersist = () => {
 // modifiedAt 0: an entry made by a lookup carries no edit, so it must never
 // outrank a Learning / Mastered mark or hint set on another device. Explicit
 // edits stamp the current time.
-// Copy an unreadable data file aside before the next save replaces it.
-const keepUnreadableCopy = async (appService: AppService) => {
+// A failed read is not an empty file. Only reset after retaining the actual
+// malformed payload, and never discard a valid file returned by a retry.
+async function recoverVocabulary(app: AppService): Promise<VocabularyEntry[]> {
+  const raw = await app.readFile(VOCABULARY_FILENAME, 'Data', 'text');
+  if (typeof raw !== 'string') throw new Error('Vocabulary unavailable');
   try {
-    const raw = await appService.readFile(VOCABULARY_FILENAME, 'Data', 'text');
-    await appService.writeFile(`${VOCABULARY_FILENAME}.bak`, 'Data', raw as string);
-  } catch (err) {
-    console.warn('[vocabulary] could not keep a copy of the data file', err);
+    return parseVocabularyFile(raw);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const backup = `${VOCABULARY_FILENAME}.bak`;
+    const name = (await app.exists(backup, 'Data')) ? `${backup}.${Date.now()}` : backup;
+    await app.writeFile(name, 'Data', raw);
+    return [];
   }
-};
+}
 
 function revive(
   entry: VocabularyEntry | undefined,
@@ -178,6 +186,41 @@ function normalizeLearning(entry: VocabularyEntry): VocabularyEntry {
 // subscribers without adding bookkeeping to the store or retaining old decks.
 type Entries = VocabularyStore['entries'];
 const writes = new WeakMap<Entries, { previous: Entries; rows: readonly VocabularyEntry[] }>();
+// Serialize a restore with delayed saves. Re-merge only if an actual edit
+// arrived during the write. Reloading and merging the entire stale store
+// by key would collapse independently paired notes back onto one another.
+export function persistVocabularyRestore(
+  app: AppService,
+  merge: (local: Entries, pending?: Entries) => Entries,
+) {
+  const run = writeChain.then(async () => {
+    const disk = await readVocabularyFile(app);
+    const byId = Object.fromEntries(disk.map((e) => [e.id, e]));
+    const build = (state: VocabularyStore) => {
+      const merged = state.loaded ? merge(state.entries) : merge(byId, state.entries);
+      for (const [id, entry] of Object.entries(merged)) merged[id] = normalizeLearning(entry);
+      return merged;
+    };
+    const before = useVocabularyStore.getState();
+    const snapshot = build(before);
+    await writeVocabularyFile(app, Object.values(snapshot));
+    const current = useVocabularyStore.getState();
+    const edited = current.entries !== before.entries;
+    const entries = edited ? build(current) : snapshot;
+    appServiceRef = app;
+    useVocabularyStore.setState({
+      entries,
+      loaded: true,
+      loadFailed: false,
+      loadedCount: Object.keys(entries).length,
+      version: current.version + 1,
+    });
+    if (edited) await writeVocabularyFile(app, Object.values(entries));
+  });
+  writeChain = run.catch(() => {});
+  return run;
+}
+
 export function getVocabularyEdits(previous: Entries, current: Entries) {
   const write = writes.get(current);
   return write?.previous === previous ? write.rows : undefined;
@@ -215,9 +258,15 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
       try {
         list = await readVocabularyFile(appService);
       } catch (err) {
-        console.warn('[vocabulary] unreadable data file, keeping a copy', err);
-        await keepUnreadableCopy(appService);
+        try {
+          list = await recoverVocabulary(appService);
+        } catch {
+          console.warn('[vocabulary] original preserved, will retry loading', err);
+          if (!get().loaded) set({ loadFailed: true });
+          return;
+        }
       }
+      if (get().loaded) return;
       // Saves made before the file loaded were skipped; save the merged list.
       const unsaved = Object.keys(get().entries).length > 0;
       set((s) => {
@@ -231,7 +280,13 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
           else entries[e.id] = mergeEntries(e, cur);
           entries[e.id] = normalizeLearning(entries[e.id]!);
         }
-        return { entries, loaded: true, loadedCount: list.length, version: s.version + 1 };
+        return {
+          entries,
+          loaded: true,
+          loadFailed: false,
+          loadedCount: list.length,
+          version: s.version + 1,
+        };
       });
       if (unsaved) schedulePersist();
     },
@@ -394,7 +449,11 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
       );
     },
 
-    flush: () => {
+    flush: async () => {
+      if (get().loadFailed && appServiceRef) {
+        await get().load(appServiceRef);
+        if (!get().loaded) throw new Error('Vocabulary unavailable');
+      }
       if (persistTimer) clearTimeout(persistTimer);
       persistTimer = null;
       return saveNow();

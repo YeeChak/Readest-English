@@ -9,7 +9,7 @@ const settings = {
   translateTargetLang: 'zh',
   showTranslateSource: true,
 };
-const progress = { index: 0, range: document.createRange() };
+let progress = { index: 0, range: document.createRange() };
 const legacy = vi.fn();
 vi.mock('@/store/readerStore', () => ({
   useReaderStore: (selector: (s: unknown) => unknown) =>
@@ -24,9 +24,48 @@ vi.mock('@/hooks/useTranslator', () => ({ useTranslator: () => ({ translate: leg
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => s }));
 vi.mock('@/utils/walk', () => ({ walkTextNodes: (root: Element) => Array.from(root.children) }));
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   useAIUnifiedStore.setState(useAIUnifiedStore.getInitialState(), true);
+});
+test.each([true, false])('only translates the last settled page (closed=%s)', async (closed) => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const root = document.createElement('div');
+  for (let i = 0; i < 70; i++) {
+    const p = document.createElement('p');
+    p.textContent = 'Paragraph ' + i;
+    root.appendChild(p);
+  }
+  document.body.append(root);
+  const jump = (i: number) => {
+    progress = { index: 0, range: document.createRange() };
+    progress.range.selectNodeContents(root.children[i]!);
+  };
+  jump(4);
+  const translate = vi
+    .spyOn(getUnifiedAIService(), 'translateWithContext')
+    .mockResolvedValue('译文');
+  const hook = renderHook(() => useTextTranslation('book', root));
+  for (const i of [21, 38]) {
+    await vi.advanceTimersByTimeAsync(100);
+    jump(i);
+    hook.rerender();
+  }
+  if (closed) hook.unmount();
+  await vi.advanceTimersByTimeAsync(800);
+  expect(translate.mock.calls.map(([req]) => req.text)).toEqual(
+    closed ? [] : Array.from({ length: 8 }, (_, i) => 'Paragraph ' + (36 + i)),
+  );
+  if (!closed) hook.unmount();
+  root.remove();
 });
 test('translates visible paragraphs and disposes read-ahead on chapter change', async () => {
   vi.stubGlobal(

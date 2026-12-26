@@ -37,13 +37,20 @@ export function FsrsReviewSession({ kind = '' }: { kind?: string }) {
   const entry = entries[queue[done] ?? ''];
 
   const [answer, setAnswer] = useState('');
-  const [feedback, setFeedback] = useState('');
+  const [correction, setCorrection] = useState<{ id: string; answer: string; text: string } | null>(
+    null,
+  );
+  const feedback =
+    correction && correction.id === entry?.id && correction.answer === answer
+      ? correction.text
+      : '';
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), [entry?.id]);
   const ask = async () => {
     if (!entry) return;
+    request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
@@ -60,7 +67,9 @@ export function FsrsReviewSession({ kind = '' }: { kind?: string }) {
           answer: answer.trim() || undefined,
         }),
       });
-      if (!controller.signal.aborted) setFeedback(result.result.slice(0, 32000));
+      if (!controller.signal.aborted && request.current === controller) {
+        setCorrection({ id: entry.id, answer, text: result.result.slice(0, 32000) });
+      }
     } catch {
       if (!controller.signal.aborted)
         setError(_('AI Coach unavailable. Check your AI chat settings.'));
@@ -74,7 +83,7 @@ export function FsrsReviewSession({ kind = '' }: { kind?: string }) {
     request.current?.abort();
     store.recordReview(entry.id, rating, Date.now(), answer, feedback);
     setAnswer('');
-    setFeedback('');
+    setCorrection(null);
     setError('');
     setBusy(false);
     const updated = useVocabularyStore.getState().entries[entry.id];
@@ -192,11 +201,14 @@ export function FsrsReviewSession({ kind = '' }: { kind?: string }) {
           aria-label={_('Practice sentence')}
           maxLength={32000}
           value={answer}
-          disabled={busy}
           placeholder={_('Optional · Write a sentence')}
           onChange={(e) => {
+            request.current?.abort();
+            request.current = null;
+            setBusy(false);
+            setError('');
             setAnswer(e.target.value);
-            setFeedback('');
+            setCorrection(null);
           }}
         />
         <button type='button' disabled={busy} className={button} onClick={() => void ask()}>

@@ -25,6 +25,7 @@ vi.mock('@/utils/event', () => ({
 }));
 
 import { useMouseEvent } from '@/app/reader/hooks/useIframeEvents';
+import { handleWheel } from '@/app/reader/utils/iframeEventHandlers';
 import { eventDispatcher } from '@/utils/event';
 
 function dispatchWheelMessage(
@@ -60,6 +61,54 @@ describe('useMouseEvent wheel handling', () => {
     cleanup();
     vi.useRealTimers();
     vi.resetAllMocks();
+  });
+
+  test.each([
+    [18, 268, 1],
+    [300, 2, 2],
+  ])('groups wheel input %ims apart despite %ims between messages', (inputGap, queueGap, expected) => {
+    vi.useFakeTimers();
+    const handler = vi.fn();
+    renderHook(() => useMouseEvent('book-1', handler));
+    const post = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    try {
+      // The first event is from an older chapter iframe with an earlier time origin.
+      for (const [timeOrigin, timeStamp] of [
+        [2000, 1100],
+        [3000, 100 + inputGap],
+      ]) {
+        const event = new WheelEvent('wheel', { view: window, deltaY: 44 });
+        Object.defineProperty(event, 'view', { value: { performance: { timeOrigin } } });
+        Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+        handleWheel('book-1', event);
+      }
+      for (const [data] of post.mock.calls) {
+        window.dispatchEvent(new MessageEvent('message', { data }));
+        vi.advanceTimersByTime(queueGap);
+      }
+      expect(handler).toHaveBeenCalledTimes(expected);
+    } finally {
+      post.mockRestore();
+    }
+  });
+
+  test('the first deliberate wheel after a native pan is timed from the input sample', () => {
+    const handler = vi.fn();
+    renderHook(() => useMouseEvent('book-1', handler));
+    for (const timeStamp of [1000, 1280]) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            bookKey: 'book-1',
+            type: 'iframe-wheel',
+            deltaY: 50,
+            nativeScrollY: timeStamp === 1000,
+            timeStamp,
+          },
+        }),
+      );
+    }
+    expect(handler).toHaveBeenCalledOnce();
   });
 
   test('movement and keyboard messages bypass mouse pagination', () => {

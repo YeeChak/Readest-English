@@ -481,6 +481,31 @@ describe('DictionarySheet — concurrent lookup', () => {
     expect(screen.queryByText('Empty Two')).toBeNull();
   });
 
+  it.each([
+    'empty',
+    'error',
+    'unsupported',
+  ] as const)('explains %s when there is no other source', async (reason) => {
+    const empty = buildEmptyProvider('empty', 'Empty');
+    providersForNextRender.push({
+      ...empty,
+      lookup: async () =>
+        reason === 'error' ? { ok: false, reason, message: 'offline' } : { ok: false, reason },
+    });
+    renderSheet({ word: 'sample' });
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          reason === 'empty'
+            ? 'No matching entry found.'
+            : reason === 'error'
+              ? 'Dictionary lookup failed.'
+              : 'Dictionary unavailable for this lookup.',
+        ),
+      ).toBeTruthy(),
+    );
+  });
+
   it('finds a known word after an empty lookup without closing the sheet', async () => {
     providersForNextRender.push(buildRealStarDictProvider());
     const { rerender } = renderSheet({ word: 'not-in-cmudict' });
@@ -720,6 +745,29 @@ describe('DictionarySheet — context dictionary AI translator (#7669)', () => {
 
   afterEach(() => {
     useCustomTranslatorStore.setState({ translators: [], loaded: false });
+  });
+
+  it('shows the active unified lookup service instead of a legacy picker', async () => {
+    const { useAIUnifiedStore } = await import('@/store/aiUnifiedStore');
+    const old = useAIUnifiedStore.getState().routes;
+    useAIUnifiedStore.setState({
+      routes: { lookup: { primaryProfileId: 'unified', fallbackChain: [] } },
+    });
+    try {
+      useCustomTranslatorStore.setState({
+        loaded: true,
+        translators: [llm('gpt', 'GPT'), llm('claude', 'Claude')],
+      });
+      contextLookup.mockImplementation(async (_word: string, ctx: DictionaryLookupContext) => {
+        ctx.container.textContent = 'A unified answer';
+        return { ok: true, sourceLabel: 'Selected unified model' };
+      });
+      renderSheet({ word: 'hello', contextOnly: true });
+      await screen.findByText('Selected unified model');
+      expect(screen.queryByLabelText('AI Translator')).toBeNull();
+    } finally {
+      useAIUnifiedStore.setState({ routes: old });
+    }
   });
 
   it('asks another of the AI translators from the card, without re-asking the other cards', async () => {
@@ -1103,6 +1151,17 @@ describe('DictionarySheet - image zoom', () => {
 
     const viewer = await waitFor(() => screen.getByTestId('dict-image-viewer'));
     expect(viewer.getAttribute('data-src')).toBe('data:image/png;base64,blob:test/pic-3');
+  });
+
+  it('opens the tapped picture when a second larger picture is visible', async () => {
+    providersForNextRender.push(buildShadowImageProvider());
+    renderSheet({ word: 'hello' });
+    const host = await screen.findByTestId('img-shadow-host');
+    const thumb = host.shadowRoot!.querySelector('img.thumb') as HTMLImageElement;
+    (thumb.previousElementSibling as HTMLImageElement).style.display = 'inline';
+    fireEvent.click(thumb);
+    const viewer = await screen.findByTestId('dict-image-viewer');
+    expect(viewer.getAttribute('data-src')).toBe('data:image/png;base64,blob:test/pic-thumb');
   });
 
   it('zooms the hidden full-resolution twin, not the thumbnail (#6018)', async () => {

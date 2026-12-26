@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ColorPanel } from '@/app/reader/components/footerbar/ColorPanel';
@@ -22,29 +22,75 @@ const theme = vi.hoisted(() => ({
   setThemeColor: vi.fn(),
 }));
 
+const environment = vi.hoisted(() => ({
+  envConfig: {},
+  appService: { isMobileApp: false, hasScreenBrightness: false },
+}));
+const device = vi.hoisted(() => ({
+  getScreenBrightness: vi.fn(),
+  setScreenBrightness: vi.fn(),
+}));
+
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (key: string) => key,
 }));
 vi.mock('@/context/EnvContext', () => ({
-  useEnv: () => ({ envConfig: {}, appService: { isMobileApp: false } }),
+  useEnv: () => environment,
 }));
 vi.mock('@/store/settingsStore', () => ({
   useSettingsStore: () => ({
-    settings: { screenBrightness: -1, globalReadSettings: { customThemes: [paper] } },
+    settings: {
+      screenBrightness: -1,
+      autoScreenBrightness: false,
+      globalReadSettings: { customThemes: [paper] },
+    },
   }),
 }));
 vi.mock('@/store/deviceStore', () => ({
-  useDeviceControlStore: () => ({
-    getScreenBrightness: vi.fn(),
-    setScreenBrightness: vi.fn(),
-  }),
+  useDeviceControlStore: () => device,
 }));
+vi.mock('@/helpers/settings', () => ({ saveSysSettings: vi.fn() }));
 vi.mock('@/store/themeStore', () => ({
   useThemeStore: () => theme,
 }));
 
 const renderPanel = () =>
   render(<ColorPanel actionTab='color' bottomOffset='0px' forceMobileLayout />);
+
+describe('footer brightness', () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    environment.appService = { isMobileApp: false, hasScreenBrightness: false };
+    vi.clearAllMocks();
+  });
+
+  it('keeps the dragged value when the opening read resolves before the debounced write', async () => {
+    vi.useFakeTimers();
+    environment.appService = { isMobileApp: true, hasScreenBrightness: true };
+    const read = Promise.withResolvers<number>();
+    device.getScreenBrightness.mockReturnValueOnce(read.promise);
+    renderPanel();
+    const slider = screen.getByRole('slider');
+    fireEvent.change(slider, { target: { value: '90' } });
+    expect(slider.getAttribute('aria-valuenow')).toBe('81');
+    await act(async () => read.resolve(0.25));
+    expect(slider.getAttribute('aria-valuenow')).toBe('81');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(device.setScreenBrightness).toHaveBeenCalledWith(0.81, false);
+  });
+
+  it('accepts only the latest read after switching tabs', async () => {
+    environment.appService = { isMobileApp: true, hasScreenBrightness: true };
+    const first = Promise.withResolvers<number>();
+    device.getScreenBrightness.mockReturnValueOnce(first.promise).mockResolvedValueOnce(0.65);
+    const { rerender } = renderPanel();
+    rerender(<ColorPanel actionTab='font' bottomOffset='0px' forceMobileLayout />);
+    rerender(<ColorPanel actionTab='color' bottomOffset='0px' forceMobileLayout />);
+    await act(async () => first.resolve(0.25));
+    expect(screen.getByRole('slider').getAttribute('aria-valuenow')).toBe('65');
+  });
+});
 
 // The footer's Color panel listed only the built-in themes, so a custom theme
 // could be picked only from Settings (#7481).
