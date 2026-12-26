@@ -43,6 +43,7 @@ export interface NativePaperResult {
   cancelled?: boolean;
   coverHeld?: boolean;
   canPipelineCapture?: boolean;
+  deferNavigation?: boolean;
   keys?: string[];
 }
 type Rect = { x: number; y: number; width: number; height: number };
@@ -53,10 +54,9 @@ type Scene = {
   navigated: boolean;
   started: boolean;
   touchTracked: boolean;
-  /** Started while the previous turn or its warm-up still ran. */
-  burst: boolean;
   /** Native can take a capture while this scene settles. */
   canPipelineCapture: boolean;
+  deferNavigation?: boolean;
 };
 // The native scene outlives a page reload. Start each page load at its own
 // owner, or a reloaded reader inherits the old page's generation and every
@@ -156,10 +156,18 @@ export class NativePageTurn extends CapturedPageTurn {
   }
   /** Restore the turning cell's WebView before navigation commits and cover removal. */
   #thawWebView() {
-    const host = this.#frozenHost;
+    const host = this.#frozenHost ?? this.host.getHostElement?.();
     if (!host) return;
     this.#frozenHost = null;
     delete host.dataset['nativeTurnFrozen'];
+  }
+  /** A queued turn may inherit the cover, but never an old WebView freeze. */
+  #releaseOrphanCover(lower: boolean) {
+    if (this.#scene) return;
+    this.#thawWebView();
+    if (!lower || !this.#coverHeld || this.#warming) return;
+    this.#coverHeld = false;
+    return this.#call({ op: 'idle' }).catch(() => {});
   }
   /** Abort idle previews so input can restore and use the live paginator.
    * Already-uploaded resident keys are kept in sync with native `result.keys`. */
@@ -182,11 +190,10 @@ export class NativePageTurn extends CapturedPageTurn {
       void ack.finally(() => this.#cancellations.delete(ack));
     };
     signal?.addEventListener('abort', cancel, { once: true });
-    let restore: void | (() => void | Promise<void>) = undefined;
+    let restore: void | (() => void | Promise<void>) | null = null;
     try {
       restore = await this.host.preparePixelCapture?.();
       if (signal?.aborted || generation !== this.#generation || !this.#allowed()) return false;
-      // Android picks its paper surface for this column count before the upload.
       const columns = this.host.getColumnCount?.() ?? 1;
       const result = await this.#call({
         op: 'capture',
@@ -213,7 +220,7 @@ export class NativePageTurn extends CapturedPageTurn {
       )
         return false;
       this.#keys.add(key);
-      while (this.#keys.size > 3) this.#keys.delete(this.#keys.values().next().value!);
+      while (this.#keys.size > 5) this.#keys.delete(this.#keys.values().next().value!);
       return true;
     } finally {
       signal?.removeEventListener('abort', cancel);
@@ -334,7 +341,9 @@ export class NativePageTurn extends CapturedPageTurn {
   /** Invalidate preparation and cancel an active scene when interaction becomes blocked. */
   override invalidatePreparedCapture() {
     this.#stopWarm();
+    void this.#releaseOrphanCover(true);
     if (this.#scene && !this.#allowed()) {
+      this.#lookaheadAbort?.abort();
       // Native `cancel` hides its sheet, so the reader must show again.
       this.#thawWebView();
       void this.#call({ op: 'cancel', turnId: this.#scene.session.id }).catch(() => {});
@@ -380,9 +389,6 @@ export class NativePageTurn extends CapturedPageTurn {
   ): Promise<boolean> {
     if (!this.#eligible(style)) return super.beginDrag(forward, rtl, style);
     this.#claim();
-    // A turn that starts while the previous turn or its warm-up still runs is
-    // part of a burst, which the warm-up after each turn cannot keep up with.
-    const burst = !!this.#scene || !!this.#warming;
     this.#lastForward = forward;
     // The turn takes over the touch, so warm-ups after it preview neighbours again.
     this.#touchRetained = false;
@@ -413,7 +419,6 @@ export class NativePageTurn extends CapturedPageTurn {
         navigated: false,
         started: false,
         touchTracked: false,
-        burst,
         canPipelineCapture: false,
       };
       this.#scene = scene;
@@ -470,10 +475,14 @@ export class NativePageTurn extends CapturedPageTurn {
         if (result.ready === false) throw new Error('Native paper scene was not started');
         if (this.#dead || this.#scene !== scene || !this.#allowed()) return false;
         this.#coverHeld = false;
-        this.#freezeWebView();
+        // A released Android RuntimeShader turn holds an opaque sheet and
+        // defers navigation until settle. Hiding the static WebView here would
+        // invalidate its tiles twice. Live drags and pipelined turns still freeze.
+        if (!session.released || !result.deferNavigation) this.#freezeWebView();
         scene.started = true;
         scene.touchTracked = result.touchTracked === true;
         scene.canPipelineCapture = result.canPipelineCapture === true;
+        scene.deferNavigation = result.deferNavigation === true;
         if (
           !scene.touchTracked &&
           !session.released &&
@@ -490,18 +499,18 @@ export class NativePageTurn extends CapturedPageTurn {
         if (this.#scene === scene && !this.#allowed()) await this.#restore(scene);
       }
     });
+    const failedStart = async () => {
+      if (this.#session === session) this.#session = null;
+      if (this.#scene?.session === session) await this.#restore(this.#scene);
+      await this.#releaseOrphanCover(this.#turn === session.id);
+    };
     const ready = run.then(
       async (started) => {
-        if (!started && this.#scene?.session === session) await this.#restore(this.#scene);
-        if (!started && this.#session === session) this.#session = null;
-        if (!started && this.#coverHeld && this.#turn === session.id && !this.#session) {
-          this.#coverHeld = false;
-          await this.#call({ op: 'idle' }).catch(() => {});
-        }
+        if (!started) await failedStart();
         return started;
       },
-      (error) => {
-        if (this.#session === session) this.#session = null;
+      async (error) => {
+        await failedStart();
         throw error;
       },
     );
@@ -547,7 +556,10 @@ export class NativePageTurn extends CapturedPageTurn {
     this.#session = null;
     const run = this.#queue.then(async () => {
       const scene = this.#scene;
-      if (!scene || scene.session !== session || this.#dead) return;
+      if (!scene || scene.session !== session || this.#dead) {
+        await this.#releaseOrphanCover(!this.#session);
+        return;
+      }
       cancelAnimationFrame(this.#moveRaf);
       this.#moveRaf = 0;
       try {
@@ -563,17 +575,14 @@ export class NativePageTurn extends CapturedPageTurn {
         // Shorten that scene's tail too, preserving a visible native animation.
         if (this.#turn > session.id)
           void this.#call({ op: 'complete', turnId: session.id }).catch(() => {});
-        // Only a burst outpaces the warm-up after each turn: a turn that
-        // started while another one ran, or one with the next already queued.
+        // RuntimeShader shares the WebView's RenderThread. Keep both navigation
+        // and PixelCopy behind its final frame, even when previews are disabled.
         const lookahead =
           commit &&
-          scene.canPipelineCapture &&
-          (scene.burst || this.#turn > session.id) &&
+          !scene.deferNavigation &&
           !scene.navigated &&
           !this.#invalidationHeld &&
-          this.#allowed() &&
-          this.native.renderer.previewPage &&
-          this.host.isPreviewAllowed?.() !== false
+          this.#allowed()
             ? this.#lookahead(scene)
             : null;
         // A failed navigation is rethrown below, once the settle has ended.
@@ -587,9 +596,10 @@ export class NativePageTurn extends CapturedPageTurn {
           throw error;
         }
         this.#thawWebView();
-        const confirmed = commit && !result.cancelled && this.#allowed();
-        if (!confirmed || this.#invalidationHeld) this.#lookaheadAbort?.abort();
+        const accepted = commit && !result.cancelled && this.#allowed();
+        if (!accepted || this.#invalidationHeld) this.#lookaheadAbort?.abort();
         await lookahead;
+        const confirmed = accepted && this.#allowed();
         if (confirmed && !scene.navigated) await this.#navigate(scene.forward);
         // A disposed reader keeps the page its settle navigated to.
         if (!confirmed && scene.navigated && !this.#dead) await this.#navigate(!scene.forward);
@@ -623,7 +633,7 @@ export class NativePageTurn extends CapturedPageTurn {
     return run;
   }
 
-  /** Commit a burst turn's navigation under its settling sheet and capture the
+  /** Commit navigation under the settling sheet and optionally capture the
    * page after next, so the next turn starts from resident sheets. A failed
    * capture leaves that page to the next turn; a failed navigation rejects. */
   async #lookahead(scene: Scene) {
@@ -635,14 +645,18 @@ export class NativePageTurn extends CapturedPageTurn {
       this.#thawWebView();
       await this.#navigate(scene.forward);
       scene.navigated = true;
+      if (
+        !scene.canPipelineCapture ||
+        !this.native.renderer.previewPage ||
+        this.host.isPreviewAllowed?.() === false
+      )
+        return;
       const rect = this.#rect();
       const next = this.#key(scene.forward ? 1 : -1);
       if (signal.aborted || !rect || !next || this.#keys.has(next) || !this.#allowed()) return;
-      await this.native.renderer.previewPage!(
-        scene.forward,
-        () => this.#capture(next, rect, signal, true),
-        signal,
-      ).catch(() => {});
+      await this.native.renderer
+        .previewPage(scene.forward, () => this.#capture(next, rect, signal, true), signal)
+        .catch(() => {});
     } finally {
       if (this.#lookaheadAbort === abort) this.#lookaheadAbort = null;
     }

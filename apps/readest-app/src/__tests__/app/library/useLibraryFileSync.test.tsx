@@ -32,10 +32,6 @@ vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (text: string) => text,
 }));
 
-vi.mock('@/hooks/useQuotaStats', () => ({
-  useQuotaStats: () => ({ userProfilePlan: 'free' }),
-}));
-
 vi.mock('@/services/sync/cloudSyncProvider', () => ({
   getActiveFileSyncBackends: () => routing.backends,
 }));
@@ -45,6 +41,7 @@ vi.mock('@/services/sync/file/runLibrarySync', () => ({
 }));
 
 const { useLibraryFileSync } = await import('@/app/library/hooks/useLibraryFileSync');
+const { useTransferStore } = await import('@/store/transferStore');
 const { useLibraryStore } = await import('@/store/libraryStore');
 const { useSettingsStore } = await import('@/store/settingsStore');
 
@@ -67,6 +64,28 @@ afterEach(() => {
 });
 
 describe('useLibraryFileSync trigger (issue #5062 Task 8)', () => {
+  it('coalesces reconnects and stops resyncing once the failed Google operation succeeds', () => {
+    routing.backends = ['gdrive'];
+    const store = useTransferStore.getState();
+    const add = () => store.addFileTransfer('gdrive', '/Readest/library.json', 'download');
+    renderHook(() => useLibraryFileSync());
+    vi.advanceTimersByTime(5000);
+    store.setTransferStatus(
+      add(),
+      'failed',
+      'error sending request for url (https://oauth2.googleapis.com/token)',
+    );
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+    vi.advanceTimersByTime(5000);
+    expect(runFileLibrarySyncPass).toHaveBeenCalledTimes(2);
+    store.setTransferStatus(add(), 'completed');
+    window.dispatchEvent(new Event('online'));
+    vi.advanceTimersByTime(5000);
+    expect(runFileLibrarySyncPass).toHaveBeenCalledTimes(2);
+    store.clearCompleted();
+  });
+
   it('debounces a burst of library changes into a single pass call', async () => {
     routing.backends = ['webdav'];
 

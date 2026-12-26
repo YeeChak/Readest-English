@@ -97,7 +97,23 @@ struct FileWindow {
     content_type: String,
 }
 
-type Files = Arc<RwLock<HashMap<String, FileWindow>>>;
+const MAX_WINDOWS: usize = 256;
+type FileTable = std::collections::VecDeque<(String, FileWindow)>;
+type Files = Arc<RwLock<FileTable>>;
+
+#[tauri::command]
+pub fn media_proxy_unregister_file(id: String) -> Result<bool, String> {
+    let Some(proxy) = PROXY.get() else {
+        return Ok(false);
+    };
+    let mut files = proxy
+        .files
+        .write()
+        .map_err(|_| "media proxy: file table poisoned")?;
+    let count = files.len();
+    files.retain(|(key, _)| key != &id);
+    Ok(files.len() != count)
+}
 
 struct Proxy {
     base: String,
@@ -109,7 +125,7 @@ async fn proxy() -> Result<&'static Proxy, String> {
     PROXY
         .get_or_try_init(|| async {
             let origins: Origins = Arc::new(RwLock::new(HashMap::new()));
-            let files: Files = Arc::new(RwLock::new(HashMap::new()));
+            let files = Files::default();
             let base = start(Clients::new()?, origins.clone(), files.clone()).await?;
             Ok::<_, String>(Proxy {
                 base,
@@ -184,10 +200,7 @@ pub async fn get_media_file_url<R: Runtime>(
     Ok(format!("{}/file/{id}", proxy.base))
 }
 
-fn register_file(
-    files: &RwLock<HashMap<String, FileWindow>>,
-    window: FileWindow,
-) -> Result<String, String> {
+fn register_file(files: &RwLock<FileTable>, window: FileWindow) -> Result<String, String> {
     // The window is served to the WebView's origin, so it may only carry an
     // audio type: never one the page would render or run.
     let content_type = &window.content_type;
@@ -199,11 +212,16 @@ fn register_file(
     let mut files = files
         .write()
         .map_err(|_| "media proxy: file table poisoned".to_string())?;
-    if let Some((id, _)) = files.iter().find(|(_, known)| **known == window) {
-        return Ok(id.clone());
+    if let Some(index) = files.iter().position(|(_, known)| *known == window) {
+        let (id, _) = files.remove(index).unwrap();
+        files.push_back((id.clone(), window));
+        return Ok(id);
+    }
+    if files.len() >= MAX_WINDOWS {
+        files.pop_front();
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
-    files.insert(id.clone(), window);
+    files.push_back((id.clone(), window));
     Ok(id)
 }
 
@@ -383,7 +401,12 @@ fn serve_file(
     let window = files
         .read()
         .ok()
-        .and_then(|files| files.get(id).cloned())
+        .and_then(|files| {
+            files
+                .iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, window)| window.clone())
+        })
         .ok_or(StatusCode::NOT_FOUND)?;
     let len = window.end - window.start;
     let range = req.headers().get(RANGE).and_then(|v| v.to_str().ok());
@@ -691,9 +714,7 @@ mod tests {
             verified: test_client(),
             self_signed: test_client(),
         };
-        start(clients, origins, Arc::new(RwLock::new(HashMap::new())))
-            .await
-            .unwrap()
+        start(clients, origins, Files::default()).await.unwrap()
     }
 
     /// A 1000-byte "book" on disk and a proxy serving the window [100, 600)
@@ -705,7 +726,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&path, &bytes).unwrap();
-        let files: Files = Arc::new(RwLock::new(HashMap::new()));
+        let files = Files::default();
         let id = register_file(
             &files,
             FileWindow {
@@ -808,9 +829,7 @@ mod tests {
             verified: test_client(),
             self_signed: test_client(),
         };
-        let base = start(clients, origins, Arc::new(RwLock::new(HashMap::new())))
-            .await
-            .unwrap();
+        let base = start(clients, origins, Files::default()).await.unwrap();
 
         let res = test_client()
             .get(proxied(&base, &track_url))
@@ -1057,7 +1076,7 @@ mod tests {
     /// would render (HTML, SVG, script) must never be attached to a file.
     #[test]
     fn registering_refuses_a_non_audio_type() {
-        let files: RwLock<HashMap<String, FileWindow>> = RwLock::new(HashMap::new());
+        let files = RwLock::new(FileTable::new());
         let window = |content_type: &str| FileWindow {
             path: PathBuf::from("/books/a.epub"),
             start: 1,
@@ -1084,8 +1103,28 @@ mod tests {
     }
 
     #[test]
+    fn registration_evicts_oldest_window() {
+        let files = RwLock::new(FileTable::new());
+        for start in 0..=MAX_WINDOWS as u64 {
+            register_file(
+                &files,
+                FileWindow {
+                    path: "a.epub".into(),
+                    start,
+                    end: start + 1,
+                    content_type: "audio/mpeg".into(),
+                },
+            )
+            .unwrap();
+        }
+        let files = files.read().unwrap();
+        assert_eq!(files.len(), MAX_WINDOWS);
+        assert_eq!(files.front().unwrap().1.start, 1);
+    }
+
+    #[test]
     fn registering_a_window_again_reuses_its_id() {
-        let files: RwLock<HashMap<String, FileWindow>> = RwLock::new(HashMap::new());
+        let files = RwLock::new(FileTable::new());
         let window = FileWindow {
             path: PathBuf::from("/books/a.epub"),
             start: 1,

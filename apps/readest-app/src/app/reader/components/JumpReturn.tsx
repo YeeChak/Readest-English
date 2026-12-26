@@ -57,7 +57,7 @@ export default function JumpReturn({
     };
   }, [view]);
 
-  if (!view || !jump || viewState?.drawingEnabled || panelOpen) return null;
+  if (!view || !jump || panelOpen) return null;
 
   const settings = viewState?.viewSettings;
   const footer = settings && footerAtBottom(settings) ? settings.marginBottomPx : 0;

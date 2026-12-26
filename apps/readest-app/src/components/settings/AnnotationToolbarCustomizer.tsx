@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React, { useCallback, useRef, useState } from 'react';
 import {
@@ -27,6 +28,7 @@ import { AnnotationToolbarItem, AnnotationToolType } from '@/types/annotator';
 import { annotationToolButtons } from '@/app/reader/components/annotator/AnnotationTools';
 import {
   ALL_ANNOTATION_TOOL_TYPES,
+  DEFAULT_ANNOTATION_TOOLBAR_ITEMS,
   getAvailableToolTypes,
   getToolbarItems,
   getToolbarToolTypes,
@@ -180,7 +182,13 @@ const AnnotationToolbarCustomizer: React.FC<AnnotationToolbarCustomizerProps> = 
   // device that offers it (e.g. their phone) and it synced here, we must not
   // drop it just because the user edits the toolbar on this device — preserve
   // it across persists so that device keeps it.
-  const shownHere = getToolbarItems(viewSettings.annotationToolbarItems, canShare, canLookUpSystem);
+  const xrayEnabled = useFeatureEnabled('xray');
+  const available = (type: string) => xrayEnabled || type !== 'xray';
+  const shownHere = getToolbarItems(
+    viewSettings.annotationToolbarItems,
+    canShare,
+    canLookUpSystem,
+  ).filter(available);
   const hiddenSaved = getToolbarToolTypes(viewSettings.annotationToolbarItems, true, true).filter(
     (type) => !shownHere.includes(type),
   );
@@ -191,7 +199,7 @@ const AnnotationToolbarCustomizer: React.FC<AnnotationToolbarCustomizerProps> = 
     ids.map((id) => (id === 'separator' ? `separator-${separatorCount.current++}` : id));
   // The hidden tools, then the separator the tray always offers.
   const trayFor = (toolbar: AnnotationToolbarItem[] | undefined): string[] => [
-    ...getAvailableToolTypes(toolbar, canShare, canLookUpSystem),
+    ...getAvailableToolTypes(toolbar, canShare, canLookUpSystem).filter(available),
     'separator',
   ];
 
@@ -267,8 +275,21 @@ const AnnotationToolbarCustomizer: React.FC<AnnotationToolbarCustomizerProps> = 
   // "Add all" rebuilds the toolbar in the canonical predefined order (not the
   // user's prior arrangement); "Clear all" empties it.
   const addAll = () =>
-    commit(getToolbarToolTypes(ALL_ANNOTATION_TOOL_TYPES, canShare, canLookUpSystem));
+    commit(
+      getToolbarToolTypes(ALL_ANNOTATION_TOOL_TYPES, canShare, canLookUpSystem).filter(available),
+    );
   const clearAll = () => commit([]);
+  const resetDefault = () =>
+    commit(
+      getToolbarItems(DEFAULT_ANNOTATION_TOOLBAR_ITEMS, canShare, canLookUpSystem).filter(
+        available,
+      ),
+    );
+  const moveBy = (index: number, offset: -1 | 1) => {
+    const { toolbar } = itemsRef.current;
+    const neighbor = toolbar[index + offset];
+    if (neighbor) commit(reorderToolbar(toolbar, toolbar[index]!, neighbor));
+  };
 
   const handleDragStart = () => {
     beforeDragRef.current = items;
@@ -348,30 +369,31 @@ const AnnotationToolbarCustomizer: React.FC<AnnotationToolbarCustomizerProps> = 
         parentLabel={_('Behavior')}
         currentLabel={_('Customize Toolbar')}
         description={_(
-          'Drag tools between the rows to show or hide them and reorder the toolbar. You can also tap a tool to move it.',
+          'Tap a tool to add or remove it. Drag tools or use the arrows to change their order.',
         )}
         onBack={onBack}
-        rightSlot={
-          <div className='flex shrink-0 items-center gap-1'>
-            <button
-              type='button'
-              className='btn btn-ghost btn-xs'
-              onClick={addAll}
-              disabled={items.available.every((id) => id === 'separator')}
-            >
-              {_('Add all')}
-            </button>
-            <button
-              type='button'
-              className='btn btn-ghost btn-xs'
-              onClick={clearAll}
-              disabled={items.toolbar.length === 0}
-            >
-              {_('Clear all')}
-            </button>
-          </div>
-        }
       />
+      <div className='flex flex-wrap items-center justify-end gap-1 px-4'>
+        <button
+          type='button'
+          className='btn btn-ghost btn-sm min-h-9'
+          onClick={addAll}
+          disabled={items.available.every((id) => id === 'separator')}
+        >
+          {_('Add all')}
+        </button>
+        <button
+          type='button'
+          className='btn btn-ghost btn-sm min-h-9'
+          onClick={clearAll}
+          disabled={items.toolbar.length === 0}
+        >
+          {_('Clear all')}
+        </button>
+        <button type='button' className='btn btn-ghost btn-sm min-h-9' onClick={resetDefault}>
+          {_('Reset default')}
+        </button>
+      </div>
       <DndContext
         sensors={sensors}
         collisionDetection={collisionDetection}
@@ -391,6 +413,56 @@ const AnnotationToolbarCustomizer: React.FC<AnnotationToolbarCustomizerProps> = 
               renderChip={renderToolbarChip}
             />
           </div>
+          {items.toolbar.length > 0 && (
+            <section className='space-y-2'>
+              <h3 className='text-base-content/70 text-sm font-medium'>{_('Toolbar Order')}</h3>
+              <ol aria-label={_('Toolbar Order')} className='divide-base-content/15 divide-y'>
+                {items.toolbar.map((id, index) => {
+                  const item = itemOf(id);
+                  const Icon = item === 'separator' ? SeparatorIcon : toolButtonOf(item)?.Icon;
+                  const label = labelOf(id);
+                  const name = item === 'separator' ? `${label} ${index + 1}` : label;
+                  const actionClass =
+                    'hover:bg-base-content/5 flex size-10 shrink-0 items-center justify-center rounded-lg text-xl disabled:opacity-30 disabled:hover:bg-transparent';
+                  return (
+                    <li key={id} className='flex items-center gap-1 py-1'>
+                      <span className='text-base-content/60 w-5 shrink-0 text-center text-sm tabular-nums'>
+                        {index + 1}
+                      </span>
+                      {Icon && <Icon className='mx-1 size-4 shrink-0' />}
+                      <span className='min-w-0 flex-1 text-sm break-words'>{label}</span>
+                      <button
+                        type='button'
+                        className={actionClass}
+                        disabled={index === 0}
+                        aria-label={`${_('Move up')} ${name}`}
+                        onClick={() => moveBy(index, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type='button'
+                        className={actionClass}
+                        disabled={index === items.toolbar.length - 1}
+                        aria-label={`${_('Move down')} ${name}`}
+                        onClick={() => moveBy(index, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type='button'
+                        className={actionClass}
+                        aria-label={`${_('Remove')} ${name}`}
+                        onClick={() => moveToAvailable(id)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          )}
           <div className='space-y-2'>
             <div className='text-base-content/70 text-sm font-medium'>{_('Available')}</div>
             <Zone

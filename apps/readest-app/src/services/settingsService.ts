@@ -1,3 +1,4 @@
+import { discardRetiredSettings } from './retiredSettings';
 import { mergeBookshelfStates, migrateBookshelfSettings } from '@/services/bookshelves/state';
 import { readPendingBookshelves } from '@/services/bookshelves/journal';
 import { FileSystem } from '@/types/system';
@@ -123,13 +124,61 @@ export function migrateLibraryThenSort(settings: SystemSettings): void {
   delete legacy.librarySortBy2;
 }
 
+export function migrateSyntaxToolbarItem(settings: SystemSettings): boolean {
+  if (settings.syntaxToolbarItemAdded) return false;
+  settings.syntaxToolbarItemAdded = true;
+  const items = settings.globalViewSettings?.annotationToolbarItems;
+  if (Array.isArray(items) && items.includes('translate') && !items.includes('syntax')) {
+    const updated = [...items];
+    updated.splice(items.indexOf('translate') + 1, 0, 'syntax');
+    settings.globalViewSettings.annotationToolbarItems = updated;
+  }
+  return true;
+}
+
+export function migrateLegacyReadingTypography(
+  settings: SystemSettings,
+  ctx: Pick<Context, 'isMobile'>,
+): boolean {
+  if (settings.typographyDefaultsUpgraded) return false;
+  settings.typographyDefaultsUpgraded = true;
+
+  // Match the saved tuple before platform defaults fill in any missing fields.
+  const view = settings.globalViewSettings;
+  if (
+    view?.defaultFontSize !== 16 ||
+    view.marginLeftPx !== 16 ||
+    view.marginRightPx !== 16 ||
+    view.gapPercent !== 5
+  )
+    return true;
+
+  const latin = view.lineHeight === 1.4 && view.paragraphMargin === 0.6;
+  const cjk = view.lineHeight === 1.6 && view.paragraphMargin === 1 && view.textIndent === 2;
+  if (!latin && !cjk) return true;
+
+  view.defaultFontSize = 18;
+  view.lineHeight = cjk ? 1.7 : 1.6;
+  if (latin) view.paragraphMargin = 0.8;
+  view.marginLeftPx = 24;
+  view.marginRightPx = 24;
+  view.gapPercent = 6;
+  // Horizontal pages use the compact margins. Keep custom pairs intact.
+  if (view.compactMarginLeftPx === 16 && view.compactMarginRightPx === 16) {
+    view.compactMarginLeftPx = 24;
+    view.compactMarginRightPx = 24;
+  }
+  if (view.serifFont === 'Bitter') view.serifFont = 'Literata';
+  if (ctx.isMobile && view.defaultFont === 'Sans-serif') view.defaultFont = 'Serif';
+  return true;
+}
+
 export async function loadSettings(ctx: Context): Promise<SystemSettings> {
   const defaultSettings: SystemSettings = {
     ...DEFAULT_SYSTEM_SETTINGS,
     ...(ctx.isMobile ? DEFAULT_MOBILE_SYSTEM_SETTINGS : {}),
     version: SYSTEM_SETTINGS_VERSION,
     localBooksDir: await ctx.fs.getPrefix('Books'),
-    koreaderSyncDeviceId: uuidv4(),
     globalReadSettings: {
       ...DEFAULT_READSETTINGS,
       ...(ctx.isMobile ? DEFAULT_MOBILE_READSETTINGS : {}),
@@ -152,6 +201,7 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
       defaultSettings,
     );
   } while (saves !== saveCount);
+  discardRetiredSettings(settings);
 
   const version = settings.version ?? 0;
   if (ctx.isAppDataSandbox || version < SYSTEM_SETTINGS_VERSION) {
@@ -168,6 +218,8 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
     ...settings.globalReadSettings,
   };
   migrateHighlightColorPrefs(settings.globalReadSettings);
+  let needsSave = migrateLegacyReadingTypography(settings, ctx);
+  if (migrateSyntaxToolbarItem(settings)) needsSave = true;
   settings.globalViewSettings = {
     ...getDefaultViewSettings(ctx),
     ...settings.globalViewSettings,
@@ -201,16 +253,9 @@ export async function loadSettings(ctx: Context): Promise<SystemSettings> {
 
   if (settings.bookshelves) settings.bookshelves = mergeBookshelfStates(settings.bookshelves);
 
-  let needsSave =
-    !settings.kosync.deviceId || !settings.bookorbit.deviceId || !settings.replicaDeviceId;
-  if (needsSave) {
-    // A fresh install still shares the nested defaults.
-    settings.kosync = { ...settings.kosync, deviceId: settings.kosync.deviceId || uuidv4() };
-    settings.bookorbit = {
-      ...settings.bookorbit,
-      deviceId: settings.bookorbit.deviceId || uuidv4(),
-    };
-    settings.replicaDeviceId ||= uuidv4();
+  if (!settings.replicaDeviceId) {
+    settings.replicaDeviceId = uuidv4();
+    needsSave = true;
   }
 
   // Persist fresh IDs before the iOS keychain check can yield to another load.

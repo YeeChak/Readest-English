@@ -15,7 +15,7 @@ import type {
   PlaybackSource,
   PlaybackState,
 } from '@/services/playback/playbackSource';
-import type { ABSChapter, ABSTrack } from '@/types/audiobookshelf';
+import type { AudioChapter, AudioTrack } from '@/types/audiobook';
 import type { TTSMark } from '@/services/tts/types';
 import { eventDispatcher } from '@/utils/event';
 import { stubTranslation as _ } from '@/utils/misc';
@@ -38,18 +38,10 @@ const ERROR_RECOVERY_MS = 30_000;
 
 export interface AudiobookSource {
   itemId: string;
-  /**
-   * Podcast episode id when this source plays a single episode; undefined
-   * for whole-audiobook playback. Carried here (not just passed to the
-   * syncer) so a live session's episode can be read back off its controller
-   * via getEpisodeId() - openAudiobookSession's reuse check needs that to
-   * tell "same episode, reuse" from "different episode, replace" apart.
-   */
-  episodeId?: string;
   title: string;
   author: string;
-  tracks: ABSTrack[];
-  chapters: ABSChapter[];
+  tracks: AudioTrack[];
+  chapters: AudioChapter[];
   /**
    * Resolve a track contentUrl to a playable absolute URL (adds ?token=;
    * routed through the loopback media proxy on native, see mediaProxy.ts).
@@ -83,8 +75,8 @@ export class AudiobookController extends EventTarget implements PlaybackSource {
   #timeline: AudiobookTimeline;
   // Tracks/chapters sorted the same way AudiobookTimeline sorts them
   // internally, so the array indices locate()/chapterAt() hand back line up.
-  #tracks: ABSTrack[];
-  #chapters: ABSChapter[];
+  #tracks: AudioTrack[];
+  #chapters: AudioChapter[];
   #trackIndex = 0;
   #state: PlaybackState = 'stopped';
   #terminated = false;
@@ -100,7 +92,7 @@ export class AudiobookController extends EventTarget implements PlaybackSource {
   #errorResumeAt: number | null = null;
   // Wall-clock time of the last clock 'error', used to gate auto-retry re-arm.
   #lastErrorAt: number | null = null;
-  #lastChapter: ABSChapter | null = null;
+  #lastChapter: AudioChapter | null = null;
   #tickTimer: ReturnType<typeof setInterval> | null = null;
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -310,17 +302,12 @@ export class AudiobookController extends EventTarget implements PlaybackSource {
     };
   }
 
-  getCurrentChapter(): ABSChapter | null {
+  getCurrentChapter(): AudioChapter | null {
     return this.#timeline.chapterAt(this.#position());
   }
 
-  getChapters(): ABSChapter[] {
+  getChapters(): AudioChapter[] {
     return this.#chapters;
-  }
-
-  /** Podcast episode id this session is playing, if any. See AudiobookSource.episodeId. */
-  getEpisodeId(): string | undefined {
-    return this.#source.episodeId;
   }
 
   /**
@@ -442,8 +429,6 @@ export class AudiobookController extends EventTarget implements PlaybackSource {
       const pos = this.#position();
       this.#hooks?.onTick?.(pos);
       this.#emitMark();
-      // An Audiobookshelf URL carries a token that expires within the hour,
-      // and the player starts the next track with the URL it holds.
       this.#setNext();
     }, TICK_INTERVAL_MS);
   }

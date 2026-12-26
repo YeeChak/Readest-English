@@ -205,9 +205,9 @@ describe('TTSDownloadManager', () => {
     await vi.waitFor(() => expect(downloader.download).toHaveBeenCalledTimes(1));
   });
 
-  test('a failure that would only repeat (quota) is not retried', async () => {
+  test('a failure that would only repeat is not retried', async () => {
     const { downloader, controller } = makeController();
-    downloader.download.mockRejectedValue(new SpeechSynthesisFatalError('DAILY_QUOTA_EXCEEDED'));
+    downloader.download.mockRejectedValue(new SpeechSynthesisFatalError('PROVIDER_UNAVAILABLE'));
     const manager = new TTSDownloadManager();
     manager.attachController('book', () => controller);
     manager.queueChapter('book', chapter('a', 0, 1));
@@ -215,7 +215,7 @@ describe('TTSDownloadManager', () => {
     await vi.waitFor(() =>
       expect(useTTSDownloadStore.getState().itemForChapter('book', 'a')).toMatchObject({
         status: 'failed',
-        error: 'DAILY_QUOTA_EXCEEDED',
+        error: 'PROVIDER_UNAVAILABLE',
       }),
     );
     expect(downloader.download).toHaveBeenCalledTimes(1);
@@ -244,7 +244,7 @@ describe('TTSDownloadManager', () => {
     let calls = 0;
     downloader.download.mockImplementation(async (sections: number[]) => {
       calls++;
-      if (calls === 1) throw new SpeechSynthesisFatalError('DAILY_QUOTA_EXCEEDED');
+      if (calls === 1) throw new SpeechSynthesisFatalError('PROVIDER_UNAVAILABLE');
       for (const section of sections) packed.add(section);
       return { completed: [...sections], skipped: [], synthesized: 0 };
     });

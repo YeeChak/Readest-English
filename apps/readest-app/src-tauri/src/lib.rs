@@ -27,24 +27,16 @@ use tauri_plugin_fs::FsExt;
 use tauri_plugin_biometric as _;
 #[cfg(desktop)]
 use tauri_plugin_haptics as _;
-#[cfg(not(target_os = "ios"))]
-use tauri_plugin_sign_in_with_apple as _;
 
 #[cfg(desktop)]
 use tauri::{Listener, Url};
 mod atomic_write;
 mod backup_zip;
-#[cfg(target_os = "macos")]
-mod browser_cookies_macos;
-mod browser_fetch;
 #[cfg(all(target_os = "linux", any(feature = "cef", test)))]
 mod cef_local_network;
-mod clip_url;
-mod comic_parser;
 mod cover_thumbnail;
+mod dict_engine;
 mod dir_scanner;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-mod discord_rpc;
 #[cfg(any(target_os = "android", test))]
 mod eink_identity;
 mod epub_parser;
@@ -63,12 +55,11 @@ mod nightly_update;
 mod parser_common;
 mod pdf_parser;
 mod range_file;
-mod sentry_config;
 #[cfg(desktop)]
 mod spawn_fresh_browser;
+mod sync_hash;
 mod transfer_file;
 mod tts_pack;
-mod web_browser;
 #[cfg(desktop)]
 mod window_state;
 #[cfg(target_os = "windows")]
@@ -78,7 +69,7 @@ use tauri::{command, Emitter, WebviewUrl, WebviewWindowBuilder, Window};
 use tauri_plugin_native_bridge::register_select_directory_callback;
 #[cfg(target_os = "android")]
 use tauri_plugin_native_bridge::{NativeBridgeExt, OpenExternalUrlRequest};
-use tauri_plugin_oauth::start;
+use tauri_plugin_oauth::{start_with_config, OauthConfig};
 #[cfg(not(target_os = "android"))]
 use tauri_plugin_opener::OpenerExt;
 use transfer_file::{download_file, upload_file};
@@ -260,14 +251,85 @@ fn set_window_open_with_files<R: tauri::Runtime>(app: &AppHandle<R>, files: Vec<
     }
 }
 
+// The pinned Tauri/wry API only exposes background_throttling on the
+// builder (macOS 14+ / iOS 17+). Suspend can halt audio, TTS and sync.
+// Never rebuild a live reader or claim that an unsupported change succeeded.
+#[command]
+fn set_background_throttling<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    allow_throttling: bool,
+) -> Result<(), String> {
+    if !allow_throttling
+        && window.label() == "main"
+        && cfg!(any(target_os = "macos", target_os = "ios"))
+    {
+        return Ok(());
+    }
+    Err("Tauri does not support changing background throttling on a live webview".into())
+}
+
+const LOCAL_COMMANDS: &[&str] = &[
+    "dict_open_stardict",
+    "dict_lookup",
+    "dict_prefix_search",
+    "dict_close",
+    "dict_engine_stats",
+    "hash_file_sha256",
+    "hash_files_batch",
+    "media_proxy_unregister_file",
+    "set_background_throttling",
+];
+
+// Runtime grants are local-only. Constrain them to the same window labels
+// as capabilities/default.json, including when a plugin creates a webview.
+fn local_handler<R: tauri::Runtime>(
+    handler: impl Fn(tauri::ipc::Invoke<R>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool {
+    move |invoke| {
+        if LOCAL_COMMANDS.contains(&invoke.message.command()) {
+            let window = invoke.message.webview_ref().window();
+            let label = window.label();
+            if !matches!(label, "main" | "updater") && !label.starts_with("reader-") {
+                invoke.resolver.reject("command unavailable in this window");
+                return true;
+            }
+        }
+        handler(invoke)
+    }
+}
+
 #[command]
 async fn start_server<R: tauri::Runtime>(window: Window<R>) -> Result<u16, String> {
-    start(move |url| {
-        // Because of the unprotected localhost port, you must verify the URL here.
-        // Preferebly send back only the token, or nothing at all if you can handle everything else in Rust.
+    #[cfg(target_os = "android")]
+    let config = OauthConfig {
+        redirect_uri: Some("readest://oauth-complete".into()),
+        ..Default::default()
+    };
+
+    #[cfg(not(target_os = "android"))]
+    let config = OauthConfig {
+        response: Some(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Readest</title>
+<style>body{color-scheme:light dark;background:Canvas;color:CanvasText;font:1.1rem/1.6 system-ui;max-width:32rem;margin:15vh auto;padding:1rem}</style></head>
+<body><h1>Readest</h1><p>Authorization complete — you can close this tab and return to Readest.</p>
+<p lang="zh-CN">授权已完成，请返回 Readest。</p></body></html>"#
+                .into(),
+        ),
+        ..Default::default()
+    };
+
+    start_with_config(config, move |url| {
+        // The receiving session verifies the callback URI, state and issuer.
         let _ = window.emit("redirect_uri", url);
     })
     .map_err(|err| err.to_string())
+}
+
+#[command]
+async fn cancel_server(port: u16) -> Result<(), String> {
+    tauri_plugin_oauth::cancel(port).map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -466,21 +528,6 @@ fn is_updater_disabled() -> bool {
     updater_disabled()
 }
 
-// Record the WebView engine/version so Sentry events can be correlated with
-// the WebView build. Chromium's UA-Reduction freezes the User-Agent to a stub
-// on Windows WebView2 (e.g. "152.0.0.0"), so prefer the version reported by
-// the runtime itself and keep the engine from the User-Agent parse. Called
-// once from `NativeAppService.init()`; no-op when Sentry is disabled.
-#[tauri::command]
-fn set_webview_info(user_agent: String) {
-    let parsed = sentry_config::parse_webview_info(&user_agent);
-    let version =
-        runtime_webview_version().or_else(|| parsed.as_ref().map(|(_, version)| version.clone()));
-    if let (Some((engine, _)), Some(version)) = (&parsed, version) {
-        sentry_config::set_webview_info(engine.clone(), version);
-    }
-}
-
 #[derive(serde::Serialize)]
 struct WebViewInfo {
     engine: String,
@@ -558,83 +605,6 @@ pub fn run() {
     #[cfg(all(feature = "cef", target_os = "linux"))]
     linux_single_instance::forward_to_running_instance(SINGLE_INSTANCE_DBUS_ID);
 
-    // Initialize Sentry as early as possible so panics during startup are
-    // captured. `None` DSN (unset SENTRY_DSN) => disabled, so local and fork
-    // builds don't report. This client covers Rust panics and the events the
-    // WebView forwards; native crashes belong to the sentry-android /
-    // sentry-cocoa SDKs on mobile and go unreported on desktop, where the
-    // out-of-process minidump handler is deliberately off (see the
-    // `minidump_feature_is_enabled_on_no_target` test). The guard must outlive
-    // the app, so it is held until `run()` returns (after the blocking
-    // `.run(...)` call).
-    let sentry_guard = sentry_config::sentry_dsn().map(|dsn| {
-        sentry::init((
-            dsn,
-            sentry::ClientOptions {
-                release: Some(sentry_config::sentry_release().into()),
-                environment: Some(sentry_config::sentry_environment().into()),
-                traces_sample_rate: 0.0,
-                send_default_pii: false,
-                // On Android the context integration reads `uname()` and reports
-                // the OS as "Linux"; relabel it "Android" (and recover the Android
-                // version from the kernel string) so events group correctly.
-                before_send: Some(std::sync::Arc::new(|mut event| {
-                    // Drop known-benign browser noise (e.g. View Transition
-                    // skipped/aborted, ResizeObserver loop) before it is reported.
-                    if event.exception.values.iter().any(|ex| {
-                        ex.value
-                            .as_deref()
-                            .is_some_and(sentry_config::is_ignored_browser_error)
-                    }) {
-                        return None;
-                    }
-                    // Drop the contained MOBI cover panic: the `mobi` crate panics
-                    // on a corrupt cover record, which extract_cover catch_unwinds
-                    // (the import still succeeds), but the panic hook reports it
-                    // anyway. Match our own frame so unrelated slice panics stay.
-                    if event.exception.values.iter().any(|ex| {
-                        ex.stacktrace.iter().any(|st| {
-                            st.frames.iter().any(|f| {
-                                f.function
-                                    .as_deref()
-                                    .is_some_and(sentry_config::is_mobi_cover_panic_frame)
-                            })
-                        })
-                    }) {
-                        return None;
-                    }
-                    if let Some(sentry::protocol::Context::Os(os)) = event.contexts.get_mut("os") {
-                        if let Some(name) = sentry_config::corrected_os_name(
-                            std::env::consts::OS,
-                            os.name.as_deref(),
-                        ) {
-                            os.name = Some(name.to_owned());
-                            if let Some(version) = os
-                                .version
-                                .as_deref()
-                                .and_then(sentry_config::android_version_from_uname)
-                            {
-                                os.version = Some(version);
-                            }
-                        }
-                    }
-                    // Tag the WebView engine/version (reported by the app at
-                    // startup) so crashes can be correlated with it.
-                    if let Some((engine, version)) = sentry_config::webview_info() {
-                        event
-                            .tags
-                            .insert("webview.engine".to_string(), engine.clone());
-                        event
-                            .tags
-                            .insert("webview.version".to_string(), version.clone());
-                    }
-                    Some(event)
-                })),
-                ..Default::default()
-            },
-        ))
-    });
-
     let builder = tauri::Builder::<AppRuntime>::new();
 
     #[cfg(all(feature = "cef", target_os = "linux"))]
@@ -674,15 +644,25 @@ pub fn run() {
         .plugin(tauri_plugin_websocket::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_oauth::init())
-        .invoke_handler(tauri::generate_handler![
+        .manage(dict_engine::Registry::default())
+        .invoke_handler(local_handler(tauri::generate_handler![
+            dict_engine::dict_open_stardict,
+            dict_engine::dict_lookup,
+            dict_engine::dict_prefix_search,
+            dict_engine::dict_close,
+            dict_engine::dict_engine_stats,
+            sync_hash::hash_file_sha256,
+            sync_hash::hash_files_batch,
+            media_proxy::media_proxy_unregister_file,
+            set_background_throttling,
             start_server,
+            cancel_server,
             download_file,
             upload_file,
             get_environment_variable,
             get_executable_dir,
             #[cfg(desktop)]
             file_reveal::reveal_item_in_dir,
-            set_webview_info,
             get_webview_version,
             #[cfg(desktop)]
             is_updater_disabled,
@@ -708,32 +688,18 @@ pub fn run() {
             epub_parser::parse_epub_metadata,
             epub_parser::extract_epub_cover_full,
             epub_parser::parse_epub_full,
-            comic_parser::get_comic_page_sizes,
             mobi_parser::parse_mobi_metadata,
             mobi_parser::extract_mobi_cover_full,
             pdf_parser::parse_pdf_metadata,
             pdf_parser::render_pdf_cover,
-            #[cfg(target_os = "macos")]
-            macos::safari_auth::auth_with_safari,
-            #[cfg(target_os = "macos")]
-            macos::apple_auth::start_apple_sign_in,
             #[cfg(target_os = "macos")]
             macos::traffic_light::set_traffic_lights,
             #[cfg(target_os = "macos")]
             macos::traffic_light::set_window_title,
             #[cfg(target_os = "macos")]
             macos::system_dictionary::show_lookup_popover,
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            discord_rpc::update_book_presence,
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            discord_rpc::clear_book_presence,
-            clip_url::clip_url,
-            web_browser::open_web_browser,
-            browser_fetch::fetch_web_browser_resource,
             media_proxy::get_media_proxy_base,
             media_proxy::get_media_file_url,
-            web_browser::set_web_browser_status,
-            web_browser::extract_web_browser_archive,
             localsend::commands::localsend_start,
             localsend::commands::localsend_stop,
             localsend::commands::localsend_get_status,
@@ -750,7 +716,7 @@ pub fn run() {
             nightly_update::verify_update_signature,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             nightly_update::install_nightly_update,
-        ])
+        ]))
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_shell::init())
@@ -804,13 +770,8 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(window_state::init());
 
-    // The in-app browser window gets a new `browser-N` label on every open;
-    // pool them under one state key so it reopens where it was last closed
-    // (see `web_browser::window_state_label`).
     #[cfg(desktop)]
     let window_state = tauri_plugin_window_state::Builder::default();
-    #[cfg(desktop)]
-    let window_state = window_state.map_label(web_browser::window_state_label);
     // The main window restores its saved geometry manually on Windows (see
     // `restore_main_window_state`): restoring into the freshly created hidden
     // window bakes the stale creation-time client area into the saved size,
@@ -826,12 +787,6 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(macos::window::init());
 
-    #[cfg(target_os = "macos")]
-    let builder = builder.plugin(macos::safari_auth::init());
-
-    #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_sign_in_with_apple::init());
-
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_haptics::init());
 
@@ -841,11 +796,6 @@ pub fn run() {
     #[cfg(feature = "webdriver")]
     let builder = builder.plugin(tauri_plugin_webdriver::init());
 
-    let builder = match sentry_guard.as_ref() {
-        Some(client) => builder.plugin(tauri_plugin_sentry::init(client)),
-        None => builder,
-    };
-
     #[cfg(windows)]
     let builder = builder.on_window_event(windows::tray::on_window_event);
 
@@ -854,8 +804,16 @@ pub fn run() {
     #[cfg(not(all(target_os = "android", not(dev))))]
     let context = tauri::generate_context!();
 
+    let mut context = context;
+    for command in LOCAL_COMMANDS {
+        context.runtime_authority_mut().__allow_command(
+            (*command).into(),
+            tauri::utils::acl::ExecutionContext::Local,
+        );
+    }
     builder
         .setup(|#[allow(unused_variables)] app| {
+            range_file::install_cache(app.handle());
             // When running with the webdriver feature (E2E/integration tests),
             // grant all default permissions to remote URLs (http://127.0.0.1:*)
             // so that Vitest browser-mode tests can call plugin commands.
@@ -863,12 +821,6 @@ pub fn run() {
             {
                 use tauri::Manager;
                 app.add_capability(include_str!("../capabilities-extra/webdriver.json"))?;
-            }
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            {
-                use std::sync::{Arc, Mutex};
-                let discord_client = Arc::new(Mutex::new(discord_rpc::DiscordRpcClient::new()));
-                app.manage(discord_client);
             }
             app.manage(localsend::LocalSendState::default());
 

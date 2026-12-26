@@ -1,10 +1,8 @@
-import { invoke } from '@tauri-apps/api/core';
-import type { ConvertInput } from '@/services/send/conversion/convertToEpub';
-import type { ConvertedBook } from '@/services/send/conversion/types';
-import { convertToEpubWithWorker } from '@/services/send/conversion/conversionWorker';
-import { getClipOptions } from '@/services/send/clipOptions';
+import type { ConvertInput } from '@/services/epubConversion/convertToEpub';
+import type { ConvertedBook } from '@/services/epubConversion/types';
+import { convertToEpubWithWorker } from '@/services/epubConversion/conversionWorker';
+import { fetchFeedText } from './feedClient';
 import { ingestFile } from '@/services/ingestService';
-import { isTauriAppPlatform } from '@/services/environment';
 import { md5Fingerprint } from '@/utils/md5';
 import { stubTranslation as _ } from '@/utils/misc';
 import type { AppService } from '@/types/system';
@@ -30,10 +28,8 @@ export interface OpenFeedArticleParams {
   books: Book[];
   appService: AppService;
   settings: SystemSettings;
-  isLoggedIn: boolean;
-  translate: (key: string) => string;
   /** Injectable seams for testing; default to the real collaborators. */
-  clip?: (url: string, options: unknown) => Promise<string>;
+  fetchPage?: (url: string) => Promise<string>;
   convert?: (input: ConvertInput) => Promise<ConvertedBook>;
   ingest?: typeof ingestFile;
 }
@@ -45,17 +41,15 @@ export async function openFeedArticle(params: OpenFeedArticleParams): Promise<Bo
     books,
     appService,
     settings,
-    isLoggedIn,
-    translate,
-    clip = (url, options) => invoke<string>('clip_url', { url, options }),
+    fetchPage = fetchFeedText,
     convert = convertToEpubWithWorker,
     ingest = ingestFile,
   } = params;
 
   let pageHtml: string | null = null;
   const needsPage = !item.contentHtml || item.contentHtml.length < MIN_FEED_CONTENT;
-  if (needsPage && isTauriAppPlatform()) {
-    pageHtml = await clip(item.link, getClipOptions(translate));
+  if (needsPage && appService.appPlatform === 'tauri') {
+    pageHtml = await fetchPage(item.link);
   }
 
   const converted = await convert(resolveArticleInput(item, pageHtml));
@@ -65,9 +59,8 @@ export async function openFeedArticle(params: OpenFeedArticleParams): Promise<Bo
       books,
       groupId: md5Fingerprint(feed.title),
       groupName: feed.title,
-      forceUpload: true,
     },
-    { appService, settings, isLoggedIn },
+    { appService, settings },
   );
   if (!book) throw new Error(_('Import produced no book'));
   return book;

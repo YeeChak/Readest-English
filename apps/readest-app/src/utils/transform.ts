@@ -10,7 +10,6 @@ import {
 } from '@/types/book';
 import { DBBookConfig, DBBook, DBBookNote } from '@/types/records';
 import { buildFeedBookUrl } from '@/services/rss/feedBookUrl';
-import { restoreAbsBookFields } from './audiobook';
 
 // Postgres text columns reject NUL. Kept here rather than in sanitize.ts, which
 // loads DOMPurify: the sync API route imports this module on every cold start.
@@ -26,7 +25,6 @@ export const transformBookConfigToDB = (bookConfig: unknown, userId: string): DB
     progress,
     location,
     xpointer,
-    rsvpPosition,
     searchConfig,
     viewSettings,
     ttsPacks,
@@ -40,7 +38,6 @@ export const transformBookConfigToDB = (bookConfig: unknown, userId: string): DB
     location: location,
     xpointer: xpointer,
     progress: progress && JSON.stringify(progress),
-    rsvp_position: rsvpPosition && JSON.stringify(rsvpPosition),
     search_config: searchConfig && JSON.stringify(searchConfig),
     view_settings: viewSettings && JSON.stringify(viewSettings),
     // Only a book with Read Aloud history writes the column.
@@ -56,7 +53,6 @@ export const transformBookConfigFromDB = (dbBookConfig: DBBookConfig): BookConfi
     progress,
     location,
     xpointer,
-    rsvp_position,
     search_config,
     view_settings,
     tts_packs,
@@ -68,7 +64,6 @@ export const transformBookConfigFromDB = (dbBookConfig: DBBookConfig): BookConfi
     location,
     xpointer,
     progress: progress && JSON.parse(progress),
-    rsvpPosition: rsvp_position && JSON.parse(rsvp_position),
     searchConfig: search_config && JSON.parse(search_config),
     viewSettings: view_settings && JSON.parse(view_settings),
     ...(tts_packs ? { ttsPacks: JSON.parse(tts_packs) } : {}),
@@ -197,9 +192,6 @@ export const transformBookFromDB = (dbBook: DBBook): Book => {
   // Same story for an ABS stub, whose identity is its `abs://` filePath: no
   // column carries it (and the push strips filePath as device-local), so it
   // rides in metadata and is rebuilt here along with the badge fields.
-  if (book.format === 'ABS') {
-    restoreAbsBookFields(book);
-  }
   return book;
 };
 
@@ -218,8 +210,6 @@ export const transformBookNoteToDB = (bookNote: unknown, userId: string): DBBook
     color,
     note,
     global,
-    ink,
-    crosspoint,
     createdAt,
     updatedAt,
     deletedAt,
@@ -241,9 +231,6 @@ export const transformBookNoteToDB = (bookNote: unknown, userId: string): DBBook
     note,
     global,
     // Absent for other notes, so an upsert never clears stored strokes.
-    ink,
-    // Absent until a reader or app anchors the highlight for CrossPoint.
-    crosspoint,
     created_at: new Date(createdAt ?? Date.now()).toISOString(),
     updated_at: new Date(updatedAt ?? Date.now()).toISOString(),
     // note that only null deleted_at is updated to the database, undefined is not
@@ -266,8 +253,6 @@ export const transformBookNoteFromDB = (dbBookNote: DBBookNote): BookNote => {
     color,
     note,
     global,
-    ink,
-    crosspoint,
     created_at,
     updated_at,
     deleted_at,
@@ -289,8 +274,6 @@ export const transformBookNoteFromDB = (dbBookNote: DBBookNote): BookNote => {
     global,
     // No key without strokes: a pulled note is merged over the local one, and
     // a server without the column must not wipe strokes held locally.
-    ...(ink ? { ink } : {}),
-    ...(crosspoint ? { crosspoint } : {}),
     createdAt: new Date(created_at!).getTime(),
     updatedAt: new Date(updated_at!).getTime(),
     deletedAt: deleted_at ? new Date(deleted_at).getTime() : null,

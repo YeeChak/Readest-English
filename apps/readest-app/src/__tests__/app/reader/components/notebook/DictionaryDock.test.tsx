@@ -258,9 +258,12 @@ describe('the Notebook Dictionary tab', () => {
     providers.list = [plain(1), plain(2), plain(3), plain(4)];
     useDictionaryDockStore.getState().setLookup({ word: 'serendipity', lang: 'en' });
     render(<DictionaryView dir='ltr' />);
-    await screen.findByText('plain 4: serendipity');
-    const card = screen.getAllByTestId('dict-card')[0]!;
-    await waitFor(() => expect(card.getAttribute('aria-expanded')).toBe('false'));
+    const entry = await screen.findByText('plain 1: serendipity');
+    const card = entry.closest('[data-testid="dict-card"]')!;
+    // Local dictionaries open expanded. Fold the active one with the keyboard first.
+    expect(card.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(card, { key: 'Enter' });
+    expect(card.getAttribute('aria-expanded')).toBe('false');
 
     fireEvent.click(card);
     expect(card.getAttribute('aria-expanded')).toBe('true');

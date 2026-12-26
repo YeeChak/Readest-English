@@ -1,3 +1,4 @@
+import { useFeatureEnabled, isFeatureEnabled } from '@/services/features/registry';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore, useBookConfig } from '@/store/bookDataStore';
@@ -6,7 +7,6 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { eventDispatcher } from '@/utils/event';
 import { debounce } from '@/utils/debounce';
 import { getPublicCoverUrl } from '@/utils/cover';
-import { ReadwiseClient } from '@/services/readwise';
 import { recordFlow } from '@/services/sync/dataFlow/log';
 
 const READWISE_SYNC_DEBOUNCE_MS = 5000;
@@ -15,6 +15,7 @@ const recordPush = (bookTitle: string, count: number, error?: string) =>
   recordFlow({ connector: 'readwise', direction: 'push', kind: 'notes', bookTitle, count, error });
 
 export const useReadwiseSync = (bookKey: string) => {
+  const enabled = useFeatureEnabled('readwise');
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
   const getConfig = useBookDataStore((s) => s.getConfig);
@@ -39,7 +40,13 @@ export const useReadwiseSync = (bookKey: string) => {
     () =>
       debounce(async () => {
         const { settings } = useSettingsStore.getState();
-        if (!settings.readwise?.enabled || !settings.readwise?.accessToken) return;
+        if (
+          !isFeatureEnabled('readwise') ||
+          !settings.readwise?.enabled ||
+          !settings.readwise?.accessToken
+        )
+          return;
+        const { ReadwiseClient } = await import('@/services/readwise');
         const client = new ReadwiseClient(settings.readwise);
         const book = getBookData(bookKey)?.book;
         const config = getConfig(bookKey);
@@ -69,7 +76,13 @@ export const useReadwiseSync = (bookKey: string) => {
   // Manual "Push All": sends every annotation/excerpt/bookmark regardless of sync timestamp
   const pushAllHighlights = useCallback(async () => {
     const { settings } = useSettingsStore.getState();
-    if (!settings.readwise?.enabled || !settings.readwise?.accessToken) return;
+    if (
+      !isFeatureEnabled('readwise') ||
+      !settings.readwise?.enabled ||
+      !settings.readwise?.accessToken
+    )
+      return;
+    const { ReadwiseClient } = await import('@/services/readwise');
     const client = new ReadwiseClient(settings.readwise);
     const book = getBookData(bookKey)?.book;
     const config = getConfig(bookKey);
@@ -101,10 +114,11 @@ export const useReadwiseSync = (bookKey: string) => {
     return () => {
       debouncedPush.cancel();
     };
-  }, [debouncedPush]);
+  }, [debouncedPush, enabled]);
 
   // Listen for manual push-all events dispatched from BookMenu / BooknoteView
   useEffect(() => {
+    if (!enabled) return;
     const handlePushAll = async (e: CustomEvent) => {
       if (e.detail.bookKey !== bookKey) return;
       await pushAllHighlights();
@@ -113,14 +127,14 @@ export const useReadwiseSync = (bookKey: string) => {
     return () => {
       eventDispatcher.off('readwise-push-all', handlePushAll);
     };
-  }, [bookKey, pushAllHighlights]);
+  }, [enabled, bookKey, pushAllHighlights]);
 
   // Auto-sync whenever booknotes change; debouncedPush reads enabled state internally
   const config = useBookConfig(bookKey);
   useEffect(() => {
-    debouncedPush();
+    if (enabled) debouncedPush();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config?.booknotes]);
+  }, [enabled, debouncedPush, config?.booknotes]);
 
   return { pushAllHighlights };
 };

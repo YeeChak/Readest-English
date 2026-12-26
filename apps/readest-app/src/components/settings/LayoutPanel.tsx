@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MdOutlineAutoMode } from 'react-icons/md';
+import { MdCheck, MdOutlineAutoMode } from 'react-icons/md';
 import { MdOutlineTextRotationNone, MdTextRotateVertical } from 'react-icons/md';
 import { TbTextDirectionRtl } from 'react-icons/tb';
 
@@ -10,9 +10,17 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useResetViewSettings } from '@/hooks/useResetSettings';
 import { isCJKEnv } from '@/utils/misc';
+import {
+  detectReadingPreset,
+  getReadingPresetValues,
+  READING_TYPOGRAPHY_PRESETS,
+  type ReadingPresetId,
+} from '@/utils/readingPresets';
 import { applyViewportUnits, getStyles } from '@/utils/style';
 import { getDirection } from '@/libs/document';
 import { getMaxInlineSize } from '@/utils/config';
+import { getCurrentRendererLayout } from '@/hooks/useDuoPose';
+import { applyRendererLayout } from '@/utils/duo';
 import { saveViewSettings } from '@/helpers/settings';
 import { getBookDirFromWritingMode, getBookLangCode } from '@/utils/book';
 import { MIGHT_BE_RTL_LANGS } from '@/services/constants';
@@ -324,9 +332,14 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
   useEffect(() => {
     if (maxColumnCount === viewSettings.maxColumnCount) return;
     saveViewSettings(envConfig, bookKey, 'maxColumnCount', maxColumnCount, false, false);
-    const newViewSettings = getViewSettings(bookKey)!;
-    view?.renderer.setAttribute('max-column-count', maxColumnCount);
-    view?.renderer.setAttribute('max-inline-size', `${getMaxInlineSize(newViewSettings)}px`);
+    if (view) {
+      // Global changes can still be saving an earlier book in a split view.
+      const layout = getCurrentRendererLayout(
+        { ...viewSettings, maxColumnCount },
+        view.clientWidth,
+      );
+      applyRendererLayout(view.renderer, layout, undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [maxColumnCount]);
 
@@ -551,8 +564,42 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
   }, [showFooter]);
 
   const langCode = getBookLangCode(bookData?.bookDoc?.metadata?.language);
+  const isCJKBook = ['zh', 'ja', 'ko'].includes(langCode);
   const mightBeRTLBook = MIGHT_BE_RTL_LANGS.includes(langCode) || isCJKEnv();
   const isVertical = viewSettings.vertical || writingMode.includes('vertical');
+  const leftMargin = showFooter && isVertical ? marginLeftPx : compactMarginLeftPx;
+  const rightMargin = showHeader && isVertical ? marginRightPx : compactMarginRightPx;
+  const activePreset = useBookLayout
+    ? null
+    : detectReadingPreset(
+        {
+          defaultFontSize: viewSettings.defaultFontSize,
+          lineHeight,
+          paragraphMargin,
+          marginLeftPx: leftMargin,
+          marginRightPx: rightMargin,
+          gapPercent,
+        },
+        isCJKBook,
+      );
+
+  const applyPreset = (id: ReadingPresetId) => {
+    const values = getReadingPresetValues(id, isCJKBook);
+    setUseBookLayout(false);
+    setParagraphMargin(values.paragraphMargin);
+    setLineHeight(values.lineHeight);
+    setWordSpacing(values.wordSpacing);
+    setLetterSpacing(values.letterSpacing);
+    setTextIndent(values.textIndent);
+    setMarginLeftPx(values.marginLeftPx);
+    setMarginRightPx(values.marginRightPx);
+    setCompactMarginLeftPx(values.marginLeftPx);
+    setCompactMarginRightPx(values.marginRightPx);
+    setGapPercent(values.gapPercent);
+    saveViewSettings(envConfig, bookKey, 'defaultFontSize', values.defaultFontSize);
+    if (values.defaultFont) saveViewSettings(envConfig, bookKey, 'defaultFont', values.defaultFont);
+    if (values.serifFont) saveViewSettings(envConfig, bookKey, 'serifFont', values.serifFont);
+  };
 
   return (
     <div className='my-4 w-full space-y-6'>
@@ -563,6 +610,34 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
         <SettingLabel>{_('Override Book Layout')}</SettingLabel>
         <Toggle checked={overrideLayout} onChange={() => setOverrideLayout(!overrideLayout)} />
       </div>
+      <BoxedList title={_('Reading Presets')} data-setting-id='settings.layout.readingPresets'>
+        <div className='grid grid-cols-1 gap-2 p-3 sm:grid-cols-3'>
+          {READING_TYPOGRAPHY_PRESETS.map(({ id, title }) => {
+            const { defaultFontSize, lineHeight, marginLeftPx } = getReadingPresetValues(
+              id,
+              isCJKBook,
+            );
+            const active = activePreset === id;
+            return (
+              <button
+                key={id}
+                type='button'
+                aria-pressed={active}
+                onClick={() => applyPreset(id)}
+                className={`eink-bordered text-base-content flex min-h-11 flex-col items-center justify-center gap-1 rounded-lg border px-2 py-3 text-sm ${active ? 'border-primary/50 bg-primary/10' : 'border-base-content/15 hover:bg-base-content/5'}`}
+              >
+                <span className='flex items-center gap-1 font-medium'>
+                  {active && <MdCheck aria-hidden='true' />}
+                  {_(title)}
+                </span>
+                <span dir='ltr' className='text-base-content/75 text-xs tabular-nums'>
+                  {`${defaultFontSize}px · ${lineHeight}× · ${marginLeftPx}px`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </BoxedList>
       {mightBeRTLBook && (
         <div
           data-setting-id='settings.layout.writingMode'
@@ -651,7 +726,7 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
           disabled={useBookLayout}
           min={1.0}
           max={3.0}
-          step={0.1}
+          step={0.05}
           data-setting-id='settings.layout.lineSpacing'
         />
         {langCode !== 'zh' && (
@@ -737,7 +812,7 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
         />
         <NumberInput
           label={_('Left Margin (px)')}
-          value={showFooter && isVertical ? marginLeftPx : compactMarginLeftPx}
+          value={leftMargin}
           onChange={showFooter && isVertical ? setMarginLeftPx : setCompactMarginLeftPx}
           min={0}
           max={144}
@@ -745,7 +820,7 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
         />
         <NumberInput
           label={_('Right Margin (px)')}
-          value={showHeader && isVertical ? marginRightPx : compactMarginRightPx}
+          value={rightMargin}
           onChange={showHeader && isVertical ? setMarginRightPx : setCompactMarginRightPx}
           min={0}
           max={144}

@@ -7,14 +7,9 @@ import { useReaderStore } from '@/store/readerStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomFontStore } from '@/store/customFontStore';
-import { useTransferStore } from '@/store/transferStore';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { saveViewSettings } from '@/helpers/settings';
 import { CustomFont, mountCustomFont } from '@/styles/fonts';
-import {
-  queueReplicaBinaryDownload,
-  queueReplicaBinaryUpload,
-} from '@/services/sync/replicaBinaryUpload';
 import { runFileFontDownload } from '@/services/sync/file/runLibrarySync';
 import { eventDispatcher } from '@/utils/event';
 import { Tips } from './primitives';
@@ -46,7 +41,6 @@ const CustomFonts: React.FC<CustomFontsProps> = ({ bookKey, onBack }) => {
     saveCustomFonts,
   } = useCustomFontStore();
   const { getViewSettings } = useReaderStore();
-  const { getReplicaTransfer } = useTransferStore();
   const viewSettings = getViewSettings(bookKey) || settings.globalViewSettings;
   const [isDeleteMode, setIsDeleteMode] = useState(false);
   // null = idle, true = importing (spinner), { family } = done importing (show font name).
@@ -98,7 +92,6 @@ const CustomFonts: React.FC<CustomFontsProps> = ({ bookKey, onBack }) => {
           if (customFont && !customFont.error) {
             const loadedFont = await loadFont(envConfig, customFont.id);
             mountCustomFont(document, loadedFont);
-            if (appService) void queueReplicaBinaryUpload('font', customFont, appService);
           }
         }
       } finally {
@@ -126,15 +119,9 @@ const CustomFonts: React.FC<CustomFontsProps> = ({ bookKey, onBack }) => {
     }
   };
 
-  const isFamilyDownloading = (family: FontFamily) =>
-    fileDownload?.family === family.name ||
-    family.fonts.some((f) => f.contentId && getReplicaTransfer('font', f.contentId, 'download'));
+  const isFamilyDownloading = (family: FontFamily) => fileDownload?.family === family.name;
 
   const handleSelectFamily = async (family: FontFamily) => {
-    // Synced fonts download on demand: fetch every missing weight of the
-    // family, then select it — the download handler mounts the faces. A file
-    // sync backend goes first (#7793): a font that came through one may not be
-    // in Readest Cloud, while queuing a Readest Cloud download can't tell.
     const cloudFonts = family.fonts.filter((f) => f.unavailable);
     const selection = ++latestSelection.current;
     if (cloudFonts.length > 0) {
@@ -143,7 +130,6 @@ const CustomFonts: React.FC<CustomFontsProps> = ({ bookKey, onBack }) => {
         cloudFonts.map(
           async (font) =>
             (await runFileFontDownload(envConfig, font)) ||
-            (await queueReplicaBinaryDownload('font', font)) ||
             // Listed before its backend's Sync Custom Fonts was turned off (#7965).
             (await runFileFontDownload(envConfig, font, true)),
         ),

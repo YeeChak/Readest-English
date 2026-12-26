@@ -38,7 +38,7 @@ const AutoScrollControl: React.FC<AutoScrollControlProps> = ({
 }) => {
   const _ = useTranslation();
   const { appService } = useEnv();
-  const { hoveredBookKey } = useReaderStore();
+  const hoveredBookKey = useReaderStore((s) => s.hoveredBookKey);
   const iconSize = useResponsiveSize(18);
 
   const [isBarVisible, setIsBarVisible] = useState(true);

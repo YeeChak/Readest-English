@@ -51,7 +51,11 @@ describe('address inputs', () => {
         .filter(isAddress)
         .map((input) => ({ file, input })),
     );
-    expect(inputs.length).toBeGreaterThan(15);
+    expect(inputs.length).toBeGreaterThanOrEqual(15);
+    const sources = inputs.map(({ file }) => file);
+    for (const name of ['ImportNovelDialog', 'AddFeedModal', 'WebDAVForm', 'S3Form']) {
+      expect(sources.some((file) => file.endsWith(`${name}.tsx`))).toBe(true);
+    }
     const wrong = inputs.filter(
       ({ input }) => !input.includes("dir='ltr'") || !input.includes('rtl:text-right'),
     );

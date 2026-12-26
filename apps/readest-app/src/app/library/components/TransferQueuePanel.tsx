@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import BookTransferList from './BookTransferList';
 import React, { useState } from 'react';
 import {
   MdClose,
@@ -20,16 +21,15 @@ import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import {
   getActiveFileSyncBackends,
-  isReadestCloudStorageActive,
   cloudProviderDisplayName,
 } from '@/services/sync/cloudSyncProvider';
-import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import {
   TransferItem,
   TransferStatus,
   isFailedLikeTransfer,
+  isDriveTokenConnectionFailure,
   useTransferStore,
 } from '@/store/transferStore';
 
@@ -51,16 +51,11 @@ const formatDateTime = (timestamp: number): string => {
   const date = new Date(timestamp);
   const now = new Date();
   const isToday = date.toDateString() === now.toDateString();
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const isYesterday = date.toDateString() === yesterday.toDateString();
 
   const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   if (isToday) {
     return timeStr;
-  } else if (isYesterday) {
-    return `Yesterday ${timeStr}`;
   } else {
     return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + timeStr;
   }
@@ -107,16 +102,20 @@ const TransferItemRow: React.FC<{
 
   return (
     <div className='hover:bg-base-200 flex items-center gap-3 rounded-lg p-3'>
-      <StatusIcon status={transfer.status} type={transfer.type} size={iconSize} />
+      {transfer.recoveredAt != null ? (
+        <MdRefresh className='text-base-content/50' size={iconSize} />
+      ) : (
+        <StatusIcon status={transfer.status} type={transfer.type} size={iconSize} />
+      )}
 
       <div className='min-w-0 flex-1'>
         <div className='truncate font-medium' title={transfer.filePath}>
           {transfer.bookTitle}
         </div>
-        <div className='text-base-content/60 text-xs'>
-          {(transfer.provider || transfer.kind === 'replica' || transfer.type !== 'download') && (
+        <div className='text-base-content/70 [overflow-wrap:anywhere] text-xs'>
+          {(transfer.provider || transfer.type !== 'download') && (
             <>
-              {cloudProviderDisplayName(transfer.provider ?? 'readest')}
+              {transfer.provider && cloudProviderDisplayName(transfer.provider)}
               {' · '}
             </>
           )}
@@ -135,9 +134,18 @@ const TransferItemRow: React.FC<{
             <span className='text-warning'>{transfer.error}</span>
           )}
           {transfer.status === 'pending' && !transfer.error && _('Waiting...')}
-          {transfer.status === 'failed' && (
-            <span className='text-error'>{transfer.error || _('Failed')}</span>
-          )}
+          {transfer.status === 'failed' &&
+            (transfer.recoveredAt != null ? (
+              <span title={transfer.error}>{_('Failed earlier, later succeeded')}</span>
+            ) : (
+              <span className='text-error' title={transfer.error}>
+                {isDriveTokenConnectionFailure(transfer)
+                  ? _(
+                      'Unable to reach Google authorization service. Check your network and sync again.',
+                    )
+                  : transfer.error || _('Failed')}
+              </span>
+            ))}
           {transfer.status === 'completed' && (completedLabel[transfer.type] || _('Completed'))}
           {transfer.status === 'cancelled' &&
             (transfer.cancelReason === 'policy'
@@ -150,7 +158,7 @@ const TransferItemRow: React.FC<{
         {transfer.status === 'in_progress' && transfer.progress >= 0 && (
           <div className='bg-base-300 mt-1 h-1.5 w-full overflow-hidden rounded-full'>
             <div
-              className='bg-primary h-full transition-all'
+              className='bg-primary h-full motion-safe:not-eink:transition-[width]'
               style={{ width: `${transfer.progress}%` }}
             />
           </div>
@@ -187,7 +195,7 @@ const TransferQueuePanel: React.FC = () => {
   const _ = useTranslation();
   const iconSize = useResponsiveSize(18);
   const setIsOpen = useTransferStore((state) => state.setIsTransferQueueOpen);
-  const getVisibleLibrary = useLibraryStore((state) => state.getVisibleLibrary);
+  const visibleLibrary = useLibraryStore((state) => state.visibleLibrary);
   const {
     transfers,
     stats,
@@ -205,29 +213,23 @@ const TransferQueuePanel: React.FC = () => {
   } = useTransferQueue();
 
   const [filter, setFilter] = useState<FilterType>('all');
+  const [byBook, setByBook] = useState(true);
 
   const onClose = () => setIsOpen(false);
   const divRef = useKeyDownActions({ onCancel: onClose, onConfirm: onClose });
 
-  // Queued downloads try every active file provider before Readest Cloud;
-  // queued uploads still target Readest Cloud storage.
-  const settings = useSettingsStore((s) => s.settings);
-  const readestStorageActive = isReadestCloudStorageActive(settings);
-  // Uploads made with Books sync off never get a `books` row, so no other
-  // device could list them; the queue refuses them too.
-  const uploadAllowed = readestStorageActive && isSyncCategoryEnabled('book');
+  const settings = useSettingsStore((state) => state.settings);
+  const providers = getActiveFileSyncBackends(settings);
+  const uploadAllowed = providers.length > 0;
+  const books = visibleLibrary.filter((book) => !isFeedBook(book) && !isBookOrbitSyncedBook(book));
+  const canGroup = uploadAllowed && books.length > 0;
+  const grouped = canGroup && byBook;
 
   // Feed books are fileless (#5307): sweeping them into "Upload All" only fills
   // the queue with transfers that can never resolve a source.
-  const booksToUpload = getVisibleLibrary().filter(
-    (book) =>
-      book.downloadedAt && !book.uploadedAt && !isFeedBook(book) && !isBookOrbitSyncedBook(book),
-  );
-  const downloadAllowed = readestStorageActive || getActiveFileSyncBackends(settings).length > 0;
-  const booksToDownload = downloadAllowed
-    ? getVisibleLibrary().filter(
-        (book) => book.uploadedAt && !book.downloadedAt && !isFeedBook(book),
-      )
+  const booksToUpload = books.filter((book) => book.downloadedAt && !book.uploadedAt);
+  const booksToDownload = uploadAllowed
+    ? visibleLibrary.filter((book) => book.uploadedAt && !book.downloadedAt && !isFeedBook(book))
     : [];
 
   const handleUploadAll = () => {
@@ -239,31 +241,42 @@ const TransferQueuePanel: React.FC = () => {
     booksToDownload.forEach((book) => queueDownload(book, undefined, true));
   };
 
+  const renderRow = (transfer: TransferItem) => (
+    <TransferItemRow
+      key={transfer.id}
+      transfer={transfer}
+      onCancel={cancelTransfer}
+      onRetry={retryTransfer}
+      iconSize={iconSize}
+    />
+  );
   const filteredTransfers = transfers
     .filter((t) => {
+      if (grouped) return true;
       switch (filter) {
         case 'active':
           return ['pending', 'in_progress'].includes(t.status);
         case 'completed':
           return t.status === 'completed';
         case 'failed':
-          return isFailedLikeTransfer(t) || t.status === 'cancelled';
+          return isFailedLikeTransfer(t);
         default:
           return true;
       }
     })
     .sort((a, b) => {
-      // Sort by status priority then by createdAt
-      const statusOrder: Record<TransferStatus, number> = {
-        in_progress: 0,
-        pending: 1,
-        failed: 2,
-        cancelled: 3,
-        completed: 4,
-      };
-      const statusDiff = statusOrder[a.status] - statusOrder[b.status];
+      // Active jobs first. Show history in time order, including recovered failures.
+      const priority = (t: TransferItem) =>
+        t.status === 'in_progress'
+          ? 0
+          : t.status === 'pending'
+            ? 1
+            : isFailedLikeTransfer(t)
+              ? 2
+              : 3;
+      const statusDiff = priority(a) - priority(b);
       if (statusDiff !== 0) return statusDiff;
-      return b.createdAt - a.createdAt;
+      return (b.completedAt ?? b.createdAt) - (a.completedAt ?? a.createdAt);
     });
 
   const filterLabels: Record<FilterType, string> = {
@@ -284,14 +297,14 @@ const TransferQueuePanel: React.FC = () => {
       <div
         ref={divRef}
         className={clsx(
-          'modal-box bg-base-100 relative flex max-h-[85%] min-h-[65%] w-[95%] flex-col rounded-2xl p-0 shadow-xl',
-          'min-w-64 max-w-lg overflow-hidden',
+          'modal-box transfer-panel bg-base-100 relative flex max-h-[85%] min-h-[65%] w-[95%] flex-col rounded-2xl p-0 shadow-xl',
+          'min-w-64 max-w-xl overflow-hidden',
         )}
       >
         {/* Header */}
-        <div className='border-base-300 flex items-center justify-between border-b p-4'>
+        <div className='border-base-content/10 flex flex-wrap items-center justify-between gap-1 border-b px-4 py-3'>
           <h2 className='text-lg font-semibold'>{_('Cloud File Transfers')}</h2>
-          <div className='flex items-center gap-2'>
+          <div className='ms-auto flex flex-wrap items-center gap-1 tabular-nums'>
             {uploadAllowed && booksToUpload.length > 0 && (
               <button
                 onClick={handleUploadAll}
@@ -333,84 +346,115 @@ const TransferQueuePanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Stats bar */}
-        <div className='bg-base-200 flex items-center gap-4 px-4 py-2 text-sm'>
-          <span>
-            {_('Active')}: {stats.active}
-          </span>
-          <span>
-            {_('Pending')}: {stats.pending}
-          </span>
-          <span>
-            {_('Completed')}: {stats.completed}
-          </span>
-          <span>
-            {_('Failed')}: {stats.failed}
-          </span>
-        </div>
-
-        {/* Filter tabs */}
-        <div className='border-base-300 flex gap-2 border-b p-4'>
-          {(['all', 'active', 'completed', 'failed'] as const).map((f) => (
+        {canGroup && (
+          <div className='ui-switcher mx-4 mt-3 flex text-sm'>
             <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={clsx(
-                'rounded-lg px-3 py-1 text-sm transition-colors',
-                filter === f ? 'bg-primary text-primary-content' : 'bg-base-200 hover:bg-base-300',
-              )}
+              className={clsx('flex-1', grouped && 'eink-bordered font-semibold')}
+              aria-pressed={grouped}
+              onClick={() => setByBook(true)}
             >
-              {filterLabels[f]}
+              {_('By book')} · {books.length}
             </button>
-          ))}
-        </div>
+            <button
+              className={clsx('flex-1', !grouped && 'eink-bordered font-semibold')}
+              aria-pressed={!grouped}
+              onClick={() => setByBook(false)}
+            >
+              {_('File history')}
+              {stats.failed > 0 && (
+                <span className='text-error'>
+                  {' '}
+                  · {_('Failed')} {stats.failed}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+        {grouped ? (
+          <BookTransferList
+            providers={providers}
+            books={books}
+            transfers={filteredTransfers}
+            renderRow={renderRow}
+            formatTime={formatDateTime}
+          />
+        ) : (
+          <>
+            {/* Stats bar */}
+            <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 pt-3 text-xs tabular-nums text-base-content/75'>
+              <span>
+                {_('Active')}: {stats.active}
+              </span>
+              <span>
+                {_('Pending')}: {stats.pending}
+              </span>
+              <span>
+                {_('Completed')}: {stats.completed}
+              </span>
+              <span>
+                {_('Failed')}: {stats.failed}
+              </span>
+            </div>
 
-        {/* Transfer list */}
-        <div className='flex-1 overflow-y-auto p-2'>
-          {filteredTransfers.length === 0 ? (
-            <div className='text-base-content/60 py-8 text-center'>{_('No transfers')}</div>
-          ) : (
-            filteredTransfers.map((transfer) => (
-              <TransferItemRow
-                key={transfer.id}
-                transfer={transfer}
-                onCancel={cancelTransfer}
-                onRetry={retryTransfer}
-                iconSize={iconSize}
-              />
-            ))
-          )}
-        </div>
+            {/* Filter tabs */}
+            <div className='flex flex-wrap gap-1 border-b border-base-content/10 px-3 py-2'>
+              {(['all', 'active', 'completed', 'failed'] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setFilter(f)}
+                  aria-pressed={filter === f}
+                  className={clsx(
+                    'min-h-9 flex-1 rounded-lg px-2 text-sm pointer-coarse:min-h-11',
+                    filter === f
+                      ? 'ui-current eink-bordered font-semibold'
+                      : 'hover:bg-base-content/5',
+                  )}
+                >
+                  {filterLabels[f]}
+                </button>
+              ))}
+            </div>
 
-        {/* Footer actions */}
-        <div className='border-base-300 flex flex-wrap items-center justify-evenly gap-2 border-t p-4'>
-          {transfers.some(
-            (transfer) => transfer.kind !== 'file' && isFailedLikeTransfer(transfer),
-          ) && (
-            <button onClick={retryAllFailed} className='btn btn-ghost btn-sm gap-1'>
-              <MdRefresh size={iconSize - 2} />
-              {_('Retry All')}
-            </button>
-          )}
-          {stats.pending > 0 && (
-            <button onClick={clearPending} className='btn btn-ghost btn-sm gap-1'>
-              <MdDeleteSweep size={iconSize - 2} />
-              {_('Clear Pending')}
-            </button>
-          )}
-          {stats.completed > 0 && (
-            <button onClick={clearCompleted} className='btn btn-ghost btn-sm gap-1'>
-              <MdDeleteSweep size={iconSize - 2} />
-              {_('Clear Completed')}
-            </button>
-          )}
-          {stats.failed > 0 && (
-            <button onClick={clearFailed} className='btn btn-ghost btn-sm gap-1'>
-              <MdDeleteSweep size={iconSize - 2} />
-              {_('Clear Failed')}
-            </button>
-          )}
-        </div>
+            {/* Transfer list */}
+            <div className='flex-1 overflow-y-auto p-2'>
+              {filteredTransfers.length === 0 ? (
+                <div className='text-base-content/60 py-8 text-center'>{_('No transfers')}</div>
+              ) : (
+                filteredTransfers.map(renderRow)
+              )}
+            </div>
+
+            {/* Footer actions */}
+            <div className='border-base-content/10 flex flex-wrap items-center justify-evenly gap-1 border-t p-2'>
+              {transfers.some(
+                (transfer) => transfer.kind !== 'file' && isFailedLikeTransfer(transfer),
+              ) && (
+                <button onClick={retryAllFailed} className='btn btn-ghost btn-sm gap-1'>
+                  <MdRefresh size={iconSize - 2} />
+                  {_('Retry All')}
+                </button>
+              )}
+              {stats.pending > 0 && (
+                <button onClick={clearPending} className='btn btn-ghost btn-sm gap-1'>
+                  <MdDeleteSweep size={iconSize - 2} />
+                  {_('Clear Pending')}
+                </button>
+              )}
+              {stats.completed > 0 && (
+                <button onClick={clearCompleted} className='btn btn-ghost btn-sm gap-1'>
+                  <MdDeleteSweep size={iconSize - 2} />
+                  {_('Clear Completed')}
+                </button>
+              )}
+              {stats.failed > 0 && (
+                <button onClick={clearFailed} className='btn btn-ghost btn-sm gap-1'>
+                  <MdDeleteSweep size={iconSize - 2} />
+                  {_('Clear Failed')}
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

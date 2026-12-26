@@ -25,20 +25,25 @@ vi.mock('@/hooks/useLibrary', () => ({ useLibrary: () => ({ libraryLoaded: false
 vi.mock('@/hooks/useScreenWakeLock', () => ({ useScreenWakeLock: vi.fn() }));
 vi.mock('@/app/reader/hooks/useScreenBrightness', () => ({ useScreenBrightness: vi.fn() }));
 vi.mock('@/hooks/useTransferQueue', () => ({ useTransferManager: vi.fn() }));
-vi.mock('@/hooks/useReplicaPull', () => ({ useReplicaPull: vi.fn() }));
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: () => ({ settings: { alwaysShowStatusBar: false } }),
+  useSettingsStore: (select: (state: unknown) => unknown) =>
+    select({ settings: { alwaysShowStatusBar: false } }),
 }));
 vi.mock('@/store/readerStore', () => ({
-  useReaderStore: () => ({ hoveredBookKey: h.hoveredBookKey }),
+  useReaderStore: (select: (state: unknown) => unknown) =>
+    select({ hoveredBookKey: h.hoveredBookKey }),
 }));
 vi.mock('@/store/sidebarStore', () => ({
-  useSidebarStore: () => ({ getIsSideBarVisible: () => false }),
+  useSidebarStore: (select: (state: unknown) => unknown) =>
+    select({ getIsSideBarVisible: () => false }),
 }));
 vi.mock('@/store/notebookStore', () => ({
-  useNotebookStore: () => ({ getIsNotebookVisible: () => false }),
+  useNotebookStore: (select: (state: unknown) => unknown) =>
+    select({ getIsNotebookVisible: () => false }),
 }));
-vi.mock('@/store/deviceStore', () => ({ useDeviceControlStore: () => ({}) }));
+vi.mock('@/store/deviceStore', () => ({
+  useDeviceControlStore: (select: (state: unknown) => unknown) => select({}),
+}));
 vi.mock('@/styles/fonts', () => ({ mountAdditionalFonts: vi.fn() }));
 vi.mock('@/utils/open', () => ({ interceptWindowOpen: vi.fn() }));
 vi.mock('@/utils/time', () => ({ initDayjs: vi.fn() }));
@@ -51,7 +56,6 @@ vi.mock('@/components/AboutWindow', () => ({ AboutWindow: () => null }));
 vi.mock('@/components/KeyboardShortcutsHelp', () => ({ KeyboardShortcutsHelp: () => null }));
 vi.mock('@/components/UpdaterWindow', () => ({ UpdaterWindow: () => null }));
 vi.mock('@/components/Toast', () => ({ Toast: () => null }));
-vi.mock('@/app/reader/components/ProofreadRules', () => ({ ProofreadRulesManager: () => null }));
 vi.mock('@/app/reader/components/ReaderContent', () => ({ default: () => null }));
 
 import { useThemeStore } from '@/store/themeStore';

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RiQuillPenLine } from 'react-icons/ri';
@@ -58,3 +59,5 @@ it('keeps the quill icon for the Notebook', () => {
 
   expect(titleIconOf(renderHeader('notes'))).toBe(quill);
 });
+
+setFeatureEnabled('xray', true);

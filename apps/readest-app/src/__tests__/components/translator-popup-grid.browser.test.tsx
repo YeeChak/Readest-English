@@ -18,7 +18,7 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { render, cleanup, waitFor } from '@testing-library/react';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 
 import '@/styles/globals.css';
 
@@ -33,11 +33,6 @@ vi.mock('@/store/readerStore', () => ({
   useReaderStore: () => ({ getViewSettings: () => ({}) }),
 }));
 vi.mock('@/helpers/settings', () => ({ saveViewSettings: vi.fn() }));
-
-vi.mock('@/context/AuthContext', () => ({
-  // An unsigned JWT of a free plan: the premium check decodes the token.
-  useAuth: () => ({ token: 'eyJhbGciOiJub25lIn0.eyJwbGFuIjoiZnJlZSJ9.sig' }),
-}));
 
 vi.mock('@/store/settingsStore', () => ({
   useSettingsStore: () => ({
@@ -61,9 +56,10 @@ vi.mock('@/hooks/useTranslator', async () => {
   // The real registry, so the footer renders real provider labels.
   const { getTranslators } = await import('@/services/translators');
   const translators = getTranslators();
+  const translate = async (texts: string[]) => texts.map(() => LONG_TRANSLATION);
   return {
     useTranslator: () => ({
-      translate: async (texts: string[]) => texts.map(() => LONG_TRANSLATION),
+      translate,
       translator: translators.find((t) => t.name === 'google'),
       translators,
       loading: false,
@@ -97,7 +93,43 @@ const renderPopup = () =>
 const getPopup = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.popup-container')!;
 
+const getGrid = (popup: HTMLElement) => popup.querySelector<HTMLElement>('.grid')!;
+
 describe('TranslatorPopup layout', () => {
+  it('moves and resizes without replacing the translation, and resets from the grip', async () => {
+    const key = 'readest-translator-popup-size';
+    const { container } = renderPopup();
+    container.style.cssText = 'position: relative; height: 100vh';
+    const popup = getPopup(container);
+    await waitFor(() => expect(popup.textContent).toContain(LONG_TRANSLATION));
+    const grid = getGrid(popup);
+    const header = popup.querySelector<HTMLElement>('[data-translator-popup-move]')!;
+    const grip = popup.querySelector<HTMLElement>('[data-translator-popup-resize]')!;
+    try {
+      const start = popup.getBoundingClientRect();
+      await userEvent.dragAndDrop(header, header, {
+        sourcePosition: { x: 18, y: 18 },
+        targetPosition: { x: 18, y: -82 },
+      });
+      expect(popup.getBoundingClientRect().top).toBeLessThan(start.top - 80);
+      expect(localStorage.getItem(key)).toBeNull();
+      await userEvent.dragAndDrop(grip, grip, {
+        sourcePosition: { x: 16, y: 16 },
+        targetPosition: { x: -32, y: 58 },
+      });
+      const rect = popup.getBoundingClientRect();
+      expect(rect.width).toBeLessThan(start.width);
+      expect(rect.height).toBeGreaterThan(start.height);
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ w: rect.width, h: rect.height });
+      await userEvent.dblClick(grip);
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(popup.getBoundingClientRect().width).toBe(start.width);
+      expect(getGrid(popup)).toBe(grid);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('emits a grid-template-rows declaration the browser actually accepts', async () => {
     const { container } = renderPopup();
     const popup = getPopup(container);
@@ -105,7 +137,7 @@ describe('TranslatorPopup layout', () => {
 
     // Read the class off the rendered popup so this stays tied to the component
     // rather than to a copy of its class string.
-    const gridClass = [...popup.classList].find((c) => c.startsWith('grid-rows-'));
+    const gridClass = [...getGrid(popup).classList].find((c) => c.startsWith('grid-rows-'));
     expect(gridClass).toBeDefined();
 
     // An *empty* grid reports its explicit tracks (as 0px each) and reports
@@ -129,7 +161,7 @@ describe('TranslatorPopup layout', () => {
     await waitFor(() => expect(popup.textContent).toContain(LONG_TRANSLATION));
 
     const popupRect = popup.getBoundingClientRect();
-    const footer = popup.children[3] as HTMLElement;
+    const footer = getGrid(popup).children[3] as HTMLElement;
     const footerRect = footer.getBoundingClientRect();
 
     expect(footer.textContent).toMatch(/Translated by/);
@@ -165,11 +197,12 @@ describe('TranslatorPopup layout', () => {
     const popup = getPopup(container);
     await waitFor(() => expect(popup.textContent).toContain(LONG_TRANSLATION));
 
-    // The popup itself never scrolls; the two panes do.
-    expect(popup.scrollHeight).toBeLessThanOrEqual(popup.clientHeight + 1);
+    // Only the panes scroll. The corner grip extends outside this grid.
+    const grid = getGrid(popup);
+    expect(grid.scrollHeight).toBeLessThanOrEqual(grid.clientHeight + 1);
 
-    const originalPane = popup.children[0] as HTMLElement;
-    const translatedPane = popup.children[2] as HTMLElement;
+    const originalPane = grid.children[0] as HTMLElement;
+    const translatedPane = grid.children[2] as HTMLElement;
     for (const pane of [originalPane, translatedPane]) {
       expect(getComputedStyle(pane).overflowY).toBe('auto');
       expect(pane.scrollHeight).toBeGreaterThan(pane.clientHeight);

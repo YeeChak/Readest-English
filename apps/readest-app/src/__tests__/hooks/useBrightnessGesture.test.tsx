@@ -34,12 +34,13 @@ vi.mock('@/store/settingsStore', () => ({
     },
   }),
 }));
-vi.mock('@/store/readerStore', () => ({
-  useReaderStore: () => ({
+vi.mock('@/store/readerStore', () => {
+  const state = {
     getView: () => ({ renderer: h.renderer }),
     getViewSettings: () => ({ scrolled: h.scrolled }),
-  }),
-}));
+  };
+  return { useReaderStore: (selector: (s: typeof state) => unknown) => selector(state) };
+});
 vi.mock('@/store/deviceStore', () => {
   const useDeviceControlStore = () => ({
     getScreenBrightness: h.getScreenBrightness,

@@ -27,45 +27,8 @@ describe('getBookContextMenuItemIds', () => {
       'showInFinder',
       'searchGoodreads',
       'upload',
-      'share',
       'delete',
     ]);
-  });
-
-  it('offers an offline download for Audiobookshelf audiobooks and ebooks (#6256)', () => {
-    const audiobook = createBook({ format: 'ABS', filePath: 'abs://srv/item' });
-    const ebook = createBook({
-      format: 'ABS',
-      filePath: 'abs://srv/item',
-      metadata: { absMediaType: 'ebook' } as never,
-    });
-    expect(getBookContextMenuItemIds(audiobook, { absOffline: true })).toContain('offlineDownload');
-    expect(getBookContextMenuItemIds(ebook, { absOffline: true })).toContain('offlineDownload');
-    // Web builds have nowhere to keep the files.
-    expect(getBookContextMenuItemIds(audiobook)).not.toContain('offlineDownload');
-
-    const downloaded = { ...audiobook, absDownloadedAt: 1 };
-    const ids = getBookContextMenuItemIds(downloaded, { absOffline: true });
-    expect(ids).toContain('offlineRemove');
-    expect(ids).not.toContain('offlineDownload');
-  });
-
-  it('never offers an offline download for podcasts or regular books', () => {
-    const podcast = createBook({
-      format: 'ABS',
-      filePath: 'abs://srv/item',
-      metadata: { absMediaType: 'podcast' } as never,
-    });
-    const podcastWithoutMirror = createBook({
-      format: 'ABS',
-      filePath: 'abs://srv/item',
-      absMediaType: 'podcast',
-    });
-    const offlineIds = ['offlineDownload', 'offlineRemove'];
-    for (const book of [podcast, podcastWithoutMirror, createBook({ downloadedAt: 1 })]) {
-      const ids = getBookContextMenuItemIds(book, { absOffline: true });
-      expect(ids.filter((id) => offlineIds.includes(id))).toEqual([]);
-    }
   });
 
   it('offers sendNearby for a local book only when LocalSend is enabled', () => {
@@ -89,7 +52,6 @@ describe('getBookContextMenuItemIds', () => {
       'showInFinder',
       'searchGoodreads',
       'upload',
-      'share',
       'delete',
     ]);
   });
@@ -106,7 +68,6 @@ describe('getBookContextMenuItemIds', () => {
       'showInFinder',
       'searchGoodreads',
       'upload',
-      'share',
       'delete',
     ]);
   });
@@ -122,7 +83,6 @@ describe('getBookContextMenuItemIds', () => {
       'showInFinder',
       'searchGoodreads',
       'upload',
-      'share',
       'delete',
     ]);
   });
@@ -138,20 +98,11 @@ describe('getBookContextMenuItemIds', () => {
       'showInFinder',
       'searchGoodreads',
       'download',
-      'share',
       'delete',
     ]);
   });
 
-  it('does not offer Upload for a downloaded BookOrbit book, which stays out of cloud storage', () => {
-    const book = createBook({
-      downloadedAt: 1,
-      metadata: { title: 'T', author: 'A', language: 'en', bookOrbitSource: 'bookorbit:ebook:1:2' },
-    });
-    expect(getBookContextMenuItemIds(book)).not.toContain('upload');
-  });
-
-  it('omits download/upload/share for a book that is neither downloaded nor uploaded', () => {
+  it('omits download/upload for a book that is neither downloaded nor uploaded', () => {
     const book = createBook({ filePath: '/some/external/file.epub' });
     expect(getBookContextMenuItemIds(book)).toEqual([
       'select',
@@ -165,10 +116,7 @@ describe('getBookContextMenuItemIds', () => {
     ]);
   });
 
-  // Issue #5307 — a feed subscription has no file anywhere: the cloud has
-  // nothing to upload it to and nothing to hand a share link. Offering those
-  // actions only produces a failed transfer.
-  it('omits download/upload/share for a feed book (issue #5307)', () => {
+  it('omits download/upload for a feed book (issue #5307)', () => {
     const book = createBook({
       downloadedAt: 1,
       url: buildFeedBookUrl('https://www.saastr.com/feed/'),

@@ -82,6 +82,7 @@ afterEach(() => {
   resetSettingsScrollPosition();
   store.activeSettingsItemId = null;
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   document.documentElement.removeAttribute('data-eink');
 });
 
@@ -152,6 +153,14 @@ describe('Android Settings overscroll', () => {
     expect(event.defaultPrevented).toBe(false);
     expect(panel.style.transform).toBe('');
   });
+});
+
+it('keeps the AI Assistant tab enabled in production', () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  render(<SettingsDialog bookKey='' />);
+  const tab = screen.getByTitle('AI Assistant');
+  fireEvent.click(tab);
+  expect(tab.classList.contains('btn-active')).toBe(true);
 });
 
 describe('Settings tab scrolling', () => {
@@ -231,6 +240,8 @@ describe('Settings search result', () => {
     const scrolled: boolean[] = [];
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function (this: Element) {
+      // The horizontal tab strip also scrolls its active tab into view.
+      if (this.getAttribute('data-setting-id') !== store.activeSettingsItemId) return;
       const viewport = this.closest('[data-overlayscrollbars-contents]');
       scrolled.push(!!viewport?.hasAttribute('data-overlayscrollbars-viewport'));
     };

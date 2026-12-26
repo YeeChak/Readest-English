@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({
+  android: false,
   viewSettings: { scrolled: false } as Record<string, unknown>,
   bookData: {} as Record<string, unknown>,
   hoveredBookKey: null as string | null,
@@ -19,7 +20,7 @@ vi.mock('@/services/environment', () => ({
   isTauriAppPlatform: () => false,
 }));
 vi.mock('@/context/EnvContext', () => ({
-  useEnv: () => ({ appService: { isMobileApp: false } }),
+  useEnv: () => ({ appService: { isMobileApp: false, isAndroidApp: h.android } }),
 }));
 vi.mock('@/store/readerStore', () => ({
   useReaderStore: Object.assign(
@@ -82,11 +83,11 @@ const setup = ({ left = 0, width = 1000 } = {}) => {
     });
   };
   // A click on the page arrives from its iframe with the point in this window.
-  const tap = async (windowX: number, screenX: number) => {
+  const tap = async (windowX: number, screenX: number, pointerType = 'mouse') => {
     await act(async () => {
       await result.current.handlePageFlip(
         new MessageEvent('message', {
-          data: { bookKey: BOOK_KEY, type: 'iframe-single-click', windowX, screenX },
+          data: { bookKey: BOOK_KEY, type: 'iframe-single-click', windowX, screenX, pointerType },
         }),
       );
     });
@@ -97,6 +98,7 @@ const setup = ({ left = 0, width = 1000 } = {}) => {
 const consume = vi.fn(() => true);
 
 beforeEach(() => {
+  h.android = false;
   h.viewSettings = { scrolled: false };
   h.hoveredBookKey = null;
   h.setHoveredBookKey.mockClear();
@@ -125,6 +127,15 @@ describe('usePagination click beside the page', () => {
 });
 
 describe('usePagination click zones outside the page iframes', () => {
+  test('Android touch keeps its side when the iframe shifts one spread during a turn', async () => {
+    h.android = true;
+    const { view, tap } = setup();
+    await tap(-100, 900, 'touch');
+    expect(view.next).toHaveBeenCalledOnce();
+    await tap(1100, 100, 'touch');
+    expect(view.prev).toHaveBeenCalledOnce();
+  });
+
   // Container 0..1000: center band 375..625.
   test('the middle band toggles the bars instead of turning the page', async () => {
     const { view, click } = setup();

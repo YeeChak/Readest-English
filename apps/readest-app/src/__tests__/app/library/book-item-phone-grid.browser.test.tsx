@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { page } from 'vitest/browser';
 import type { Book } from '@/types/book';
@@ -15,6 +15,10 @@ vi.mock('@/hooks/useMedianPageDurationSecs', () => ({
 }));
 vi.mock('@/components/BookCover', () => ({ default: () => null }));
 await import('@/styles/globals.css');
+
+beforeEach(() => {
+  useSettingsStore.setState({ settings: { googleDrive: { enabled: true } } as SystemSettings });
+});
 
 afterEach(() => {
   cleanup();
@@ -80,12 +84,12 @@ describe('a book card in a phone grid', () => {
 
   it.each([
     ['in the cloud and on this device', { uploadedAt: 1, downloadedAt: 1 }, false],
-    ['local with Readest Cloud off', {}, true],
+    ['local with file sync off', {}, true],
   ] as const)('shows no badge for a book %s', async (_label, props, cloudOff) => {
     await page.viewport(390, 844);
     if (cloudOff) {
       useSettingsStore.setState({
-        settings: { readestCloud: { enabled: false } } as SystemSettings,
+        settings: {} as SystemSettings,
       });
     }
     renderBook(props);
@@ -108,25 +112,6 @@ describe('a book card in a phone grid', () => {
   });
 
   // An Audiobookshelf ebook streams from its server: it is not only on this
-  // device, and once downloaded for offline use its row shows the pin.
-  const absEbook: Partial<Book> = {
-    format: 'ABS',
-    metadata: { title: book.title, author: book.author, absMediaType: 'ebook' },
-  } as Partial<Book>;
-
-  it('gives an Audiobookshelf ebook no cloud badge', async () => {
-    await page.viewport(390, 844);
-    renderBook(absEbook);
-
-    expect(screen.queryByRole('img', { name: /^Only / })).toBeNull();
-  });
-
-  it("shows an unread Audiobookshelf ebook's offline pin", async () => {
-    await page.viewport(390, 844);
-    renderBook({ ...absEbook, absDownloadedAt: 1 });
-
-    expect(screen.getByLabelText('Available Offline').checkVisibility()).toBe(true);
-  });
 
   it('keeps covers in one row level whatever the title and the row under it', async () => {
     await page.viewport(390, 844);

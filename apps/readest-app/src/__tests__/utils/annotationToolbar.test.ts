@@ -10,15 +10,34 @@ import {
   removeToolFromToolbar,
   reorderToolbar,
   shouldShowHighlightOptions,
-  supportsProofread,
   getToolbarGrid,
   getToolbarItems,
   getToolbarGroupStarts,
+  readingToolbarItems,
 } from '@/utils/annotationToolbar';
 
 describe('annotationToolbar helpers', () => {
+  test('adapts default word, phrase and passage tools, respecting a custom toolbar', () => {
+    const tools = (text: string, ai = true) =>
+      getToolbarToolTypes(readingToolbarItems(undefined, text, ai), false);
+    expect(tools('complete')).not.toContain('translate');
+    expect(tools('complete', false)).toContain('translate');
+    expect(tools('pick me up')).toEqual(expect.arrayContaining(['dictionary', 'translate']));
+    expect(tools('His car is a complete wreck.')).not.toContain('dictionary');
+    expect(tools('His car is a complete wreck.')).toEqual(
+      expect.arrayContaining(['translate', 'syntax']),
+    );
+    expect(readingToolbarItems(['translate', 'dictionary'], 'pick', true)).toEqual([
+      'translate',
+      'dictionary',
+    ]);
+  });
   test('ALL_ANNOTATION_TOOL_TYPES matches the button registry order', () => {
     expect(ALL_ANNOTATION_TOOL_TYPES).toEqual(annotationToolButtons.map((b) => b.type));
+    expect(annotationToolButtons.find((b) => b.type === 'syntax')).toMatchObject({
+      label: 'Syntax & Grammar',
+      quickAction: true,
+    });
   });
 
   test('default toolbar is the eight non-share tools in canonical order', () => {
@@ -29,8 +48,8 @@ describe('annotationToolbar helpers', () => {
       'search',
       'dictionary',
       'translate',
+      'syntax',
       'tts',
-      'proofread',
     ]);
     expect(DEFAULT_ANNOTATION_TOOLBAR_ITEMS).not.toContain('share');
   });
@@ -70,11 +89,9 @@ describe('annotationToolbar helpers', () => {
       'xray',
       'vocabulary',
       'translate',
+      'syntax',
       'tts',
-      'proofread',
       'share',
-      'shareqr',
-      'quotecard',
     ]);
   });
 
@@ -107,17 +124,6 @@ describe('annotationToolbar helpers', () => {
       'systemdictionary',
     ]);
     expect(getToolbarToolTypes(['copy', 'systemdictionary'], true, false)).toEqual(['copy']);
-  });
-
-  test('quotecard is opt-in and offered even when text share is unavailable', () => {
-    expect(DEFAULT_ANNOTATION_TOOLBAR_ITEMS).not.toContain('quotecard');
-    expect(getAvailableToolTypes(DEFAULT_ANNOTATION_TOOLBAR_ITEMS, false)).toContain('quotecard');
-    expect(getToolbarToolTypes(['copy', 'quotecard'], false)).toEqual(['copy', 'quotecard']);
-  });
-
-  test('offers QR sharing as an opt-in tool without a native share sheet', () => {
-    expect(getAvailableToolTypes(DEFAULT_ANNOTATION_TOOLBAR_ITEMS, false)).toContain('shareqr');
-    expect(getToolbarToolTypes(undefined, false)).not.toContain('shareqr');
   });
 
   test('getAvailableToolTypes hides share when !canShare', () => {
@@ -179,26 +185,6 @@ describe('toolbar separators', () => {
       new Set(['highlight']),
     );
     expect(getToolbarGroupStarts(['share', 'separator', 'copy'], false)).toEqual(new Set());
-  });
-});
-
-describe('supportsProofread', () => {
-  // Proofread rewrites the rendered text through the content transformers, so
-  // it works on every reflowable format -- not just EPUB, which is all the
-  // original feature (#2725) shipped with and all the toolbar button allowed.
-  test('enables every reflowable format', () => {
-    for (const format of ['EPUB', 'MD', 'MOBI', 'AZW', 'AZW3', 'FB2', 'FBZ', 'TXT'] as const) {
-      expect(supportsProofread(format)).toBe(true);
-    }
-  });
-
-  test('excludes the fixed-layout formats, which have no text to transform', () => {
-    expect(supportsProofread('PDF')).toBe(false);
-    expect(supportsProofread('CBZ')).toBe(false);
-  });
-
-  test('excludes a book whose format is not known yet', () => {
-    expect(supportsProofread(undefined)).toBe(false);
   });
 });
 

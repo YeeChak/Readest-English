@@ -116,9 +116,7 @@ const WebDAVForm: React.FC = () => {
 
   const handleForget = async () => {
     const confirmed = await appService?.ask(
-      _(
-        'Forget this WebDAV server? Its address and login are removed from this device, from Readest Cloud and from your other devices that are not connected to it. Files on the server are not touched.',
-      ),
+      _('Forget this WebDAV server? Its address and login are removed from this device.'),
     );
     if (!confirmed) return;
     // Connect waits: a server saved before the Forget's upload went out would race it.

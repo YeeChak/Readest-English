@@ -18,12 +18,7 @@ import {
   WordLensConfig,
 } from '@/types/book';
 import {
-  HardcoverSettings,
-  NeoDBSettings,
   PageboundSettings,
-  BookOrbitSettings,
-  GrimmorySettings,
-  KOSyncSettings,
   LibraryGroupByType,
   LibrarySortByType,
   NotionSettings,
@@ -35,31 +30,16 @@ import {
   GoogleDriveSettings,
   S3Settings,
   OneDriveSettings,
-  DropboxSettings,
   ICloudSettings,
 } from '@/types/settings';
-import {
-  UserQuota,
-  UserStorageQuota,
-  UserDailyTranslationQuota,
-  UserDailyTTSQuota,
-} from '@/types/quota';
 import { getDefaultMaxBlockSize, getDefaultMaxInlineSize } from '@/utils/config';
 import { stubTranslation as _ } from '@/utils/misc';
 import { DEFAULT_AI_SETTINGS } from './ai/constants';
-import {
-  DEFAULT_HANDWRITING_COLOR,
-  DEFAULT_HANDWRITING_WIDTH,
-  DEFAULT_MARKER_COLOR,
-  DEFAULT_MARKER_WIDTH,
-} from './handwriting/model';
 import { DEFAULT_ANNOTATION_TOOLBAR_ITEMS } from '@/utils/annotationToolbar';
 import { DEFAULT_PARAGRAPH_GAP_SEC, DEFAULT_SENTENCE_GAP_SEC } from './tts/gap';
 
 export const DATA_SUBDIR = 'Readest';
 export const LOCAL_BOOKS_SUBDIR = `${DATA_SUBDIR}/Books`;
-export const CLOUD_BOOKS_SUBDIR = `${DATA_SUBDIR}/Books`;
-export const CLOUD_REPLICAS_SUBDIR = `${DATA_SUBDIR}/Replicas`;
 export const LOCAL_FONTS_SUBDIR = `${DATA_SUBDIR}/Fonts`;
 export const LOCAL_IMAGES_SUBDIR = `${DATA_SUBDIR}/Images`;
 export const LOCAL_DICTIONARIES_SUBDIR = `${DATA_SUBDIR}/Dictionaries`;
@@ -73,7 +53,6 @@ export const SUPPORTED_BOOK_EXTS = [
   'azw3',
   'fb2',
   'zip',
-  'cbz',
   'pdf',
   'txt',
   'md',
@@ -97,45 +76,6 @@ export const BOOK_UNGROUPED_ID = '';
 export const SUPPORTED_IMAGE_EXTS = ['png', 'jpg', 'jpeg'];
 export const IMAGE_ACCEPT_FORMATS = SUPPORTED_IMAGE_EXTS.map((ext) => `.${ext}`).join(', ');
 
-export const DEFAULT_KOSYNC_SETTINGS = {
-  serverUrl: 'https://sync.koreader.rocks/', // https://kosync.ak-team.com:3042/
-  username: '',
-  userkey: '',
-  deviceId: '',
-  deviceName: '',
-  checksumMethod: 'binary',
-  strategy: 'prompt',
-  sendMetadata: false,
-  enabled: false,
-} as KOSyncSettings;
-
-export const DEFAULT_BOOKORBIT_SETTINGS = {
-  enabled: false,
-  serverUrl: '',
-  username: '',
-  userkey: '',
-  deviceId: '',
-  deviceName: '',
-  strategy: 'prompt',
-  syncProgress: true,
-  syncNotes: true,
-  syncStats: true,
-  syncBookStates: true,
-  autoSync: true,
-} as BookOrbitSettings;
-
-export const DEFAULT_GRIMMORY_SETTINGS: GrimmorySettings = {
-  enabled: false,
-  serverUrl: '',
-  username: '',
-  password: '',
-  strategy: 'prompt',
-  syncProgress: true,
-  syncNotes: true,
-  syncStats: true,
-  syncBookStates: true,
-};
-
 export const READWISE_API_BASE_URL = 'https://readwise.io/api/v2';
 
 export const DEFAULT_READWISE_SETTINGS = {
@@ -145,13 +85,6 @@ export const DEFAULT_READWISE_SETTINGS = {
   includeCoverImage: true,
 } as ReadwiseSettings;
 
-export const DEFAULT_HARDCOVER_SETTINGS = {
-  enabled: false,
-  accessToken: '',
-  lastSyncedAt: 0,
-  autoSync: false,
-} as HardcoverSettings;
-
 export const DEFAULT_PAGEBOUND_SETTINGS = {
   enabled: false,
   email: '',
@@ -160,17 +93,6 @@ export const DEFAULT_PAGEBOUND_SETTINGS = {
   lastSyncedAt: 0,
   autoSync: false,
 } as PageboundSettings;
-
-export const NEODB_DEFAULT_SERVER = 'https://neodb.social';
-
-export const DEFAULT_NEODB_SETTINGS = {
-  enabled: false,
-  server: NEODB_DEFAULT_SERVER,
-  accessToken: '',
-  username: '',
-  lastSyncedAt: 0,
-  autoSync: false,
-} as NeoDBSettings;
 
 export const NOTION_API_BASE_URL = 'https://api.notion.com/v1';
 export const NOTION_API_VERSION = '2026-03-11';
@@ -252,19 +174,7 @@ export const DEFAULT_ICLOUD_SETTINGS = {
   lastSyncedAt: 0,
 } as ICloudSettings;
 
-export const DEFAULT_DROPBOX_SETTINGS = {
-  enabled: false,
-  syncProgress: true,
-  syncNotes: true,
-  syncBooks: false,
-  syncFonts: true,
-  strategy: 'silent',
-  deviceId: '',
-  lastSyncedAt: 0,
-} as DropboxSettings;
-
 export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
-  keepLogin: false,
   alwaysOnTop: false,
   openBookInNewWindow: true,
   alwaysShowStatusBar: false,
@@ -291,8 +201,6 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   openLastBooks: false,
   lastOpenBooks: [],
   autoImportBooksOnOpen: false,
-  telemetryEnabled: true,
-  discordRichPresenceEnabled: false,
   libraryViewMode: 'grid',
   opdsViewMode: 'grid',
   librarySortBy: LibrarySortByType.Updated,
@@ -328,13 +236,8 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
     },
   },
 
-  kosync: DEFAULT_KOSYNC_SETTINGS,
-  bookorbit: DEFAULT_BOOKORBIT_SETTINGS,
-  grimmory: DEFAULT_GRIMMORY_SETTINGS,
   readwise: DEFAULT_READWISE_SETTINGS,
-  hardcover: DEFAULT_HARDCOVER_SETTINGS,
   pagebound: DEFAULT_PAGEBOUND_SETTINGS,
-  neodb: DEFAULT_NEODB_SETTINGS,
   notion: DEFAULT_NOTION_SETTINGS,
   obsidian: DEFAULT_OBSIDIAN_SETTINGS,
   webdav: DEFAULT_WEBDAV_SETTINGS,
@@ -342,7 +245,6 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   s3: DEFAULT_S3_SETTINGS,
   onedrive: DEFAULT_ONEDRIVE_SETTINGS,
   icloud: DEFAULT_ICLOUD_SETTINGS,
-  dropbox: DEFAULT_DROPBOX_SETTINGS,
   aiSettings: DEFAULT_AI_SETTINGS,
 
   lastSyncedAtBooks: 0,
@@ -357,7 +259,6 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
     font: true,
     texture: true,
     opds_catalog: true,
-    abs_server: true,
     custom_translator: true,
     custom_tts: true,
     settings: true,
@@ -393,16 +294,11 @@ export const DEFAULT_READSETTINGS: ReadSettings = {
   notebookWidth: '25%',
   isNotebookPinned: false,
   notebookActiveTab: 'notes',
-  translationProvider: 'deepl',
-  translateTargetLang: 'EN',
+  translationProvider: 'azure',
+  translateTargetLang: '',
   wordLensAutoDownload: true,
 
   customThemes: [],
-  handwritingColor: DEFAULT_HANDWRITING_COLOR,
-  handwritingWidth: DEFAULT_HANDWRITING_WIDTH,
-  handwritingTool: 'pen',
-  handwritingMarkerColor: DEFAULT_MARKER_COLOR,
-  handwritingMarkerWidth: DEFAULT_MARKER_WIDTH,
   highlightStyle: 'highlight',
   highlightStyles: {
     highlight: 'yellow',
@@ -421,13 +317,13 @@ export const DEFAULT_MOBILE_READSETTINGS: Partial<ReadSettings> = {
 };
 
 export const DEFAULT_BOOK_FONT: BookFont = {
-  serifFont: 'Bitter',
+  serifFont: 'Literata',
   sansSerifFont: 'Roboto',
   monospaceFont: 'Consolas',
   ignorePublisherFonts: [],
   defaultFont: 'Serif',
   defaultCJKFont: 'LXGW WenKai GB Screen',
-  defaultFontSize: 16,
+  defaultFontSize: 18,
   minimumFontSize: 8,
   fontWeight: 400,
 };
@@ -435,13 +331,13 @@ export const DEFAULT_BOOK_FONT: BookFont = {
 export const DEFAULT_BOOK_LAYOUT: BookLayout = {
   marginTopPx: 44,
   marginBottomPx: 44,
-  marginLeftPx: 16,
-  marginRightPx: 16,
+  marginLeftPx: 24,
+  marginRightPx: 24,
   compactMarginTopPx: 16,
   compactMarginBottomPx: 16,
-  compactMarginLeftPx: 16,
-  compactMarginRightPx: 16,
-  gapPercent: 5,
+  compactMarginLeftPx: 24,
+  compactMarginRightPx: 24,
+  gapPercent: 6,
   columnGapPx: 0,
   scrolled: false,
   scrolledDirection: 'vertical',
@@ -476,8 +372,8 @@ export const DEFAULT_BOOK_LANGUAGE: BookLanguage = {
 
 export const DEFAULT_BOOK_STYLE: BookStyle = {
   zoomLevel: 100,
-  paragraphMargin: 0.6,
-  lineHeight: 1.4,
+  paragraphMargin: 0.8,
+  lineHeight: 1.6,
   wordSpacing: 0,
   letterSpacing: 0,
   textIndent: 0,
@@ -518,7 +414,7 @@ export const DEFAULT_BOOK_STYLE: BookStyle = {
 export const DEFAULT_MOBILE_VIEW_SETTINGS: Partial<ViewSettings> = {
   fullJustification: false,
   animated: true,
-  defaultFont: 'Sans-serif',
+  defaultFont: 'Serif',
   disableDoubleClick: true,
   spreadMode: 'none',
 };
@@ -527,7 +423,7 @@ export const DEFAULT_CJK_VIEW_SETTINGS: Partial<ViewSettings> = {
   fullJustification: true,
   textIndent: 2,
   paragraphMargin: 1,
-  lineHeight: 1.6,
+  lineHeight: 1.7,
 };
 
 export const DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS: Partial<ViewSettings> = {
@@ -578,7 +474,7 @@ export const DEFAULT_VIEW_CONFIG: ViewConfig = {
   headerFooterBgOpacity: 0.85,
 
   animated: false,
-  pageTurnStyle: 'push',
+  pageTurnStyle: typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 ? 'curl' : 'push',
   isEink: false,
   isColorEink: false,
   einkAutoRefreshInterval: 0,
@@ -615,7 +511,7 @@ export const DEFAULT_TTS_CONFIG: TTSConfig = {
 
 export const DEFAULT_TRANSLATOR_CONFIG: TranslatorConfig = {
   translationEnabled: false,
-  translationProvider: 'deepl',
+  translationProvider: 'azure',
   translationPromptId: 'default',
   translateTargetLang: '',
   showTranslateSource: true,
@@ -657,7 +553,6 @@ export const DEFAULT_NOTE_EXPORT_CONFIG: NoteExportConfig = {
 export const DEFAULT_ANNOTATOR_CONFIG: AnnotatorConfig = {
   enableAnnotationQuickActions: true,
   annotationQuickAction: null,
-  showInstantDrawButton: true,
   keepSelectionAfterLookup: false,
   annotationToolbarItems: DEFAULT_ANNOTATION_TOOLBAR_ITEMS,
   copyToNotebook: false,
@@ -1045,27 +940,6 @@ export const DOWNLOAD_READEST_URL = 'https://readest.com?utm_source=readest_web'
 export const READEST_WEB_BASE_URL = 'https://web.readest.com';
 export const READEST_NODE_BASE_URL = 'https://node.readest.com';
 
-export const SHARE_BASE_URL = `${READEST_WEB_BASE_URL}/s`;
-export const SHARE_EXPIRATION_DAYS = [1, 3, 7] as const;
-
-// Send to Readest — the domain inbound capture emails are addressed to, the
-// R2 bucket holding raw inbound payloads, and the per-user cap on undrained
-// inbox items (defense against a leaked address).
-export const SEND_EMAIL_DOMAIN = 'readest.com';
-export const SEND_INBOX_BUCKET = 'readest-send-inbox';
-export const SEND_INBOX_PENDING_LIMIT = 50;
-// Hard cap on the size of a single uploaded EPUB the browser extension can
-// drop into the inbox. 30 MB is the same total-asset cap the client-side
-// bundler enforces — plus a bit of head-room for chapter HTML / structural
-// overhead. Beyond this size a clipped article is almost certainly an
-// over-illustrated page that would never read well in the EPUB anyway.
-export const SEND_INBOX_FILE_MAX_BYTES = 40 * 1024 * 1024;
-export const SHARE_DEFAULT_EXPIRATION_DAYS = 3;
-export const SHARE_MAX_PER_USER = 50;
-export const SHARE_TOKEN_LENGTH = 22;
-export const SHARE_PRESIGN_TTL_SECONDS = 300;
-export const SHARE_CFI_MAX_LENGTH = 512;
-
 const LATEST_DOWNLOAD_BASE_URL = 'https://download.readest.com/releases';
 
 export const READEST_UPDATER_FILE = `${LATEST_DOWNLOAD_BASE_URL}/latest.json`;
@@ -1121,46 +995,6 @@ export const MIN_AUTO_SCROLL_SPEED = 25;
 export const AUTO_SCROLL_SPEED_STEP = 5;
 
 export const SHOW_UNREAD_STATUS_BADGE = false;
-
-export const DEFAULT_STORAGE_QUOTA: UserStorageQuota = {
-  free: 500 * 1024 * 1024,
-  plus: 5 * 1024 * 1024 * 1024,
-  pro: 20 * 1024 * 1024 * 1024,
-  purchase: 0,
-};
-
-export const DEFAULT_DAILY_TRANSLATION_QUOTA: UserDailyTranslationQuota = {
-  free: 10 * 1024,
-  plus: 100 * 1024,
-  pro: 500 * 1024,
-  purchase: 0,
-};
-
-// Devices a Free account syncs on; every other plan has no limit.
-export const FREE_PLAN_DEVICE_LIMIT = 3;
-
-export const DEFAULT_DAILY_TTS_QUOTA: UserDailyTTSQuota = {
-  free: 0,
-  plus: 500_000,
-  pro: 1_000_000,
-  purchase: 0,
-};
-
-// Readest Cloud AI credits a week (X-Ray and the Context Dictionary). A credit
-// is 10,000 tokens, an output token counting as 5. A one-time purchase gets
-// Free's: AI costs every month, which a one-time payment doesn't fund.
-export const WEEKLY_AI_CREDITS: UserQuota = {
-  free: 5,
-  plus: 50,
-  pro: 200,
-  purchase: 5,
-};
-
-// Readest Voice previews: one sample of at most this many characters, open to
-// any signed-in reader, within this daily allowance when their plan's quota is
-// smaller (about 30 typical samples).
-export const READEST_VOICE_PREVIEW_MAX_CHARS = 400;
-export const READEST_VOICE_PREVIEW_DAILY_CHARS = 6_000;
 
 export const DOUBLE_CLICK_INTERVAL_THRESHOLD_MS = 250;
 export const DISABLE_DOUBLE_CLICK_ON_MOBILE = true;
@@ -1260,8 +1094,10 @@ export const TRANSLATED_LANGS = {
   ka: 'ქართული',
 };
 
+export const SUPPORTED_LANGS: Record<string, string> = { ...TRANSLATED_LANGS, zh: '中文' };
+
 export const TRANSLATOR_LANGS: Record<string, string> = {
-  ...TRANSLATED_LANGS,
+  ...SUPPORTED_LANGS,
   nb: 'Bokmål',
   sv: 'Svenska',
   fi: 'Suomi',
@@ -1277,8 +1113,6 @@ export const TRANSLATOR_LANGS: Record<string, string> = {
   fa: 'فارسی',
   ur: 'اردو',
 };
-
-export const SUPPORTED_LANGS: Record<string, string> = { ...TRANSLATED_LANGS, zh: '中文' };
 
 export const SUPPORTED_LANGNAMES: Record<string, string> = Object.fromEntries(
   Object.entries(SUPPORTED_LANGS).map(([code, name]) => [name, code]),

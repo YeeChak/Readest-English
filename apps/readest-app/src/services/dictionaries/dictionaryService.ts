@@ -9,9 +9,9 @@
  * Mirrors the structure of `src/services/fontService.ts` but handles
  * multi-file bundles instead of single-file fonts.
  */
-import type { FileSystem } from '@/types/system';
+import type { DictionaryImportProgressHandler, FileSystem } from '@/types/system';
 import type { SelectedFile } from '@/hooks/useFileSelector';
-import { isContentURI, uniqueId } from '@/utils/misc';
+import { uniqueId } from '@/utils/misc';
 import { getFilename, getPathFilename } from '@/utils/path';
 import type { ImportedDictionary } from './types';
 import { scanEntryOffsets, serializeOffsetsSidecar } from './stardictReader';
@@ -52,11 +52,7 @@ interface MDictGroup {
   stem: string;
   mdx: SourceFile;
   mdd: SourceFile[];
-  /**
-   * Loose `.css` files sharing the bundle stem (e.g. `mydict.mdx` +
-   * `mydict.css`). Optional. Applied at lookup time as scoped stylesheets
-   * inside the card's shadow root.
-   */
+  /** Loose stylesheets from this folder or flat selection, regardless of stem. */
   css: SourceFile[];
 }
 
@@ -141,8 +137,8 @@ function isCompanionMddStem(bundleStem: string, mddStem: string): boolean {
 }
 
 /**
- * Group a flat list of selected files into StarDict and MDict bundles by
- * stem. Files that don't belong to any complete bundle land in `orphans`.
+ * Group selected files by stem within each folder. A flat selection acts
+ * as one folder. Files outside complete bundles land in `orphans`.
  *
  * Rules:
  *  - StarDict bundle = exactly one `.ifo` + one `.idx` + one `.dict` or
@@ -157,10 +153,28 @@ function isCompanionMddStem(bundleStem: string, mddStem: string): boolean {
  *  - A stem with multiple format markers is treated as multiple bundles.
  */
 export function groupBundlesByStem(files: SelectedFile[]): GroupResult {
+  if (!files.some((file) => file.groupKey !== undefined)) return groupFolderBundles(files);
+
+  const folders = new Map<string, SelectedFile[]>();
+  for (const file of files) {
+    const key = file.groupKey ?? '';
+    if (!folders.has(key)) folders.set(key, []);
+    folders.get(key)!.push(file);
+  }
+  const result: GroupResult = { bundles: [], orphans: [] };
+  for (const folder of folders.values()) {
+    const { bundles, orphans } = groupFolderBundles(folder);
+    result.bundles.push(...bundles);
+    result.orphans.push(...orphans);
+  }
+  return result;
+}
+
+function groupFolderBundles(files: SelectedFile[]): GroupResult {
   const classified = files.map(classify);
   // `.css` files don't have to share a stem with the `.mdx` (e.g. an MDX
   // entry may reference `mwa.css` while the dictionary is `MW11sound.mdx`).
-  // Pool them globally and attach to every MDict bundle in this import.
+  // Share them only within this folder (or the original flat selection).
   const cssFiles = classified.filter((f) => f.ext === 'css');
   const byStem = new Map<string, SourceFile[]>();
   for (const f of classified) {
@@ -218,10 +232,6 @@ export function groupBundlesByStem(files: SelectedFile[]): GroupResult {
     orphans.push(...stillOrphaned);
   }
 
-  // Distribute all loose `.css` files across the MDict bundles in this
-  // import. With one dictionary at a time (the common case) every selected
-  // `.css` ends up applied; with multiple, each gets the full set — benign
-  // because the per-card shadow root scopes the styles anyway.
   const mdictBundles = bundles.filter((b): b is MDictGroup => b.kind === 'mdict');
   if (mdictBundles.length > 0) {
     for (const b of mdictBundles) b.css = cssFiles;
@@ -251,9 +261,8 @@ async function importBundleFile(
   { name, source }: SourceFile,
 ): Promise<File> {
   const dst = `${bundleDir}/${name}`;
-  if (source.path && isContentURI(source.path)) {
-    // Opening an Android pick copies it into the cache first, so storing that
-    // copy took twice the space of an MDD that can be several GB.
+  if (source.path && !source.file && typeof fs.copyFile === 'function') {
+    // Keep large MDDs out of JS memory and avoid caching a second copy on Android.
     await fs.copyFile(source.path, 'None', dst, 'Dictionaries');
     return fs.openFile(dst, 'Dictionaries');
   }
@@ -448,8 +457,9 @@ async function importMdictBundle(
   let unsupportedReason: string | undefined;
   try {
     const header = await readMdxHeader(mdxFile);
-    if (header.Title && header.Title.trim()) {
-      name = header.Title.trim();
+    const title = header.Title?.trim();
+    if (title && !/^Title\s*\(No HTML code allowed\)$/i.test(title)) {
+      name = title;
     }
     if (header.Encoding) {
       lang = header.Encoding.toLowerCase();
@@ -673,6 +683,7 @@ export async function importDictionaries(
   fs: FileSystem,
   files: SelectedFile[],
   existingDictionaries: ImportedDictionary[] = [],
+  onProgress?: DictionaryImportProgressHandler,
 ): Promise<ImportDictionariesResult> {
   const { bundles, orphans } = groupBundlesByStem(files);
   // Track all existing entries; findExistingDictionaryMatches handles the
@@ -689,7 +700,11 @@ export async function importDictionaries(
   const seenContentIds = new Set<string>();
   const seenLegacyNames = new Set<string>();
 
-  for (const bundle of bundles) {
+  // Native copies report completion per bundle, not bytes transferred.
+  const report = files.some((file) => file.groupKey !== undefined) ? onProgress : undefined;
+  const total = bundles.length;
+  if (total) report?.({ stage: 'importing', completed: 0, total });
+  for (const [index, bundle] of bundles.entries()) {
     const bundleDir = await createBundleDir(fs);
     let dict: ImportedDictionary;
     try {
@@ -710,6 +725,7 @@ export async function importDictionaries(
       throw err;
     }
 
+    report?.({ stage: 'importing', completed: index + 1, total });
     const intraCallKey = dict.contentId ?? `__name:${dict.name}`;
     const isIntraCallDup = dict.contentId
       ? seenContentIds.has(dict.contentId)

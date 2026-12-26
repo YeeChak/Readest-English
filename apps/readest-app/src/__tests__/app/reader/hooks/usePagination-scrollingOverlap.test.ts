@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { FoliateView } from '@/types/view';
 import type { ViewSettings } from '@/types/book';
 
@@ -42,6 +42,54 @@ const makeView = (layout: 'pre-paginated' | 'reflowable') => ({
 const viewSettings = { scrollingOverlap: 100 } as ViewSettings;
 
 describe('viewPagination scrolling overlap', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  test('snaps to the nearest line in both directions, including ties and unsorted fragments', () => {
+    class Container {
+      id = 'container';
+      scrollTop = 1000;
+      getBoundingClientRect = () => ({ top: 20, height: SIZE });
+    }
+    vi.stubGlobal('HTMLElement', Container);
+    vi.stubGlobal('window', { innerHeight: 900 });
+    const frameElement = {
+      parentElement: new Container(),
+      getBoundingClientRect: vi.fn(() => ({ top: -980, bottom: 1900 })),
+    };
+    const line = (top: number, height = 20, width = 100) => ({
+      top,
+      bottom: top + height,
+      height,
+      width,
+    });
+    const rects = [
+      line(1810),
+      line(990, 14),
+      line(980),
+      line(1000),
+      line(990),
+      line(1770),
+      line(1792),
+      line(1740, 130), // Paragraph box
+      line(1782, 20, 1), // Narrow decoration
+      line(998, 1), // Hairline
+      line(1781), // Exactly within the one-pixel tolerance
+    ];
+    const doc = {
+      defaultView: { frameElement },
+      createRange: () => ({ selectNodeContents: vi.fn(), getClientRects: () => rects }),
+    };
+    const view = makeView('reflowable');
+    const scrolled = {
+      ...view,
+      renderer: { ...view.renderer, getContents: () => [{ doc }] },
+    } as unknown as FoliateView;
+    viewPagination(scrolled, viewSettings, 'down');
+    expect(view.next).toHaveBeenCalledWith(792);
+    viewPagination(scrolled, viewSettings, 'up');
+    expect(view.prev).toHaveBeenCalledWith(790);
+    expect(frameElement.getBoundingClientRect).toHaveBeenCalledTimes(2);
+  });
   test('fixed layout scrolls a viewport minus the overlap', () => {
     const view = makeView('pre-paginated');
     viewPagination(view as unknown as FoliateView, viewSettings, 'down');

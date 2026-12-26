@@ -4,8 +4,8 @@ import type { SystemSettings } from '@/types/settings';
 
 /**
  * iOS device-to-device migration copies the app container, settings.json
- * included, so the new iPhone arrives with the old one's KOSync, BookOrbit
- * and replica device IDs (#7558). A keychain item stored ThisDeviceOnly does
+ * included, so the new iPhone arrives with the old one's replica
+ * device ID (#7558). A keychain item stored ThisDeviceOnly does
  * not migrate, so each device keeps an anchor there and settings.json keeps a
  * copy of it. When the two differ, settings.json came from another device.
  */
@@ -13,8 +13,6 @@ const DEVICE_ANCHOR_KEY = 'readest.device-anchor';
 
 interface DeviceIdentity {
   anchor: string;
-  kosyncDeviceId: string;
-  bookorbitDeviceId: string;
   replicaDeviceId: string;
 }
 
@@ -36,16 +34,12 @@ async function checkDeviceIdentity(settings: SystemSettings): Promise<DeviceIden
   if (!settings.deviceAnchor) {
     return {
       anchor,
-      kosyncDeviceId: settings.kosync.deviceId,
-      bookorbitDeviceId: settings.bookorbit.deviceId,
       replicaDeviceId: settings.replicaDeviceId!,
     };
   }
   // settings.json carries another device's anchor: it was migrated here.
   return {
     anchor,
-    kosyncDeviceId: uuidv4(),
-    bookorbitDeviceId: uuidv4(),
     replicaDeviceId: uuidv4(),
   };
 }
@@ -64,8 +58,6 @@ export async function ensureDeviceIdentity(settings: SystemSettings): Promise<bo
   const identity = await identityCheck;
   if (!identity || settings.deviceAnchor === identity.anchor) return false;
   settings.deviceAnchor = identity.anchor;
-  settings.kosync.deviceId = identity.kosyncDeviceId;
-  settings.bookorbit.deviceId = identity.bookorbitDeviceId;
   settings.replicaDeviceId = identity.replicaDeviceId;
   return true;
 }

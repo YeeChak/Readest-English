@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
+import { beforeEach as enableModuleBeforeEach } from 'vitest';
+enableModuleBeforeEach(() => setFeatureEnabled('xray', true));
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -37,7 +40,7 @@ const h = vi.hoisted(() => ({
   // The tools drawn with a separator before them.
   groupStarts: [] as string[],
   buttons: [] as { tooltipText: string; onClick: () => void }[],
-  // The insets the translator and proofread popups are given.
+  // The insets the translator popup are given.
   lookupInsets: {} as Record<string, unknown>,
 }));
 
@@ -117,6 +120,10 @@ vi.mock('@/store/notebookStore', () => ({
 vi.mock('@/store/sidebarStore', () => ({
   useSidebarStore: () => ({ clearBooknotesNav: vi.fn(), isSideBarVisible: false }),
 }));
+vi.mock('@/services/dictionaries/providers/contextProvider', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/dictionaries/providers/contextProvider')>()),
+  isAIAvailable: () => true,
+}));
 vi.mock('@/store/customDictionaryStore', () => ({
   useCustomDictionaryStore: () => ({
     loadCustomDictionaries: vi.fn().mockResolvedValue(undefined),
@@ -129,12 +136,8 @@ vi.mock('@/hooks/useFileSelector', () => ({
   useFileSelector: () => ({ selectFiles: vi.fn() }),
 }));
 vi.mock('@/app/reader/hooks/useNotesSync', () => ({ useNotesSync: () => {} }));
-vi.mock('@/app/reader/hooks/useBookOrbitNotesSync', () => ({ useBookOrbitNotesSync: () => {} }));
-vi.mock('@/app/reader/hooks/useGrimmoryNotesSync', () => ({ useGrimmoryNotesSync: () => {} }));
 vi.mock('@/app/reader/hooks/useReadwiseSync', () => ({ useReadwiseSync: () => {} }));
-vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => ({}) }));
 vi.mock('@/app/reader/hooks/usePageboundSync', () => ({ usePageboundSync: () => {} }));
-vi.mock('@/app/reader/hooks/useNeoDBSync', () => ({ useNeoDBSync: () => {} }));
 vi.mock('@/app/reader/hooks/useNotionSync', () => ({ useNotionSync: () => {} }));
 vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({ useFoliateEvents: () => {} }));
 vi.mock('@/app/reader/hooks/useRendererInputListeners', () => ({
@@ -218,12 +221,6 @@ vi.mock('@/app/reader/components/annotator/DictionarySheet', () => ({ default: (
 vi.mock('@/app/reader/components/annotator/TranslatorPopup', () => ({
   default: ({ safeAreaInsets }: { safeAreaInsets?: unknown }) => {
     h.lookupInsets['translator'] = safeAreaInsets;
-    return null;
-  },
-}));
-vi.mock('@/app/reader/components/annotator/ProofreadPopup', () => ({
-  default: ({ safeAreaInsets }: { safeAreaInsets?: unknown }) => {
-    h.lookupInsets['proofread'] = safeAreaInsets;
     return null;
   },
 }));
@@ -382,8 +379,8 @@ test.each([
     configurable: true,
   });
 
-  // Dictionary, translator and proofread, after the toolbar.
-  const placed = h.placedSizes.slice(-3).map(([, height]) => height);
+  // Dictionary, translator, after the toolbar.
+  const placed = h.placedSizes.slice(-2).map(([, height]) => height);
   placed.forEach((height, i) => expect(height).toBeCloseTo(heights[i]!, 5));
   const bounds = h.rects.at(-1)!;
   if (tts) {
@@ -393,7 +390,7 @@ test.each([
   }
 });
 
-// #8844: the translator and proofread popups grow with their content from where
+// #8844: the translator popup grow with their content from where
 // they are placed, down to the room Popup measures from the triangle to the
 // window's bottom. While the band above the Minimal player is kept clear, that
 // room ends at the band: the inset takes away the band and, since Popup
@@ -404,7 +401,7 @@ test.each([
   ['full', true, 852, 852, undefined],
   // One of two stacked books.
   ['minimal', true, 852, 426, 426 + 16 + 56 + 34 * 0.33],
-])('keeps the translator and proofread popups above the %s player (Read Aloud on: %s, window %i, cell %i)', (style, tts, windowHeight, cellHeight, bottom) => {
+])('keeps the translator popup above the %s player (Read Aloud on: %s, window %i, cell %i)', (style, tts, windowHeight, cellHeight, bottom) => {
   const innerHeight = window.innerHeight;
   Object.defineProperty(window, 'innerHeight', {
     value: windowHeight,
@@ -412,7 +409,7 @@ test.each([
     configurable: true,
   });
   h.viewSettings.ttsPlayerStyle = style;
-  h.viewSettings.annotationToolbarItems = ['translate', 'proofread'];
+  h.viewSettings.annotationToolbarItems = ['translate'];
   h.viewStates = { 'book-1': { ttsEnabled: tts } };
   const gridCell = document.createElement('div');
   gridCell.id = 'gridcell-book-1';
@@ -449,14 +446,13 @@ test.each([
   );
   const tools = h.buttons;
   act(() => tools.find((b) => b.tooltipText === 'Translate')!.onClick());
-  act(() => tools.find((b) => b.tooltipText === 'Proofread')!.onClick());
   Object.defineProperty(window, 'innerHeight', {
     value: innerHeight,
     writable: true,
     configurable: true,
   });
 
-  for (const popup of ['translator', 'proofread']) {
+  for (const popup of ['translator']) {
     expect(h.lookupInsets).toHaveProperty(popup);
     expect(h.lookupInsets[popup]).toEqual(
       bottom === undefined
@@ -542,7 +538,7 @@ test.each([
 // scrollbar. They take a second row, and the toolbar is placed at that height.
 test.each([
   [8, { width: 300, height: 44, columns: undefined }],
-  [10, { width: 220, height: 88, columns: 5 }],
+  [10, { width: 236, height: 88, columns: 5 }],
 ])('sizes a toolbar of %i tools to rows that fit', (count, size) => {
   h.viewSettings.annotationToolbarItems = [
     'copy',
@@ -553,8 +549,8 @@ test.each([
     'vocabulary',
     'translate',
     'tts',
-    'proofread',
-    'quotecard',
+    'highlight',
+    'contextdictionary',
   ].slice(0, count);
   const gridCell = document.createElement('div');
   gridCell.id = 'gridcell-book-1';
@@ -596,11 +592,11 @@ test.each([
       'vocabulary',
       'translate',
       'tts',
-      'proofread',
-      'quotecard',
+      'highlight',
+      'contextdictionary',
     ],
     'Dictionary',
-    { width: 220, height: 88, columns: 5 },
+    { width: 236, height: 88, columns: 5 },
   ],
 ])('sizes a toolbar with a separator: %j', (items, groupStart, size) => {
   h.viewSettings.annotationToolbarItems = items;

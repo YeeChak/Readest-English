@@ -18,6 +18,8 @@ export type DictionaryProviderKind =
   | 'web';
 
 export interface DictionaryLookupContext {
+  /** Suppress first-use guidance when other dictionaries are already enabled. */
+  hasOtherDictionaries?: boolean;
   /** Source language hint, e.g. book primary language code (`en`, `zh`). */
   lang?: string;
   /** Cancel signal for in-flight network/IO. */
@@ -57,6 +59,8 @@ export interface DictionaryLookupContext {
 }
 
 export interface DictionarySelectionContext {
+  /** Actual words in the passage for a normalized phrase, e.g. "picked me up". */
+  surfaceText?: string;
   /** Text right before the selection (its paragraph and the previous one). */
   before: string;
   /** Text right after the selection (its paragraph and the next one). */

@@ -1,5 +1,5 @@
 import { writeTextToClipboard } from '@/utils/clipboard';
-import { READEST_WEB_BASE_URL, SHARE_BASE_URL, SHARE_TOKEN_LENGTH } from '@/services/constants';
+import { READEST_WEB_BASE_URL } from '@/services/constants';
 
 export interface ShareDeepLink {
   token: string;
@@ -8,14 +8,11 @@ export interface ShareDeepLink {
   // shape so callers don't need to be updated when more arrive.
 }
 
-const TOKEN_RE = new RegExp(`^[A-Za-z0-9]{${SHARE_TOKEN_LENGTH}}$`);
+const TOKEN_RE = /^[A-Za-z0-9]{22}$/;
 
 const isValidToken = (raw: unknown): raw is string => typeof raw === 'string' && TOKEN_RE.test(raw);
 
-// Canonical share URL embedded in the dialog, share sheet, and any "copy link"
-// affordance. Always points at the public web target.
-export const buildShareUrl = (token: string): string => `${SHARE_BASE_URL}/${token}`;
-
+// Recognize legacy links so the clipper ignores them.
 // Parses both the custom-scheme and HTTPS forms used by the deeplink ingress.
 //   readest://share/{token}
 //   https://web.readest.com/s/{token}

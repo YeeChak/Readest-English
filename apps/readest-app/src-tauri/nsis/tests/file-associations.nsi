@@ -1,6 +1,6 @@
 ; Compile with Tauri's NSIS (nsis-3.11.zip, x86 stubs) and run as an administrator
 ; on a disposable Windows VM, never on your own machine: it rewrites the
-; machine-wide .txt, .md, .pdf and .cbz classes. Tests the actual installer
+; machine-wide .txt, .md and .pdf classes. Tests the actual installer
 ; hooks. The result goes to file-associations-test.log.
 Unicode true
 Target x86-unicode
@@ -60,27 +60,22 @@ Section
     FileOpen $8 "$EXEDIR\file-associations-test.log" w
 
     ; Machine install over 0.12.26 after a reinstall (#8294): the reinstall backed
-    ; up Readest's own "Text File" over txtfile; .cbz belonged to a comic reader.
+    ; up Readest's own "Text File" over txtfile.
     SetShellVarContext all
     !insertmacro LEGACY_ASSOCIATION "txt" "Text File" "Text File"
     !insertmacro LEGACY_ASSOCIATION "md" "Markdown Document" ""
     !insertmacro LEGACY_ASSOCIATION "pdf" "PDF Document" ""
-    !insertmacro LEGACY_ASSOCIATION "cbz" "CBZ Archive" "Comic Book (zip)"
     WriteRegStr HKLM "Software\Classes\.pdf\OpenWithProgids" "MSEdgePDF" ""
     !insertmacro NSIS_HOOK_POSTINSTALL
     !insertmacro ASSERT_VALUE HKLM "Software\Classes\.txt" "" "txtfile" ".txt: overwritten backup falls back to txtfile"
-    !insertmacro ASSERT_VALUE HKLM "Software\Classes\.cbz" "" "Comic Book (zip)" ".cbz: previous default restored"
     !insertmacro ASSERT_MISSING HKLM "Software\Classes\.md" "" ".md: no default when there was none"
     !insertmacro ASSERT_MISSING HKLM "Software\Classes\.pdf" "" ".pdf: no default when there was none"
     !insertmacro ASSERT_MISSING HKLM "Software\Classes\.txt" "Text File_backup" ".txt: backup value removed"
-    !insertmacro ASSERT_MISSING HKLM "Software\Classes\.cbz" "CBZ Archive_backup" ".cbz: backup value removed"
     ; A user who chose Readest with Open with > Always has the old class as their choice.
-    !insertmacro ASSERT_VALUE HKLM "Software\Classes\CBZ Archive\shell\open\command" "" '$INSTDIR\${MAINBINARYNAME}.exe "%1"' "legacy CBZ Archive class kept for the user's choice"
     !insertmacro ASSERT_EXISTS HKLM "Software\Classes\.pdf\OpenWithProgids" "MSEdgePDF" ".pdf: other Open with entries kept"
     !insertmacro CHECK_OPEN_WITH HKLM "txt"
     !insertmacro CHECK_OPEN_WITH HKLM "md"
     !insertmacro CHECK_OPEN_WITH HKLM "pdf"
-    !insertmacro CHECK_OPEN_WITH HKLM "cbz"
     FileWrite $8 "PASS: upgrade restores the defaults 0.12.26 took$\r$\n"
 
     ; "Uninstall before installing" runs 0.12.26's uninstaller first: it deletes
@@ -97,7 +92,6 @@ Section
     !insertmacro NSIS_HOOK_POSTINSTALL
     !insertmacro ASSERT_VALUE HKLM "Software\Classes\.txt" "" "txtfile" ".txt: default kept"
     !insertmacro ASSERT_VALUE HKLM "Software\Classes\.pdf" "" "MSEdgePDF" ".pdf: default kept"
-    !insertmacro ASSERT_VALUE HKLM "Software\Classes\.cbz" "" "Comic Book (zip)" ".cbz: default kept"
     !insertmacro CHECK_OPEN_WITH HKLM "txt"
 
     ; Another app's class that happens to share a legacy name is not Readest's.
@@ -117,12 +111,10 @@ Section
     !insertmacro NSIS_HOOK_PREUNINSTALL
     !insertmacro ASSERT_MISSING HKLM "Software\Classes\.txt\OpenWithProgids" "Readest.txt" ".txt: Open with entry removed"
     !insertmacro ASSERT_MISSING HKLM "Software\Classes\Readest.txt\shell\open\command" "" "Readest.txt class removed"
-    !insertmacro ASSERT_MISSING HKLM "Software\Classes\Readest.cbz\shell\open\command" "" "Readest.cbz class removed"
     !insertmacro ASSERT_EXISTS HKLM "Software\Classes\.txt\OpenWithProgids" "Other.txt" ".txt: other Open with entries kept"
     !insertmacro ASSERT_EXISTS HKLM "Software\Classes\.pdf\OpenWithProgids" "MSEdgePDF" ".pdf: other Open with entries kept on uninstall"
     !insertmacro ASSERT_VALUE HKLM "Software\Classes\.txt" "" "txtfile" ".txt: default kept on uninstall"
     !insertmacro ASSERT_MISSING HKLM "Software\Classes\Text File\shell\open\command" "" "legacy Text File class removed"
-    !insertmacro ASSERT_MISSING HKLM "Software\Classes\CBZ Archive\shell\open\command" "" "legacy CBZ Archive class removed"
     !insertmacro ASSERT_VALUE HKLM "Software\Classes\Markdown Document\shell\open\command" "" '"C:\Other\md.exe" "%1"' "another app's class kept on uninstall"
     DeleteRegValue HKLM "Software\Classes\.txt\OpenWithProgids" "Other.txt"
     DeleteRegValue HKLM "Software\Classes\.md" ""

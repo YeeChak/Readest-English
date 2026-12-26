@@ -39,7 +39,10 @@ vi.mock('@/store/bookDataStore', () => ({
 }));
 vi.mock('@/store/parallelViewStore', () => ({ useParallelViewStore: () => () => [] }));
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: Object.assign(() => ({ settings: {} }), { getState: () => ({ settings: {} }) }),
+  useSettingsStore: Object.assign(
+    (select: (state: unknown) => unknown) => select({ settings: {} }),
+    { getState: () => ({ settings: {} }) },
+  ),
 }));
 vi.mock('@/store/themeStore', () => {
   const state = { isIPhoneDuo: false, duoFold: null, safeAreaInsets: null };
@@ -48,11 +51,12 @@ vi.mock('@/store/themeStore', () => {
   return { useThemeStore: Object.assign(useThemeStore, { getState: () => state }) };
 });
 vi.mock('@/store/customFontStore', () => ({
-  useCustomFontStore: () => ({
-    getLoadedFonts: () => [],
-    getAvailableFonts: () => fontState.availableFonts,
-    loadFont: (env: unknown, id: string) => fontState.loadFont(env, id),
-  }),
+  useCustomFontStore: (select: (state: unknown) => unknown) =>
+    select({
+      getLoadedFonts: () => [],
+      getAvailableFonts: () => fontState.availableFonts,
+      loadFont: (env: unknown, id: string) => fontState.loadFont(env, id),
+    }),
 }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({}) }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => null }));
@@ -91,7 +95,6 @@ vi.mock('@/app/reader/hooks/useAutoScrollSpeedGesture', () => ({
 vi.mock('@/app/reader/hooks/useMiddleClickAutoscroll', () => ({
   useMiddleClickAutoscroll: () => null,
 }));
-vi.mock('@/app/reader/hooks/useKOSync', () => ({ useKOSync: () => ({}) }));
 vi.mock('@/app/reader/hooks/useIframeEvents', () => ({
   useMouseEvent: () => ({}),
   useTouchEvent: () => ({}),
@@ -104,7 +107,6 @@ vi.mock('@/app/reader/hooks/useCapturedTurn', () => ({
 }));
 vi.mock('@/app/reader/hooks/usePagination', () => ({ usePagination: () => ({}) }));
 vi.mock('@/app/reader/hooks/useProgressSync', () => ({ useProgressSync: () => {} }));
-vi.mock('@/app/reader/hooks/useABSProgressSync', () => ({ useABSProgressSync: () => {} }));
 vi.mock('@/app/reader/hooks/useProgressAutoSave', () => ({ useProgressAutoSave: () => {} }));
 vi.mock('@/app/reader/hooks/useAutoSaveBookCover', () => ({ useBookCoverAutoSave: () => {} }));
 vi.mock('@/app/reader/hooks/useFileSync', () => ({ useFileSync: () => {} }));
@@ -115,9 +117,6 @@ vi.mock('@/hooks/useBackgroundTexture', () => ({
 vi.mock('@/hooks/useAutoFocus', () => ({ useAutoFocus: () => {} }));
 vi.mock('@/hooks/useEinkMode', () => ({ useEinkMode: () => ({ applyEinkMode: () => {} }) }));
 vi.mock('@/hooks/useUICSS', () => ({ useUICSS: () => {} }));
-vi.mock('@/hooks/useDiscordPresence', () => ({ useDiscordPresence: () => {} }));
-vi.mock('@/app/reader/hooks/bookOrbitProgressProvider', () => ({ bookOrbitProgressProvider: {} }));
-vi.mock('@/app/reader/hooks/grimmoryProgressProvider', () => ({ grimmoryProgressProvider: {} }));
 vi.mock('@/app/reader/components/paragraph', () => ({ ParagraphControl: () => null }));
 vi.mock('@/app/reader/components/BrightnessOverlay', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/ImageViewer', () => ({ default: () => null }));

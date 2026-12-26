@@ -37,7 +37,7 @@ describe('middleware CORS preflight', () => {
     expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Authorization, Content-Type');
   });
 
-  it('allows PATCH so the native apps can approve a pending Send to Readest sender', () => {
+  it('allows PATCH in the preflight response', () => {
     // The apps call this API cross-origin, so the webview drops any method
     // missing from this list before the request reaches the route.
     const methods = preflight().headers.get('Access-Control-Allow-Methods')?.split(', ');
@@ -46,13 +46,6 @@ describe('middleware CORS preflight', () => {
 });
 
 describe('middleware cross-origin isolation headers', () => {
-  it('serves COEP credentialless on the /s share landing so the R2 cover <img> loads', () => {
-    // The cover redirects to a cross-origin R2 URL that can't carry a CORP
-    // header; credentialless keeps the page isolated while allowing it.
-    expect(coep('/s')).toBe('credentialless');
-    expect(coep('/s/Qmup0X1A8ovl2FmKJKA8mB')).toBe('credentialless');
-  });
-
   it('keeps the stricter require-corp on every other document route', () => {
     expect(coep('/')).toBe('require-corp');
     expect(coep('/library')).toBe('require-corp');

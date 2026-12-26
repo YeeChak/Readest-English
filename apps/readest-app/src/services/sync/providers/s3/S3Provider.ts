@@ -43,6 +43,9 @@ import {
   FileHead,
   FileSyncError,
   FileSyncErrorCode,
+  conditionalHeaders,
+  SyncConflictError,
+  type PutOptions,
   FileSyncProvider,
 } from '@/services/sync/file/provider';
 
@@ -203,7 +206,9 @@ class S3ProviderImpl {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,
     });
-    this.baseUrl = `${config.endpoint.replace(/\/+$/, '')}/${encodeSegment(config.bucket)}`;
+    this.baseUrl = !config.bucket
+      ? config.endpoint.replace(/\/+$/, '')
+      : `${config.endpoint.replace(/\/+$/, '')}/${encodeSegment(config.bucket)}`;
   }
 
   private urlFor(key: string): string {
@@ -304,15 +309,28 @@ class S3ProviderImpl {
     return this.putObject(path, body, contentType);
   }
 
+  async put(path: string, body: string | ArrayBuffer, options: PutOptions = {}) {
+    const res = await this.request(HTTP_PUT, this.urlFor(keyFor(path)), body, {
+      'Content-Type':
+        options.contentType ??
+        (typeof body === 'string' ? DEFAULT_TEXT_CONTENT_TYPE : DEFAULT_BINARY_CONTENT_TYPE),
+      ...conditionalHeaders(options),
+    });
+    if (res.status === 412)
+      throw new SyncConflictError(
+        path,
+        options.ifMatch ?? options.ifNoneMatch ?? '*',
+        res.headers.get('etag') ?? undefined,
+      );
+    await this.ensureOk(res, 'upload', path);
+    return { etag: res.headers.get('etag') ?? undefined };
+  }
   private async putObject(
     path: string,
     body: string | ArrayBuffer,
     contentType: string,
   ): Promise<void> {
-    const res = await this.request(HTTP_PUT, this.urlFor(keyFor(path)), body, {
-      'Content-Type': contentType,
-    });
-    await this.ensureOk(res, 'upload', path);
+    await this.put(path, body, { contentType });
   }
 
   /** Object stores have no directories — nothing to create. */
@@ -451,6 +469,7 @@ export const createS3Provider = (
   const impl = new S3ProviderImpl(config, fetchFn, options.sleep);
   const provider: FileSyncProvider = {
     rootPath: impl.rootPath,
+    put: (path, body, options) => wrap(() => impl.put(path, body, options)),
     readText: (path) => wrap(() => impl.readText(path)),
     readBinary: (path) => wrap(() => impl.readBinary(path)),
     head: (path) => wrap(() => impl.head(path)),

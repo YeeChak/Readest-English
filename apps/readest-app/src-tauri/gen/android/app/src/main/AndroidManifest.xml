@@ -46,12 +46,6 @@
             android:name="${carAppMetaName}"
             android:resource="@xml/automotive_app_desc" />
 
-        <!-- Sentry auto-init (ContentProvider). Empty DSN => disabled. Release
-             is auto-detected from versionName; performance and PII stay at
-             their safe off/false defaults. -->
-        <meta-data android:name="io.sentry.dsn" android:value="${sentryDsn}" />
-        <meta-data android:name="io.sentry.environment" android:value="production" />
-        <meta-data android:name="io.sentry.ndk.enable" android:value="false" />
 
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|navigation|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
@@ -78,8 +72,6 @@
                 <data android:mimeType="application/x-mobipocket-ebook" />
                 <data android:mimeType="application/vnd.amazon.ebook" />
                 <data android:mimeType="application/vnd.amazon.mobi8-ebook" />
-                <data android:mimeType="application/vnd.comicbook+zip" />
-                <data android:mimeType="application/x-cbz" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="application/x-font-ttf"/>
@@ -109,8 +101,6 @@
                 <data android:pathSuffix=".azw" />
                 <data android:pathPattern=".*\\.azw3" />
                 <data android:pathSuffix=".azw3" />
-                <data android:pathPattern=".*\\.cbz" />
-                <data android:pathSuffix=".cbz" />
                 <data android:pathPattern=".*\\.zip" />
                 <data android:pathSuffix=".zip" />
                 <data android:pathPattern=".*\\.txt" />
@@ -296,15 +286,6 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="application/x-fictionbook+xml" />
                 <data android:pathPattern=".*\\.fb2" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:mimeType="application/vnd.comicbook+zip" />
-                <data android:pathPattern=".*\\.cbz" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

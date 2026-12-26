@@ -55,18 +55,6 @@ describe('getOverlayerBlendMode', () => {
     ).toBe('screen');
   });
 
-  it('ignores applyThemeToPDF for comic pages, which are never re-rendered', () => {
-    expect(
-      getOverlayerBlendMode({
-        isDarkMode: true,
-        isBwEink: false,
-        isFixedLayout: true,
-        format: 'CBZ',
-        applyThemeToPDF: true,
-      }),
-    ).toBe('multiply');
-  });
-
   it('still multiplies on a light-theme PDF whatever the darkening settings say', () => {
     expect(
       getOverlayerBlendMode({

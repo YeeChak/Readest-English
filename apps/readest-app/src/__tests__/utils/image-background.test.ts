@@ -66,7 +66,7 @@ describe('transparent image backgrounds (#7045)', () => {
   });
 
   it('also applies to fixed-layout image pages', () => {
-    const doc = document.implementation.createHTMLDocument('comic');
+    const doc = document.implementation.createHTMLDocument('illustrations');
     applyFixedlayoutStyles(
       doc,
       {
@@ -74,7 +74,7 @@ describe('transparent image backgrounds (#7045)', () => {
         transparentImageBackground: true,
       },
       theme,
-      'CBZ',
+      'EPUB',
     );
     expect(doc.getElementById('fixed-layout-styles')?.textContent).toContain(
       'readest-white-transparent',

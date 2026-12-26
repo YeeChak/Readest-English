@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { eventDispatcher } from '@/utils/event';
+import { startVisibleInterval } from '@/app/reader/hooks/useCurrentTime';
 
 export type TTSPlaybackInfo = {
   position: number;
@@ -46,7 +47,14 @@ export const usePlaybackInfo = ({ bookKey, isEink, onGetPlaybackInfo }: UsePlayb
       position = lastPositionRef.current;
     }
     lastPositionRef.current = position;
-    setInfo({ ...next, position });
+    setInfo((prev) =>
+      prev &&
+      prev.position === position &&
+      prev.duration === next.duration &&
+      prev.measuredFraction === next.measuredFraction
+        ? prev
+        : { ...next, position },
+    );
     setStale(false);
     // Quantize the displayed total: only follow estimate drift when it moves
     // by more than 2%, so the chapter length reads stable, not twitchy.
@@ -56,18 +64,22 @@ export const usePlaybackInfo = ({ bookKey, isEink, onGetPlaybackInfo }: UsePlayb
   }, [onGetPlaybackInfo]);
 
   useEffect(() => {
-    refresh();
-    if (isEink) {
-      // No 1s repaints on e-ink: follow sentence-level position events only.
-      const handler = (event: CustomEvent) => {
-        const detail = event.detail as { bookKey?: string; kind?: string };
-        if (detail.bookKey === bookKey && detail.kind === 'sentence') refresh();
-      };
-      eventDispatcher.on('tts-position', handler);
-      return () => eventDispatcher.off('tts-position', handler);
-    }
-    const interval = setInterval(refresh, 1000);
-    return () => clearInterval(interval);
+    if (!isEink) return startVisibleInterval(refresh, 1000, true);
+    const refreshIfVisible = () => {
+      if (document.visibilityState !== 'hidden') refresh();
+    };
+    refreshIfVisible();
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    // No 1s repaints on e-ink: follow sentence-level position events only.
+    const handler = (event: CustomEvent) => {
+      const detail = event.detail as { bookKey?: string; kind?: string };
+      if (detail.bookKey === bookKey && detail.kind === 'sentence') refreshIfVisible();
+    };
+    eventDispatcher.on('tts-position', handler);
+    return () => {
+      eventDispatcher.off('tts-position', handler);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
   }, [refresh, isEink, bookKey]);
 
   const setRefreshPaused = useCallback((paused: boolean) => {

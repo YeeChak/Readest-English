@@ -1,6 +1,17 @@
+import { dictionaryDisplayName, dictionaryPickerName } from '@/services/dictionaries/displayName';
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React, { useEffect, useState } from 'react';
-import { MdAdd, MdDelete, MdDragIndicator, MdEdit, MdInfoOutline } from 'react-icons/md';
+import {
+  MdAdd,
+  MdArrowDownward,
+  MdArrowUpward,
+  MdDelete,
+  MdDragIndicator,
+  MdEdit,
+  MdFolderOpen,
+  MdInfoOutline,
+} from 'react-icons/md';
 import { IoMdCloseCircleOutline } from 'react-icons/io';
 import {
   DndContext,
@@ -24,16 +35,23 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
 import { useTranslation } from '@/hooks/useTranslation';
-import { useFileSelector } from '@/hooks/useFileSelector';
+import {
+  FILE_SELECTION_PRESETS,
+  hasAllowedExtension,
+  type SelectedFile,
+  useFileSelector,
+} from '@/hooks/useFileSelector';
+import type { AppService } from '@/types/system';
+import { listDirectoryFiles, selectDirectory } from '@/utils/bridge';
+import { joinScannedPath } from '@/utils/path';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 import {
   ensureCustomTranslatorsLoaded,
   getLLMTranslators,
   useCustomTranslatorStore,
 } from '@/store/customTranslatorStore';
-import { isCustomTranslatorAllowed, isSelfHosted } from '@/utils/access';
+import { isCustomTranslatorAllowed } from '@/utils/access';
 import { eventDispatcher } from '@/utils/event';
 import { evictProvider, isSystemDictionaryEnabled } from '@/services/dictionaries/registry';
 import {
@@ -48,7 +66,6 @@ import {
   setLookupApp,
   type LookupApp,
 } from '@/services/dictionaries/systemDictionary';
-import { queueDictionaryBinaryUpload } from '@/services/sync/replicaBinaryUpload';
 import type { ImportedDictionary, WebSearchEntry } from '@/services/dictionaries/types';
 import {
   getBuiltinWebSearch,
@@ -73,6 +90,32 @@ const FONT_SCALE_OPTIONS = [
   { value: '1.5', label: '150%' },
   { value: '1.75', label: '175%' },
 ];
+
+const DICT_FOLDER_EXTENSIONS = FILE_SELECTION_PRESETS.dictionaries.extensions;
+
+async function selectDictionaryFolder(appService: AppService): Promise<SelectedFile[] | null> {
+  if (appService.isAndroidApp) {
+    const { cancelled, uri, error } = await selectDirectory();
+    if (error) throw new Error(error);
+    if (cancelled || !uri) return null;
+    const { files } = await listDirectoryFiles(uri, DICT_FOLDER_EXTENSIONS, 4);
+    return files.map(({ uri, name, relativeDir }) => ({ path: uri, name, groupKey: relativeDir }));
+  }
+
+  const root = await appService.selectDirectory('read');
+  if (!root) return null;
+  const entries = await appService.readDirectory(root, 'None', DICT_FOLDER_EXTENSIONS);
+  const files: SelectedFile[] = [];
+  for (const { path } of entries) {
+    // The JS fallback for readDirectory may include non-matching files.
+    const parts = path.split(/[\\/]/);
+    if (parts.some((part) => part.startsWith('.'))) continue;
+    const name = parts.pop();
+    if (!name || !hasAllowedExtension(name, DICT_FOLDER_EXTENSIONS)) continue;
+    files.push({ path: joinScannedPath(root, path), name, groupKey: parts.join('/') });
+  }
+  return files;
+}
 
 interface CustomDictionariesProps {
   onBack: () => void;
@@ -142,6 +185,9 @@ interface SortableRowProps {
   lockedBySystem: boolean;
   isDeleteMode: boolean;
   isEditMode: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMove: (id: string, delta: -1 | 1) => void;
   onToggle: (id: string, next: boolean) => void;
   onDelete: (row: ProviderRow) => void;
   onEditWebSearch?: (entry: WebSearchEntry) => void;
@@ -155,6 +201,9 @@ const SortableRow: React.FC<SortableRowProps> = ({
   lockedBySystem,
   isDeleteMode,
   isEditMode,
+  canMoveUp,
+  canMoveDown,
+  onMove,
   onToggle,
   onDelete,
   onEditWebSearch,
@@ -203,7 +252,7 @@ const SortableRow: React.FC<SortableRowProps> = ({
             className={clsx('truncate font-medium', row.disabled && 'text-base-content/60')}
             title={row.label}
           >
-            {row.label}
+            {row.imported ? dictionaryPickerName(row.label, _) : row.label}
           </span>
         </div>
         {row.reason && (
@@ -218,6 +267,29 @@ const SortableRow: React.FC<SortableRowProps> = ({
           badges form a uniform column regardless of name length, instead
           of trailing the truncated name at a ragged x position. */}
       {row.badge && <span className='badge badge-sm badge-ghost shrink-0'>{row.badge}</span>}
+
+      <div className='flex shrink-0 items-center gap-0.5'>
+        <button
+          type='button'
+          className='btn btn-ghost btn-xs h-8 w-8 p-0 pointer-coarse:h-9 pointer-coarse:w-9'
+          disabled={!canMoveUp}
+          onClick={() => onMove(row.id, -1)}
+          aria-label={_('Move up')}
+          title={_('Move up')}
+        >
+          <MdArrowUpward className='h-4 w-4' />
+        </button>
+        <button
+          type='button'
+          className='btn btn-ghost btn-xs h-8 w-8 p-0 pointer-coarse:h-9 pointer-coarse:w-9'
+          disabled={!canMoveDown}
+          onClick={() => onMove(row.id, 1)}
+          aria-label={_('Move down')}
+          title={_('Move down')}
+        >
+          <MdArrowDownward className='h-4 w-4' />
+        </button>
+      </div>
 
       <input
         type='checkbox'
@@ -274,6 +346,7 @@ const SortableRow: React.FC<SortableRowProps> = ({
 
 const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
   const _ = useTranslation();
+  const xrayEnabled = useFeatureEnabled('xray');
   const { appService, envConfig } = useEnv();
   const {
     dictionaries,
@@ -310,11 +383,10 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
   // custom translators (#5544) where their plan allows it, otherwise Readest
   // Cloud's AI. Subscribing to the translators re-renders the rows when one is
   // added or removed.
-  const { token } = useAuth();
   useCustomTranslatorStore((s) => s.translators);
   const llmTranslators = getLLMTranslators();
-  const contextTranslator = isCustomTranslatorAllowed(token) ? getContextTranslator() : undefined;
-  const aiAvailable = isAIAvailable(token);
+  const contextTranslator = isCustomTranslatorAllowed() ? getContextTranslator() : undefined;
+  const aiAvailable = isAIAvailable();
   const prompts = useCustomTranslatorStore((s) => s.prompts).filter((p) => !p.deletedAt);
   const contextPromptId =
     settings.contextPromptId === 'custom' || prompts.some((p) => p.id === settings.contextPromptId)
@@ -322,7 +394,9 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
       : 'default';
 
   const { selectFiles } = useFileSelector(appService, _);
-  const [importing, setImporting] = useState(false);
+  const canImportFolder =
+    appService?.isDesktopApp || appService?.isAndroidApp || appService?.isIOSApp;
+  const [importing, setImporting] = useState<'files' | 'folder' | null>(null);
   const [importProgress, setImportProgress] = useState<{
     stage: string;
     percentage: number;
@@ -429,7 +503,8 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
   // Edit-imported-dict modal. Only the display `name` is editable; the
   // bundle on disk is untouched.
   const [dictModal, setDictModal] = useState<null | { id: string; name: string }>(null);
-  const openEditDict = (dict: ImportedDictionary) => setDictModal({ id: dict.id, name: dict.name });
+  const openEditDict = (dict: ImportedDictionary) =>
+    setDictModal({ id: dict.id, name: dictionaryDisplayName(dict) });
   const closeDictModal = () => setDictModal(null);
   const submitDictModal = async () => {
     if (!dictModal) return;
@@ -460,6 +535,7 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
     const systemSupported = isSystemDictionarySupported();
     const systemAvailable = isSystemDictionaryAvailable();
     for (const id of settings.providerOrder) {
+      if (!xrayEnabled && id === BUILTIN_PROVIDER_IDS.xray) continue;
       if (id === BUILTIN_PROVIDER_IDS.systemDictionary) {
         // On platforms that don't expose a native dictionary surface
         // (web, Linux, Windows), hide the row entirely so the user
@@ -488,9 +564,7 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
           disabled: !aiAvailable,
           reason: aiAvailable
             ? undefined
-            : isSelfHosted()
-              ? _('Add an OpenAI-compatible translator in Custom Translators to use it.')
-              : _('Sign in to use it.'),
+            : _('Add an OpenAI-compatible translator in Custom Translators to use it.'),
         });
         continue;
       }
@@ -542,7 +616,7 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
       }
       rows.push({
         id,
-        label: dict.name,
+        label: dictionaryDisplayName(dict),
         kind: dict.kind,
         badge:
           dict.kind === 'mdict'
@@ -585,24 +659,33 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const handleImport = async () => {
+  const handleImport = async (mode: 'files' | 'folder') => {
     if (importing) return;
-    setImporting(true);
+    setImporting(mode);
     setImportProgress(null);
     try {
-      const result = await selectFiles({ type: 'dictionaries', multiple: true });
-      if (result.error) {
-        eventDispatcher.dispatch('toast', {
-          type: 'error',
-          message: _('Failed to import dictionary: {{message}}', { message: result.error }),
-          timeout: 4000,
-        });
-        return;
+      let files: SelectedFile[];
+      if (mode === 'folder') {
+        if (!appService) return;
+        const selected = await selectDictionaryFolder(appService);
+        if (!selected) return;
+        if (selected.length === 0) {
+          eventDispatcher.dispatch('toast', {
+            type: 'info',
+            message: _('No supported dictionary files found in this folder'),
+            timeout: 3000,
+          });
+          return;
+        }
+        files = selected;
+      } else {
+        const result = await selectFiles({ type: 'dictionaries', multiple: true });
+        if (result.error) throw new Error(result.error);
+        if (result.files.length === 0) return;
+        files = result.files;
       }
-      // User cancelled the picker — staying silent is the right call here.
-      if (result.files.length === 0) return;
       const importResult = await appService?.importDictionaries(
-        result.files,
+        files,
         dictionaries,
         ({ stage, completed, total }) => {
           if (total === undefined || total <= 0) return;
@@ -627,14 +710,12 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
         // `unavailable` flag on an in-memory entry with the same contentId
         // (e.g. when a prior import lost its bundle dir for any reason).
         if (dict.contentId) markAvailableByContentId(dict.contentId);
-        if (appService) void queueDictionaryBinaryUpload(dict, appService);
         added += 1;
       }
       let replaced = 0;
       for (const { oldIds, newDict } of importResult.replacements) {
         replaceDictionaries(oldIds, newDict);
         if (newDict.contentId) markAvailableByContentId(newDict.contentId);
-        if (appService) void queueDictionaryBinaryUpload(newDict, appService);
         // Invalidate any cached provider instances for the replaced ids so
         // their next lookup picks up the new bundle's files.
         for (const oldId of oldIds) evictProvider(oldId);
@@ -716,7 +797,7 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
         timeout: 4000,
       });
     } finally {
-      setImporting(false);
+      setImporting(null);
       setImportProgress(null);
     }
   };
@@ -786,7 +867,26 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
     await saveCustomDictionaries(envConfig, { publishOrderChange: true });
   };
 
+  const handleMove = async (id: string, delta: -1 | 1) => {
+    const visibleIndex = rows.findIndex((r) => r.id === id);
+    const targetRow = rows[visibleIndex + delta];
+    if (visibleIndex < 0 || !targetRow) return;
+    const order = [...settings.providerOrder];
+    const fromIdx = order.indexOf(id);
+    const toIdx = order.indexOf(targetRow.id);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = order.splice(fromIdx, 1);
+    if (!moved) return;
+    order.splice(toIdx, 0, moved);
+    reorder(order);
+    await saveCustomDictionaries(envConfig, { publishOrderChange: true });
+  };
+
   const handleDragCancel = () => setDragOverId(null);
+
+  const progressLabel = importProgress
+    ? `${importProgress.stage === 'indexing' ? _('Indexing…') : _('Importing…')} ${importProgress.percentage}%`
+    : _('Importing…');
 
   const isDragOverEdge =
     dragOverId !== null &&
@@ -858,7 +958,7 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
             onDragCancel={handleDragCancel}
           >
             <SortableContext items={rows.map((r) => r.id)} strategy={verticalListSortingStrategy}>
-              {rows.map((row) => (
+              {rows.map((row, index) => (
                 <SortableRow
                   key={row.id}
                   row={row}
@@ -873,6 +973,9 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
                   }
                   isDeleteMode={isDeleteMode}
                   isEditMode={isEditMode}
+                  canMoveUp={index > 0}
+                  canMoveDown={index < rows.length - 1}
+                  onMove={handleMove}
                   onToggle={handleToggle}
                   onDelete={handleDelete}
                   onEditWebSearch={openEditWebSearch}
@@ -919,15 +1022,9 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
         <BoxedList
           className='mt-4'
           title={_('Context Dictionary')}
-          description={`${
-            contextTranslator
-              ? _(
-                  'Explains the selected text as it is used in the passage, in your translation target language.',
-                )
-              : _(
-                  'Explains the selected text as it is used in the passage, in your translation target language, using Readest Cloud AI.',
-                )
-          } ${_(
+          description={`${_(
+            'Explains the selected text as it is used in the passage, in your translation target language.',
+          )} ${_(
             'Turn it on above to ask with every lookup, or add the Context Dictionary tool to the selection toolbar to ask only when you tap it.',
           )}`}
         >
@@ -1005,19 +1102,13 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
         </BoxedList>
       )}
 
-      {aiAvailable && (
+      {aiAvailable && xrayEnabled && (
         <BoxedList
           className='mt-4'
           title={_('X-Ray')}
-          description={`${
-            contextTranslator
-              ? _(
-                  'Collects the characters, places and events you have read about, without spoilers, using the AI Translator above.',
-                )
-              : _(
-                  'Collects the characters, places and events you have read about, without spoilers, using Readest Cloud AI.',
-                )
-          } ${_(
+          description={`${_(
+            'Collects the characters, places and events you have read about, without spoilers, using the AI Translator above.',
+          )} ${_(
             'Turn it on above to show it with every lookup, or add the X-Ray tool to the selection toolbar to show it only when you tap it.',
           )}`}
         >
@@ -1100,55 +1191,58 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
       </BoxedList>
 
       <div className='mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2'>
-        <button
-          type='button'
-          onClick={handleImport}
-          disabled={importing}
-          className={clsx(
-            'eink-bordered group flex h-11 items-center justify-center gap-2.5',
-            'border-base-200 bg-base-100 rounded-lg border px-4',
-            'text-base-content text-sm font-medium',
-            'transition-colors duration-150',
-            'hover:border-base-300 hover:bg-base-300/40',
-            'active:bg-base-200/80',
-            'focus-visible:ring-base-content/15 focus-visible:outline-hidden focus-visible:ring-2',
-            'disabled:cursor-not-allowed disabled:opacity-60',
-            'disabled:hover:border-base-200 disabled:hover:bg-base-100',
-          )}
-        >
-          <span
-            className={clsx(
-              // eink-inverted keeps the "+" legible on its dark badge (#4454);
-              // without it the badge collapses to a solid black spot in eink.
-              'eink-inverted',
-              'flex h-5 w-5 items-center justify-center rounded-full',
-              'bg-base-200 text-base-content/60',
-              'transition-colors duration-150',
-              'group-hover:bg-base-content group-hover:text-base-100',
-              'group-disabled:bg-base-200 group-disabled:text-base-content/60',
-            )}
-          >
-            <MdAdd className='h-3.5 w-3.5' />
-          </span>
-          <span className='line-clamp-1' aria-live='polite'>
-            {importing ? (
-              importProgress ? (
-                <>
-                  {importProgress.stage === 'indexing' ? _('Indexing…') : _('Importing…')}
-                  {` ${importProgress.percentage}%`}
-                </>
-              ) : (
-                _('Importing…')
-              )
-            ) : (
-              _('Import Dictionary')
-            )}
-          </span>
-        </button>
+        {(['files', 'folder'] as const).map((mode) =>
+          mode === 'folder' && !canImportFolder ? null : (
+            <button
+              key={mode}
+              type='button'
+              onClick={() => handleImport(mode)}
+              disabled={importing !== null}
+              className={clsx(
+                'eink-bordered group flex h-11 items-center justify-center gap-2.5',
+                'border-base-200 bg-base-100 rounded-lg border px-4',
+                'text-base-content text-sm font-medium',
+                'transition-colors duration-150',
+                'hover:border-base-300 hover:bg-base-300/40',
+                'active:bg-base-200/80',
+                'focus-visible:ring-base-content/15 focus-visible:outline-hidden focus-visible:ring-2',
+                'disabled:cursor-not-allowed disabled:opacity-60',
+                'disabled:hover:border-base-200 disabled:hover:bg-base-100',
+              )}
+            >
+              <span
+                className={clsx(
+                  // eink-inverted keeps the "+" legible on its dark badge (#4454);
+                  // without it the badge collapses to a solid black spot in eink.
+                  'eink-inverted',
+                  'flex h-5 w-5 items-center justify-center rounded-full',
+                  'bg-base-200 text-base-content/60',
+                  'transition-colors duration-150',
+                  'group-hover:bg-base-content group-hover:text-base-100',
+                  'group-disabled:bg-base-200 group-disabled:text-base-content/60',
+                )}
+              >
+                {mode === 'folder' ? (
+                  <MdFolderOpen className='h-3.5 w-3.5' />
+                ) : (
+                  <MdAdd className='h-3.5 w-3.5' />
+                )}
+              </span>
+              <span className='line-clamp-1' aria-live='polite'>
+                {importing === mode
+                  ? progressLabel
+                  : mode === 'folder'
+                    ? _('Import Folder')
+                    : _('Import Dictionary')}
+              </span>
+            </button>
+          ),
+        )}
         <button
           type='button'
           onClick={openAddWebSearch}
           className={clsx(
+            canImportFolder && 'sm:col-span-2',
             'eink-bordered group flex h-11 items-center justify-center gap-2.5',
             'border-base-200 bg-base-100 rounded-lg border px-4',
             'text-base-content text-sm font-medium',
@@ -1173,6 +1267,14 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
           </span>
           <span className='line-clamp-1'>{_('Add Web Search')}</span>
         </button>
+        {importing === 'folder' && importProgress && (
+          <progress
+            aria-label={_('Import Folder')}
+            className='progress col-span-full w-full'
+            value={importProgress.percentage}
+            max={100}
+          />
+        )}
       </div>
 
       <Tips className='mt-4'>
@@ -1182,6 +1284,13 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
         <li>{_('Slob bundles need a .slob file.')}</li>
         <li>{_('Babylon dictionaries are single .bgl files.')}</li>
         <li>{_('Select all the bundle files together when importing.')}</li>
+        {canImportFolder && (
+          <li>
+            {_(
+              'To import multiple Eudic or MDict dictionaries at once, select the parent folder. Keep each dictionary’s .mdx, .mdd and .css files together in its own subfolder.',
+            )}
+          </li>
+        )}
       </Tips>
 
       {/* Add / edit web-search modal. Lightweight inline `<dialog>` (daisyUI

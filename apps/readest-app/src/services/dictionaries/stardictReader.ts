@@ -377,3 +377,37 @@ export class StarDictReader {
     return undefined;
   }
 }
+
+/** Opt in for decoded entries only. The byte reader still owns offsets and raw fields.
+ * Call close when the local dictionary is unloaded. */
+export async function tryOpenNativeStarDict(ifoPath?: string) {
+  if (!ifoPath) return null;
+  try {
+    const engine = await import('./nativeDictEngine');
+    if (!engine.isNativeDictEngineAvailable()) return null;
+    const id = crypto.randomUUID();
+    if (!(await engine.openNativeStarDict(id, ifoPath))) return null;
+    return {
+      lookup: (word: string) => engine.lookupNativeDict(id, [word], 1),
+      close: () => engine.closeNativeDict(id),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupViaNativeEngine(
+  handle: Awaited<ReturnType<typeof tryOpenNativeStarDict>>,
+  word: string,
+  fallback: () => Promise<import('./nativeDictEngine').DictEntry | undefined>,
+) {
+  if (handle) {
+    try {
+      const [entry] = await handle.lookup(word);
+      if (entry) return entry;
+    } catch {
+      // The path may have moved or the native handle may have been released.
+    }
+  }
+  return fallback();
+}

@@ -63,6 +63,7 @@ describe('GoogleDriveProvider — Drive transport', () => {
     expect(h.fetchMock).toHaveBeenCalledTimes(3);
     expect(h.url(2)).toContain('/XID?alt=media');
     expect(new URL(h.url(0)).searchParams.get('q')).toContain("name = 'Readest'");
+    expect(new URL(h.url(0)).searchParams.get('q')).not.toContain("'root' in parents");
 
     // A second read hits the cached file id — only the media GET fires.
     h.fetchMock.mockResolvedValueOnce(text('HELLO AGAIN'));
@@ -74,15 +75,25 @@ describe('GoogleDriveProvider — Drive transport', () => {
     const h = makeDrive();
     h.fetchMock
       .mockResolvedValueOnce(json({ files: [] })) // findChild('Readest') — missing
+      .mockResolvedValueOnce(json({ files: [] }))
+      .mockResolvedValueOnce(json({ id: 'APP' }))
+      .mockResolvedValueOnce(json({ files: [folder('APP')] }))
       .mockResolvedValueOnce(json({ id: 'RID' })) // createFolder('Readest')
       .mockResolvedValueOnce(json({ files: [folder('RID')] })) // re-query winner
       .mockResolvedValueOnce(json({ files: [] })) // findChild('new.json') — not exists
       .mockResolvedValueOnce(json({ id: 'NID' })); // multipart create
     await h.provider.writeText('/Readest/new.json', '{"a":1}');
-    expect(h.fetchMock).toHaveBeenCalledTimes(5);
-    expect(h.method(1)).toBe('POST'); // create folder
-    expect(h.url(4)).toContain('uploadType=multipart');
-    expect(h.method(4)).toBe('POST'); // create file (metadata + bytes together)
+    expect(h.fetchMock).toHaveBeenCalledTimes(8);
+    expect(JSON.parse(h.fetchMock.mock.calls[2]![1].body)).toMatchObject({
+      name: 'APP Data',
+      parents: ['root'],
+    });
+    expect(JSON.parse(h.fetchMock.mock.calls[4]![1].body)).toMatchObject({
+      name: 'Readest',
+      parents: ['APP'],
+    });
+    expect(h.url(7)).toContain('uploadType=multipart');
+    expect(h.method(7)).toBe('POST');
   });
 
   test('list drains every nextPageToken page', async () => {
@@ -186,17 +197,34 @@ describe('GoogleDriveProvider — Drive transport', () => {
     expect((permErr as FileSyncError).code).toBe('AUTH_FAILED');
   });
 
-  test('findChild picks the lexicographically smallest id when duplicates exist', async () => {
+  test('stops before writing when multiple libraries are visible', async () => {
     const h = makeDrive();
-    // Two folders both named "Readest" (a create race) — resolution must converge
-    // on the same one for every caller, so the smaller id wins deterministically.
+    h.fetchMock.mockResolvedValueOnce(json({ files: [folder('A'), folder('B')] }));
+    await expect(h.provider.writeText('/Readest/library.json', '[]')).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(h.fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('refuses to create the library under a shared APP Data container', async () => {
+    const h = makeDrive();
     h.fetchMock
+      .mockResolvedValueOnce(json({ files: [] }))
+      .mockResolvedValueOnce(json({ files: [{ ...folder('APP'), shared: true }] }));
+    await expect(h.provider.ensureDir(['/Readest'])).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(h.fetchMock).toHaveBeenCalledTimes(2);
+    expect(new URL(h.url(1)).searchParams.get('fields')).toContain('shared');
+  });
+
+  test('findChild picks the lexicographically smallest id for ordinary subfolders', async () => {
+    const h = makeDrive();
+    h.fetchMock
+      .mockResolvedValueOnce(json({ files: [folder('RID')] }))
       .mockResolvedValueOnce(json({ files: [folder('B'), folder('A')] }))
       .mockResolvedValueOnce(json({ files: [{ id: 'XID' }] }))
       .mockResolvedValueOnce(text('DATA'));
-    await h.provider.readText('/Readest/x.json');
-    // The child lookup under "Readest" must query parent 'A', not 'B'.
-    expect(new URL(h.url(1)).searchParams.get('q')).toContain("'A' in parents");
+    await h.provider.readText('/Readest/books/x.json');
+    expect(new URL(h.url(2)).searchParams.get('q')).toContain("'A' in parents");
   });
 
   test('evicts a stale cached id on a 404 and re-resolves once', async () => {

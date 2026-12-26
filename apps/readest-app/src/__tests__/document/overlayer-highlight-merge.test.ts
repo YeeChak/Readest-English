@@ -27,6 +27,70 @@ const OCR_NEXT_LINE: Rect[] = [
 
 const shapes = (g: SVGGElement) => Array.from(g.children);
 
+it('blends overlapping selection lines once and clears the overlay on deselect', () => {
+  const doc = document;
+  const root = doc.documentElement;
+  const text = doc.createTextNode('shop to pick me up');
+  doc.body.append(text);
+  try {
+    root.style.setProperty('--rd-selection-tint', '#00a6df50');
+    root.style.setProperty('--rd-selection-blend', 'multiply');
+    doc.body.style.lineHeight = '18px';
+    doc.body.style.cssFloat = 'none';
+    const range = doc.createRange();
+    range.selectNodeContents(text);
+    range.getClientRects = () =>
+      [new DOMRect(10, 10, 90, 22), new DOMRect(10, 28, 50, 22)] as unknown as DOMRectList;
+    const layer = new Overlayer(doc);
+    const endPreview = layer.previewSelection(range);
+    const path = layer.element.querySelector('path[fill]');
+    const geometry = path?.getAttribute('d');
+    expect(geometry?.match(/M/g)).toHaveLength(2);
+    expect(geometry?.match(/v18h/g)).toHaveLength(2);
+    expect(doc.getSelection()!.isCollapsed).toBe(true);
+    doc.getSelection()!.addRange(range);
+    endPreview!();
+    expect(layer.element.querySelector('path[fill]')).toBe(path);
+    expect(path?.getAttribute('d')).toBe(geometry);
+    // Suppressing native grabbers empties the DOM selection for a frame.
+    const restore = layer.previewSelection(range);
+    doc.getSelection()!.removeAllRanges();
+    layer.drawSelection();
+    expect(layer.element.querySelector('path[fill]')).toBe(path);
+    expect(path?.getAttribute('d')).toBe(geometry);
+    expect(root.hasAttribute('data-rd-selection-overlay')).toBe(true);
+    restore!();
+    expect(layer.element.querySelector('path[fill]')).toBeNull();
+    expect(root.hasAttribute('data-rd-selection-overlay')).toBe(false);
+  } finally {
+    doc.getSelection()!.removeAllRanges();
+    text.remove();
+    doc.body.style.removeProperty('line-height');
+    doc.body.style.removeProperty('float');
+    root.style.removeProperty('--rd-selection-tint');
+    root.style.removeProperty('--rd-selection-blend');
+    root.removeAttribute('data-rd-selection-overlay');
+  }
+});
+
+it('outlines a wrapped search hit without crossing its text or bridging the gutter', () => {
+  const rects = toRects([
+    { left: 10, top: 10, width: 90, height: 22 },
+    { left: 10, top: 28, width: 50, height: 22 },
+    { left: 160, top: 10, width: 90, height: 22 },
+  ]);
+  const outline = Overlayer.outline(rects, { width: 2 });
+  const path = outline.querySelector('path')?.getAttribute('d');
+  // At the line break only the exposed end of the longer line has a border.
+  expect(path?.match(/M[\d.]+ [\d.]+H[\d.]+/g)).toEqual([
+    'M9 9H101',
+    'M159 9H251',
+    'M61 33H101',
+    'M159 33H251',
+    'M9 51H61',
+  ]);
+});
+
 describe('Overlayer.highlight merges rects on the same line (#6578)', () => {
   it('draws one strip for the words of an OCR line', () => {
     const g = Overlayer.highlight(toRects(OCR_LINE), { radiusPadding: 0, padding: 0 });

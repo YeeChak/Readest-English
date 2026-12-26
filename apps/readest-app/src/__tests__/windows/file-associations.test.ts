@@ -16,7 +16,7 @@ interface FileAssociation {
   ext: string[];
 }
 
-const OPEN_WITH_ONLY = ['txt', 'md', 'pdf', 'cbz'];
+const OPEN_WITH_ONLY = ['txt', 'md', 'pdf'];
 
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf-8');
 const base = JSON.parse(read('src-tauri/tauri.conf.json')) as {

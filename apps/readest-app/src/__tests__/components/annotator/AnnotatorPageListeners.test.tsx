@@ -3,7 +3,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 // On Android, wry injects Tauri's init scripts into every frame, so each book
-// page iframe runs its own @sentry/browser. It wraps listeners passed to that
+// page iframe can wrap event listeners passed to that
 // page's addEventListener and caches the wrapper on the function itself, so a
 // function attached to two pages runs through the first page's wrapper on
 // both. Once that page unloads, the browser stops calling its wrapper, and the
@@ -128,12 +128,8 @@ vi.mock('@/hooks/useFileSelector', () => ({
 }));
 
 vi.mock('@/app/reader/hooks/useNotesSync', () => ({ useNotesSync: () => {} }));
-vi.mock('@/app/reader/hooks/useBookOrbitNotesSync', () => ({ useBookOrbitNotesSync: () => {} }));
-vi.mock('@/app/reader/hooks/useGrimmoryNotesSync', () => ({ useGrimmoryNotesSync: () => {} }));
 vi.mock('@/app/reader/hooks/useReadwiseSync', () => ({ useReadwiseSync: () => {} }));
-vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => ({}) }));
 vi.mock('@/app/reader/hooks/usePageboundSync', () => ({ usePageboundSync: () => {} }));
-vi.mock('@/app/reader/hooks/useNeoDBSync', () => ({ useNeoDBSync: () => {} }));
 vi.mock('@/app/reader/hooks/useNotionSync', () => ({ useNotionSync: () => {} }));
 vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({
   useFoliateEvents: (_view: unknown, handlers: { onLoad: (event: Event) => void }) => {
@@ -185,7 +181,6 @@ vi.mock('@/app/reader/components/annotator/AnnotationPopup', () => ({ default: (
 vi.mock('@/app/reader/components/annotator/DictionaryPopup', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/DictionarySheet', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/TranslatorPopup', () => ({ default: () => null }));
-vi.mock('@/app/reader/components/annotator/ProofreadPopup', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/ExportMarkdownDialog', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/ImportAnnotationsDialog', () => ({
   default: () => null,

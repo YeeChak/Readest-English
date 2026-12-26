@@ -1,3 +1,4 @@
+import { setFeatureEnabled } from '@/services/features/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ViewMenu from '@/app/library/components/ViewMenu';
@@ -21,7 +22,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ envConfig: {}, appService: null }) }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => s }));
 vi.mock('@/utils/access', () => ({ getUserID: async () => null }));
-vi.mock('@/services/sync/replicaSync', () => ({ getReplicaSync: () => null }));
 vi.mock('@/helpers/settings', () => ({
   saveSysSettings: async (_env: unknown, key: string, value: unknown) => {
     useSettingsStore.setState({
@@ -320,3 +320,5 @@ describe('bookshelf layouts from the View menu', () => {
     expect(readPendingBookshelves()).toEqual(pending);
   });
 });
+
+setFeatureEnabled('calibreMetadata', true);

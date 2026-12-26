@@ -119,7 +119,7 @@ open class NativePaperTurnTest {
         }
         fun capture(key: String, columns: Int = 1): JSObject =
             command("capture") { this.key = key; requestId = ++request; this.columns = columns }.also {
-                assertEquals("Surface for a $columns-column capture", runtimeShader && columns < 2, nativeView().usesRuntimeShader)
+                assertEquals("Surface for a $columns-column capture", runtimeShader, nativeView().usesRuntimeShader)
             }
         fun color(color: String) {
             val done = CountDownLatch(1)
@@ -179,13 +179,39 @@ open class NativePaperTurnTest {
     protected fun absColor(a: Int, b: Int) = maxOf(kotlin.math.abs(Color.red(a) - Color.red(b)),
         kotlin.math.abs(Color.green(a) - Color.green(b)), kotlin.math.abs(Color.blue(a) - Color.blue(b)))
 
+    @Test fun reusesCapturePixelsAndBoundsTheResidentBank() {
+        Harness().use { f ->
+            val field = NativePaperTurn::class.java.getDeclaredField("stagingBitmaps").apply { isAccessible = true }
+            val pool = field.get(f.paper) as Collection<*>
+            f.capture("0")
+            val first = pool.singleOrNull() as Bitmap?
+            // A hardware copy may fail, in which case the runtime page owns the original.
+            if (!runtimeShader) assertNotNull(first)
+            f.color("lime")
+            val second = f.capture("1")
+            if (first != null && pool.isNotEmpty()) assertSame(first, pool.single())
+            assertTrue(second.getBoolean("ready"))
+            f.command("cover") { key = "0" }
+            f.awaitNativeColor(Color.RED)
+            val am = f.activity.getSystemService(Activity.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val limit = if (am.isLowRamDevice) 3 else 5
+            for (i in 2 until limit) f.capture(i.toString())
+            val keys = f.capture(limit.toString()).getJSONArray("keys")
+            assertEquals(listOf("0") + (2..limit).map { it.toString() }, (0 until keys.length()).map { keys.getString(it) })
+            val retained = pool.toList().filterIsInstance<Bitmap>()
+            f.command("dispose")
+            assertTrue(pool.isEmpty())
+            assertTrue(retained.all { it.isRecycled })
+        }
+    }
+
     @Test fun spreadTurnsItsOuterColumnOntoTheFacingPage() {
         Harness().use { f ->
-            // A spread always turns on the GL surface; capture asserts it.
             f.color("linear-gradient(90deg,rgb(255,0,0) 50%,rgb(0,255,0) 50%)"); f.capture("current", columns = 2)
             f.command("cover") { key = "current" }
             f.color("linear-gradient(90deg,rgb(0,0,255) 50%,rgb(255,255,0) 50%)"); f.capture("next", columns = 2)
-            f.command("start") { key = "current"; destination = "next"; progress = 0.6f; columns = 2 }
+            val started = f.command("start") { key = "current"; destination = "next"; progress = 0.6f; columns = 2; flip = true }
+            assertEquals(runtimeShader, started.optBoolean("canPipelineCapture", false))
             // Mid-turn, the inner column is still the current spread's page.
             f.awaitNativeColor(Color.RED, 4, h / 2)
             f.command("animate") { commit = true }
@@ -731,7 +757,7 @@ open class NativePaperTurnTest {
             val array = result.getJSONArray("keys")
             val bank = (0 until array.length()).map { array.getString(it) }
             assertTrue("live pages kept and d added: $bank", bank.containsAll(listOf("b", "c", "d")))
-            assertFalse("unused page evicted: $bank", "a" in bank)
+            assertEquals("unused page retained only with room: $bank", maxResidentPages(f.activity) > 3, "a" in bank)
             assertSettled(done, out)
             f.awaitNativeColor(Color.GREEN)
             f.command("finish")
@@ -782,24 +808,26 @@ open class NativePaperTurnTest {
     }
 }
 
-/** The same controller tests on the API 33+ RuntimeShader surface, which phones use for single-column turns. */
+/** The same controller tests on the API 33+ RuntimeShader surface. */
 @RunWith(AndroidJUnit4::class)
 class NativePaperTurnRuntimeShaderTest : NativePaperTurnTest() {
     override val runtimeShader = true
 
     @Before fun needsRuntimeShader() = assumeTrue(Build.VERSION.SDK_INT >= 33)
 
-    @Test fun aSpreadTurnsOnGlAndOneColumnTurnsBackOnRuntimeShader() {
+    @Test fun switchingBetweenOneAndTwoColumnsReusesTheRuntimeSurface() {
         Harness().use { f ->
             f.capture("red")
-            // Rotating to a spread relayouts and recaptures; capture asserts the surface.
+            val surface = f.nativeView()
             f.capture("red", columns = 2); f.command("cover") { key = "red" }
+            assertTrue(surface === f.nativeView())
             f.color("lime"); f.capture("green", columns = 2); f.color("red")
             f.command("start") { key = "red"; destination = "green"; columns = 2 }
             f.command("animate") { commit = true }
             f.awaitNativeColor(Color.GREEN)
             f.color("lime"); f.command("finish")
             f.capture("green"); f.command("cover") { key = "green" }
+            assertTrue(surface === f.nativeView())
             f.color("red"); f.capture("red")
             f.command("start") { key = "green"; destination = "red" }
             f.command("animate") { commit = true }

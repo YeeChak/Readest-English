@@ -153,8 +153,11 @@ export function getHandlePositionsFromRange(
   const rects = Array.from(range.getClientRects());
   if (rects.length === 0) return null;
 
-  const firstRect = rects[0]!;
-  const lastRect = rects[rects.length - 1]!;
+  // A paragraph boundary can add a caret on the adjacent line. Anchor
+  // to painted text when present, keeping the original caret-only fallback.
+  const hasArea = (rect: DOMRect) => rect.width > 0 && rect.height > 0;
+  const firstRect = rects.find(hasArea) ?? rects[0]!;
+  const lastRect = rects.findLast(hasArea) ?? rects[rects.length - 1]!;
   const doc = range.commonAncestorContainer.ownerDocument;
   if (!doc) return null;
   // The PDF page iframe is often scaled to fit the screen. getClientRects()
@@ -512,9 +515,7 @@ export function mergeRestyledAnnotation(existing: BookNote, restyled: BookNote):
 
 export type AnnotationFilterKind = 'all' | 'notes';
 
-/** Highlights, notes and handwriting: what the annotations hub lists. */
-export const isAnnotationEntry = (note: BookNote) =>
-  note.type === 'annotation' || note.type === 'ink';
+export const isAnnotationEntry = (note: BookNote) => note.type === 'annotation';
 
 export interface BooknoteFilter {
   kind: AnnotationFilterKind;

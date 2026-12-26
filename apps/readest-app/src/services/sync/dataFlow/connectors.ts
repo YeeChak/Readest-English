@@ -1,39 +1,20 @@
+import { isFeatureEnabled } from '@/services/features/registry';
 import type { EnvConfigType } from '@/services/environment';
-import type { ABSServer } from '@/types/audiobookshelf';
 import type { OPDSCatalog } from '@/types/opds';
 import type { KOSyncStrategy, SystemSettings } from '@/types/settings';
-import type { UserPlan } from '@/types/quota';
-import { getAPIBaseUrl, isTauriAppPlatform } from '@/services/environment';
-import { createAbsClient } from '@/services/audiobookshelf/createClient';
-import { BookOrbitClient } from '@/services/bookorbit/BookOrbitClient';
-import { GrimmoryClient } from '@/services/grimmory/GrimmoryClient';
-import {
-  createHardcoverTokenStore,
-  HardcoverClient,
-  HardcoverSyncMapStore,
-  isHardcoverConnected,
-} from '@/services/hardcover';
+import { isTauriAppPlatform } from '@/services/environment';
 import { isLocalSendEnabled } from '@/services/localsend/devicePrefs';
-import { NeoDBClient } from '@/services/neodb';
 import { NotionClient } from '@/services/notion';
-import { checkCatalogFeed } from '@/services/opds/feedChecker';
 import { PageboundClient, type PageboundSession } from '@/services/pagebound';
-import { ReadwiseClient } from '@/services/readwise';
-import { isInboxDrainEnabled } from '@/services/send/devicePrefs';
 import { checkFileSyncBackend } from '@/services/sync/file/providerRegistry';
 import { canBackendRun } from '@/services/sync/file/runLibrarySync';
 import {
   cloudProviderDisplayName,
   getActiveFileSyncBackends,
-  isReadestCloudEnabled,
   settingsKeyForBackend,
 } from '@/services/sync/cloudSyncProvider';
-import { KOSyncClient } from '@/services/sync/KOSyncClient';
-import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
-import { SyncClient } from '@/libs/sync';
 import { useLocalSendStore } from '@/store/localsendStore';
 import { useSettingsStore } from '@/store/settingsStore';
-import { fetchWithAuth } from '@/utils/fetch';
 import { stubTranslation as _ } from '@/utils/misc';
 import { recordConnectionCheck } from './log';
 import type { ConnectionCheck, ConnectorId, FlowKind } from './types';
@@ -56,21 +37,13 @@ export interface FlowConnector {
 
 export interface ConnectorContext {
   settings: SystemSettings;
-  signedIn: boolean;
-  plan?: UserPlan;
   envConfig: EnvConfigType;
-  absServers: ABSServer[];
   opdsCatalogs: OPDSCatalog[];
 }
 
 const byStrategy = (strategy: KOSyncStrategy | undefined, kinds: FlowKind[]) => ({
   sources: strategy === 'send' ? [] : kinds,
   sinks: strategy === 'receive' ? [] : kinds,
-});
-
-const fromResult = ({ success, message }: { success: boolean; message?: string }) => ({
-  ok: success,
-  message,
 });
 
 const fromToken = ({ valid, isNetworkError }: { valid: boolean; isNetworkError?: boolean }) => ({
@@ -82,64 +55,18 @@ const passes = (ok: boolean) => ({ ok, message: ok ? undefined : _('Server unrea
 
 const readingConnectors = ({ settings, envConfig }: ConnectorContext): FlowConnector[] => {
   const connectors: FlowConnector[] = [];
-  const { kosync, bookorbit, grimmory, readwise, hardcover, pagebound, neodb, notion, obsidian } =
-    settings;
+  const { readwise, pagebound, notion, obsidian } = settings;
 
-  if (kosync?.enabled && kosync.username) {
-    connectors.push({
-      id: 'kosync',
-      title: _('KOReader'),
-      ...byStrategy(kosync.strategy, ['progress']),
-      check: async () => fromResult(await new KOSyncClient({ ...kosync }).checkConnection()),
-    });
-  }
-  if (bookorbit?.enabled) {
-    const progress = bookorbit.syncProgress ? byStrategy(bookorbit.strategy, ['progress']) : null;
-    const notes: FlowKind[] = bookorbit.syncNotes ? ['notes'] : [];
-    connectors.push({
-      id: 'bookorbit',
-      title: _('BookOrbit'),
-      sources: [...(progress?.sources ?? []), ...notes],
-      sinks: [...(progress?.sinks ?? []), ...notes],
-      check: async () => {
-        const { success, message } = await new BookOrbitClient(bookorbit).connect();
-        // A message on success means no plugin API: progress works without it, notes don't.
-        return { ok: success && !(message && bookorbit.syncNotes), message };
-      },
-    });
-  }
-  if (grimmory?.enabled && grimmory.serverUrl && grimmory.username && grimmory.password) {
-    const progress = grimmory.syncProgress ? byStrategy(grimmory.strategy, ['progress']) : null;
-    const notes: FlowKind[] = grimmory.syncNotes ? ['notes'] : [];
-    connectors.push({
-      id: 'grimmory',
-      title: _('Grimmory'),
-      sources: [...(progress?.sources ?? []), ...notes],
-      sinks: [...(progress?.sinks ?? []), ...notes],
-      check: async () => fromResult(await new GrimmoryClient(grimmory).checkConnection()),
-    });
-  }
-  if (readwise?.enabled && readwise.accessToken) {
+  if (isFeatureEnabled('readwise') && readwise?.enabled && readwise.accessToken) {
     connectors.push({
       id: 'readwise',
       title: _('Readwise'),
       sources: [],
       sinks: ['notes'],
-      check: async () => fromToken(await new ReadwiseClient(readwise).validateToken()),
-    });
-  }
-  if (hardcover?.enabled && isHardcoverConnected(hardcover)) {
-    connectors.push({
-      id: 'hardcover',
-      title: _('Hardcover'),
-      sources: ['progress'],
-      sinks: ['progress', 'notes'],
-      check: async () => {
-        const mapStore = new HardcoverSyncMapStore(await envConfig.getAppService());
-        const tokens = createHardcoverTokenStore(envConfig);
-        await new HardcoverClient(hardcover, mapStore, tokens).checkConnection();
-        return { ok: true };
-      },
+      check: async () =>
+        fromToken(
+          await new (await import('@/services/readwise')).ReadwiseClient(readwise).validateToken(),
+        ),
     });
   }
   if (isTauriAppPlatform() && pagebound?.enabled && pagebound.refreshToken) {
@@ -158,18 +85,6 @@ const readingConnectors = ({ settings, envConfig }: ConnectorContext): FlowConne
           store.setSettings(next);
           await store.saveSettings(envConfig, next);
         }).checkConnection();
-        return { ok: true };
-      },
-    });
-  }
-  if (neodb?.enabled && neodb.accessToken) {
-    connectors.push({
-      id: 'neodb',
-      title: _('NeoDB'),
-      sources: [],
-      sinks: ['progress', 'notes'],
-      check: async () => {
-        await new NeoDBClient(neodb).getMe();
         return { ok: true };
       },
     });
@@ -199,29 +114,11 @@ const readingConnectors = ({ settings, envConfig }: ConnectorContext): FlowConne
   return connectors;
 };
 
-const cloudConnectors = ({ settings, signedIn, plan }: ConnectorContext): FlowConnector[] => {
+const cloudConnectors = ({ settings }: ConnectorContext): FlowConnector[] => {
   const connectors: FlowConnector[] = [];
-  if (signedIn && isReadestCloudEnabled(settings)) {
-    const kinds: FlowKind[] = [
-      ...(isSyncCategoryEnabled('configs') ? (['progress'] as const) : []),
-      ...(isSyncCategoryEnabled('notes') ? (['notes'] as const) : []),
-      ...(isSyncCategoryEnabled('books') ? (['books'] as const) : []),
-    ];
-    connectors.push({
-      id: 'readest-cloud',
-      title: _('Readest Cloud'),
-      sources: kinds,
-      sinks: kinds,
-      // Asks for changes from now on: there are none, so nothing is transferred.
-      check: async () => {
-        await new SyncClient().pullChanges(Date.now(), 'books', undefined, undefined, 1);
-        return { ok: true };
-      },
-    });
-  }
   // Only iCloud is left out where it can't run. The others are still set up when
   // their web token is gone, and their check says so.
-  const backends = getActiveFileSyncBackends(settings, plan).filter(
+  const backends = getActiveFileSyncBackends(settings).filter(
     (kind) => kind !== 'icloud' || canBackendRun(kind),
   );
   for (const kind of backends) {
@@ -246,41 +143,18 @@ const cloudConnectors = ({ settings, signedIn, plan }: ConnectorContext): FlowCo
 
 const contentConnectors = (ctx: ConnectorContext): FlowConnector[] => {
   const connectors: FlowConnector[] = [];
-  const servers = ctx.absServers.filter((server) => !server.deletedAt && !server.disabled);
-  if (servers.length > 0) {
-    connectors.push({
-      id: 'audiobookshelf',
-      title: _('Audiobookshelf'),
-      sources: ['books', 'progress'],
-      sinks: ['progress'],
-      check: async () => {
-        const appService = await ctx.envConfig.getAppService();
-        await Promise.all(servers.map((server) => createAbsClient(appService, server).getMe()));
-        return { ok: true };
-      },
-    });
-  }
-  const catalogs = ctx.opdsCatalogs.filter((catalog) => !catalog.deletedAt && !catalog.disabled);
+  const catalogs = isFeatureEnabled('opds')
+    ? ctx.opdsCatalogs.filter((catalog) => !catalog.deletedAt && !catalog.disabled)
+    : [];
   if (catalogs.length > 0) {
     connectors.push({
       id: 'opds',
       title: _('OPDS Catalogs'),
       sources: ['books'],
       sinks: [],
-      check: async () => passes((await Promise.all(catalogs.map(checkCatalogFeed))).every(Boolean)),
-    });
-  }
-  if (ctx.signedIn && isInboxDrainEnabled()) {
-    connectors.push({
-      id: 'send',
-      title: _('Send to Readest'),
-      sources: ['books'],
-      sinks: [],
-      // Lists the inbox rather than calling /send/inbox/claim: a claim leases
-      // the oldest item and can't be handed back. The drainer reports real claims.
       check: async () => {
-        await fetchWithAuth(`${getAPIBaseUrl()}/send/inbox`, { method: 'GET' });
-        return { ok: true };
+        const { checkCatalogFeed } = await import('@/services/opds/feedChecker');
+        return passes((await Promise.all(catalogs.map(checkCatalogFeed))).every(Boolean));
       },
     });
   }

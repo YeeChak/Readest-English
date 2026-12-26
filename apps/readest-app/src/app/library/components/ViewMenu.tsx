@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import { eventDispatcher } from '@/utils/event';
 import { BOOKSHELF_GROUP_LABELS, BOOKSHELF_SORT_LABELS } from '@/services/bookshelves/definitions';
 import {
@@ -100,7 +101,11 @@ const ViewMenu: React.FC<ViewMenuProps> = ({ setIsDropdownOpen }) => {
     value,
     label: _(label),
   }));
-  const calibreGroupByOptions = React.useMemo(() => getCalibreGroupColumns(library), [library]);
+  const calibreEnabled = useFeatureEnabled('calibreMetadata');
+  const calibreGroupByOptions = React.useMemo(
+    () => (calibreEnabled ? getCalibreGroupColumns(library) : []),
+    [library, calibreEnabled],
+  );
 
   const handleSetViewMode = async (value: LibraryLayoutType) => {
     await saveSysSettings(envConfig, 'libraryViewMode', value);

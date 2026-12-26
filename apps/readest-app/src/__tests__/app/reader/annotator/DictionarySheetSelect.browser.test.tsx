@@ -55,8 +55,9 @@ const answer: DictionaryProvider = {
     return { ok: true, headword: word, sourceLabel: 'AI' };
   },
 };
+const providers = [answer];
 vi.mock('@/services/dictionaries/registry', () => ({
-  getEnabledProviders: () => [answer],
+  getEnabledProviders: () => providers,
   __resetRegistryForTests: vi.fn(),
   evictProvider: vi.fn(),
 }));
@@ -66,7 +67,44 @@ const { default: DictionarySheet } = await import(
 );
 await import('@/styles/globals.css');
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  providers.splice(1);
+});
+
+it('fits long dictionary names and a long word without clipping the controls', async () => {
+  for (const id of ['a', 'b', 'c', 'd']) {
+    providers.push({
+      id,
+      kind: 'stardict',
+      label: id.repeat(80),
+      async lookup(word, ctx) {
+        ctx.container.textContent = id;
+        return { ok: true, headword: word };
+      },
+    });
+  }
+  render(
+    <DictionarySheet word={'internationalization'.repeat(4)} lang='en' onDismiss={() => {}} />,
+  );
+  const picker = await screen.findByLabelText('Switch dictionary');
+  const box = picker.closest<HTMLElement>('.modal-box')!;
+  const title = screen.getByTestId('dict-title');
+  const buttons = box.querySelectorAll('button.dict-source');
+  expect(buttons.length).toBe(3);
+  for (const width of [280, 320, 380, 640]) {
+    box.style.width = width + 'px';
+    box.style.maxWidth = 'none';
+    box.style.padding = '0';
+    const rect = box.getBoundingClientRect();
+    for (const item of [title, ...buttons, picker, screen.getByLabelText('Speak')]) {
+      const { left, right, width } = item.getBoundingClientRect();
+      expect(left).toBeGreaterThanOrEqual(rect.left);
+      expect(right).toBeLessThanOrEqual(rect.right);
+      expect(width).toBeGreaterThan(32);
+    }
+  }
+});
 
 describe('DictionarySheet — text selection (#7731)', () => {
   it('lets the definition be selected inside the select-none reader page', async () => {
@@ -90,11 +128,18 @@ describe('DictionarySheet — text selection (#7731)', () => {
     const definition = await screen.findByText(/refers to the start of the story/);
     const card = screen.getByTestId('dict-card');
     await waitFor(() => expect(card.getAttribute('aria-expanded')).toBe('true'));
-    const { width, height } = definition.getBoundingClientRect();
+    // Aim at glyphs. The midpoint of a wrapping paragraph can fall in the
+    // leading between two lines or beyond the short final line.
+    const range = document.createRange();
+    range.selectNodeContents(definition);
+    const line = range.getClientRects()[0]!;
+    const box = definition.getBoundingClientRect();
+    const x = line.left - box.left;
+    const y = line.top - box.top + line.height / 2;
 
     await userEvent.dragAndDrop(definition, definition, {
-      sourcePosition: { x: 4, y: height / 2 },
-      targetPosition: { x: width / 2, y: height / 2 },
+      sourcePosition: { x: x + 4, y },
+      targetPosition: { x: x + line.width / 2, y },
     });
 
     const selected = document.getSelection()?.toString() ?? '';

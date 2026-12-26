@@ -275,7 +275,7 @@ describe('Scrolled strip keeps the reading position (browser)', () => {
   ])('keeps the %s text in view still when the front matter is dropped at the strip end', async (_, vertical) => {
     await openAtChapter2(vertical);
 
-    const atStripEnd = new Promise<void>((resolve, reject) => {
+    const atEndOfStrip = new Promise<void>((resolve, reject) => {
       const start = Date.now();
       const step = () => {
         if (Date.now() - start > 5000) return reject(new Error('the front matter never loaded'));
@@ -288,7 +288,7 @@ describe('Scrolled strip keeps the reading position (browser)', () => {
       requestAnimationFrame(step);
     });
     scrollTo(viewStart(1, vertical) + 600, vertical);
-    await atStripEnd;
+    await atEndOfStrip;
     // Measured in the frame the front matter loaded in: it can be dropped before the next one.
     const frontMatterBefore = loaded().includes(0);
     const before = position(3, 'p79', vertical);

@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import { useEffect } from 'react';
 import { BUILTIN_PROVIDER_IDS } from '@/services/dictionaries/types';
 import { syncBookXRay, updateXRay } from '@/services/xray/xrayService';
@@ -11,6 +12,7 @@ const SETTLE_MS = 3000;
  * reads on into it as the reader does, once a page has been stayed on.
  */
 export const useXRayAutoUpdate = (bookKey: string, location: string | undefined) => {
+  const moduleEnabled = useFeatureEnabled('xray');
   const enabled = useCustomDictionaryStore((s) => s.settings.xrayAutoUpdate ?? false);
   const isDictionary = useCustomDictionaryStore(
     (s) => !!s.settings.providerEnabled[BUILTIN_PROVIDER_IDS.xray],
@@ -21,11 +23,11 @@ export const useXRayAutoUpdate = (bookKey: string, location: string | undefined)
   // Again when X-Ray comes on, as it does once the settings of a reader just
   // opened load.
   useEffect(() => {
-    void syncBookXRay(bookKey);
-  }, [bookKey, enabled, isDictionary, isTool]);
+    if (moduleEnabled) void syncBookXRay(bookKey);
+  }, [moduleEnabled, bookKey, enabled, isDictionary, isTool]);
   useEffect(() => {
-    if (!enabled || !location) return;
+    if (!moduleEnabled || !enabled || !location) return;
     const timer = setTimeout(() => void updateXRay(bookKey, { wholeBatches: true }), SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [enabled, bookKey, location]);
+  }, [moduleEnabled, enabled, bookKey, location]);
 };

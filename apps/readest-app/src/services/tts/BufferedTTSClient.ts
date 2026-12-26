@@ -1,3 +1,4 @@
+import { segmentText } from './providers/segmenter';
 import { NativeAudioPlayer } from './NativeAudioPlayer';
 import { TTSClient, TTSCapabilities, TTSMessageEvent } from './TTSClient';
 import { TTSWordBoundary } from '@/libs/edgeTTS';
@@ -109,6 +110,7 @@ export class BufferedTTSClient implements TTSClient {
   #speakingLang = '';
   #currentVoiceId = '';
   #rate = 1.0;
+  #sources = new WeakMap<TTSMark, TTSMark>();
   #pitch = 1.0;
   #sentenceGapSec = DEFAULT_SENTENCE_GAP_SEC;
   #paragraphGapSec = DEFAULT_PARAGRAPH_GAP_SEC;
@@ -140,6 +142,7 @@ export class BufferedTTSClient implements TTSClient {
     provider: SpeechProvider,
     controller?: TTSController,
     appService?: AppService | null,
+    private readonly getLookahead: (voice: string) => number = () => 3,
   ) {
     this.provider = provider;
     this.name = provider.id;
@@ -187,6 +190,7 @@ export class BufferedTTSClient implements TTSClient {
         if (err instanceof SpeechSynthesisFatalError) throw err;
         // Stopped on purpose (stop, seek, voice change): not a failure.
         if (signal.aborted) return undefined;
+        if (this.name === 'custom-tts' && err instanceof Error && 'status' in err) throw err;
         lastError = err;
         console.warn(`TTS synthesis attempt ${attempt}/${maxAttempts} failed`, err);
         if (attempt < maxAttempts && !signal.aborted) {
@@ -241,9 +245,41 @@ export class BufferedTTSClient implements TTSClient {
     );
   };
 
-  async *speak(ssml: string, signal: AbortSignal, preload = false) {
-    const { marks } = parseSSMLMarks(ssml, this.#primaryLang);
+  #speechMarks(ssml: string) {
+    const parsed = parseSSMLMarks(ssml, this.#primaryLang);
+    const marks =
+      this.name === 'custom-tts'
+        ? parsed.marks.flatMap((mark) => {
+            const parts = segmentText(mark.text);
+            if (parts.length <= 1) return [mark];
+            return parts
+              .filter((p) => p.text.trim())
+              .map((p) => {
+                const chunk = { ...mark, text: p.text };
+                this.#sources.set(chunk, mark);
+                return chunk;
+              });
+          })
+        : parsed.marks;
 
+    return marks;
+  }
+  // One budget spans paragraph boundaries, even for one-line dialogue.
+  async preloadWindow(ssmls: string[], signal: AbortSignal) {
+    let remaining: number | undefined;
+    for (const ssml of ssmls) {
+      if (signal.aborted) break;
+      const marks = this.#speechMarks(ssml);
+      if (!marks.length) continue;
+      remaining ??= this.getLookahead(await this.getVoiceIdFromLang(marks[0]!.language));
+      if (remaining <= 0) break;
+      for await (const _ of this.#preload(marks.slice(0, remaining), signal)) {
+      }
+      remaining -= marks.length;
+    }
+  }
+  async *speak(ssml: string, signal: AbortSignal, preload = false) {
+    const marks = this.#speechMarks(ssml);
     if (preload) {
       yield* this.#preload(marks, signal);
       return;
@@ -298,8 +334,15 @@ export class BufferedTTSClient implements TTSClient {
           if (!meta) continue;
           // The audio says whether the sentence has words to follow.
           const hasWords = meta.boundaries.length > 0;
-          const located = this.controller?.dispatchSpeakMark(meta.mark, false, hasWords);
-          if (located && meta.req && this.provider instanceof CachingProvider) {
+          const source = this.#sources.get(meta.mark);
+          if (
+            source &&
+            event.index > 0 &&
+            this.#sources.get(chunkMeta[event.index - 1]!.mark) === source
+          )
+            continue;
+          const located = this.controller?.dispatchSpeakMark(source ?? meta.mark, false, hasWords);
+          if (!source && located && meta.req && this.provider instanceof CachingProvider) {
             // The sentence audibly played: record its cache key against the
             // section manifest so a fully covered section can compact.
             void this.provider.recordMark(located.sectionIndex, located.ordinal, meta.req);
@@ -371,7 +414,15 @@ export class BufferedTTSClient implements TTSClient {
   // Tell a windowed provider which marks come next.
   async #prefetchAhead(marks: TTSMark[], from: number, signal: AbortSignal) {
     if (!this.provider.prefetch) return;
-    const ahead = await this.#marksAhead(marks, from, PREFETCH_AHEAD_SEC);
+    const count =
+      this.name === 'custom-tts'
+        ? this.getLookahead(await this.getVoiceIdFromLang(marks[from]!.language))
+        : undefined;
+    if (count === 0) return;
+    const ahead =
+      count === undefined
+        ? await this.#marksAhead(marks, from, PREFETCH_AHEAD_SEC)
+        : marks.slice(from, from + count + 1);
     if (signal.aborted) return;
     this.provider.prefetch(await this.#requestsFor(ahead), 'listen', signal, {
       onDelivered: this.#onPrefetchDelivered,
@@ -383,7 +434,11 @@ export class BufferedTTSClient implements TTSClient {
     // paragraph's first minute at background priority, and let the scheduler's
     // lookahead do the rest once the paragraph starts.
     if (this.provider.prefetch) {
-      const reqs = await this.#requestsFor(await this.#marksAhead(marks, 0, PRELOAD_AHEAD_SEC));
+      const reqs = await this.#requestsFor(
+        this.name === 'custom-tts' && marks.length
+          ? marks.slice(0, this.getLookahead(await this.getVoiceIdFromLang(marks[0]!.language)))
+          : await this.#marksAhead(marks, 0, PRELOAD_AHEAD_SEC),
+      );
       if (reqs.length && !signal.aborted) {
         const first = reqs[0];
         this.provider.prefetch(reqs, 'listen', signal, {
@@ -461,6 +516,11 @@ export class BufferedTTSClient implements TTSClient {
         await this.#prefetchAhead(marks, index, signal);
         // Voices resolve per mark: mixed-language sections speak (and record
         // durations under) the voice actually used for each sentence.
+        const source = this.#sources.get(mark);
+        const gap = () =>
+          source && this.#sources.get(marks[index + 1]!) === source
+            ? 0
+            : gapAfterSentence(this.#sentenceGapSec, mark.text);
         const voiceId = await this.getVoiceIdFromLang(mark.language);
         this.#speakingLang = mark.language;
         this.#currentVoiceId = voiceId;
@@ -508,6 +568,7 @@ export class BufferedTTSClient implements TTSClient {
         }
         if (!audio || signal.aborted || this.#activeGeneration !== generation) return;
         this.#consecutiveSkips = 0;
+        if (this.#sources.has(mark)) audio.boundaries = [];
         this.#recordDurations(voiceId, mark.text, audio.boundaries);
 
         if (this.#player instanceof NativeAudioPlayer) {
@@ -532,7 +593,7 @@ export class BufferedTTSClient implements TTSClient {
           chunkMeta.push(meta);
           try {
             const durationSec = await this.#player.scheduleRawChunk(generation, index, audio.data, {
-              gapSec: gapAfterSentence(this.#sentenceGapSec, mark.text),
+              gapSec: gap(),
             });
             meta.trimmedDurationSec = durationSec;
             this.#recordDurations(voiceId, mark.text, audio.boundaries, durationSec);
@@ -568,7 +629,7 @@ export class BufferedTTSClient implements TTSClient {
         this.#player.scheduleChunk(generation, prepared.buffer, {
           trimStartSec: prepared.trimStartSec,
           mediaScale: prepared.trimmedDurationSec / prepared.buffer.duration,
-          gapSec: gapAfterSentence(this.#sentenceGapSec, mark.text),
+          gapSec: gap(),
         });
       }
       if (!signal.aborted && this.#activeGeneration === generation) {
@@ -682,6 +743,8 @@ export class BufferedTTSClient implements TTSClient {
   }
 
   async pause() {
+    // Ask the controller to abort synthesis and resume at the active sentence.
+    if (this.name === 'custom-tts') return false;
     if (!this.#isPlaying) return true;
     await this.#player.pauseContext();
     return true;
@@ -788,7 +851,7 @@ export class BufferedTTSClient implements TTSClient {
     sentences: { lang: string; text: string }[],
     signal?: AbortSignal,
   ): Promise<boolean> {
-    if (!this.provider.prefetch) return false;
+    if (this.name === 'custom-tts' || !this.provider.prefetch) return false;
     const reqs: SpeechSynthesisRequest[] = [];
     for (const { lang, text } of sentences) {
       const voice = await this.getVoiceIdFromLang(lang);
@@ -934,7 +997,7 @@ export class BufferedTTSClient implements TTSClient {
       // queue starts each session fresh, so its paragraph pause stays with the
       // controller.
       scheduledGaps: !(this.#player instanceof NativeAudioPlayer),
-      windowedPrefetch: !!this.provider.prefetch,
+      windowedPrefetch: this.name !== 'custom-tts' && !!this.provider.prefetch,
       preloadsAudio: true,
     };
   }

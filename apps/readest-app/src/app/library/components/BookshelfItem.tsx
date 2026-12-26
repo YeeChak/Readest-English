@@ -278,27 +278,6 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
           handleBookUpload(book);
         },
       },
-      share: {
-        text: _('Share Book'),
-        action: async () => {
-          // Bookshelf.tsx hosts the dialog; we dispatch and let it route
-          // unauthenticated users into the login flow first.
-          eventDispatcher.dispatch('show-share-dialog', { book });
-        },
-      },
-      offlineDownload: {
-        text: _('Download for Offline'),
-        action: async () => {
-          // The library page owns the premium gate (useAbsOfflineDownload).
-          eventDispatcher.dispatch('abs-offline-download', { book });
-        },
-      },
-      offlineRemove: {
-        text: _('Remove Offline Download'),
-        action: async () => {
-          eventDispatcher.dispatch('abs-offline-remove', { book });
-        },
-      },
       sendNearby: {
         text: _('Send to Nearby Device'),
         action: async () => {
@@ -315,7 +294,6 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
     };
     return getBookContextMenuItemIds(book, {
       localSend: isTauriAppPlatform() && isLocalSendEnabled(),
-      absOffline: isTauriAppPlatform(),
     }).map((id) => itemOptions[id]);
   };
 
@@ -551,14 +529,8 @@ const BookshelfItem: React.FC<BookshelfItemProps> = ({
           pressWasDragged.current = false;
         }}
       >
-        {/* A phone grid starts book cards at the top of their row (BookItem), so
-            a group card starts there too, level with the books beside it. */}
-        <div
-          className={clsx(
-            'flex h-full flex-col justify-end',
-            mode === 'grid' && 'max-sm:justify-start',
-          )}
-        >
+        {/* Groups and books share the same top edge, regardless of title length. */}
+        <div className={clsx('flex h-full flex-col', mode !== 'grid' && 'justify-end')}>
           {'format' in item ? (
             <BookItem
               mode={mode}

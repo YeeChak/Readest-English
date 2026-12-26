@@ -20,7 +20,6 @@ const INFERENCE_RULES: ReadonlyArray<{ mime: string; href: RegExp; title: RegExp
   { mime: 'application/vnd.amazon.ebook', href: /\.azw(?:[?#]|$)/i, title: /\bazw\b/i },
   { mime: 'application/x-mobipocket-ebook', href: /\.mobi(?:[?#]|$)/i, title: /\bmobi\b/i },
   { mime: 'application/pdf', href: /\.pdf(?:[?#]|$)/i, title: /\bpdf\b/i },
-  { mime: 'application/vnd.comicbook+zip', href: /\.cbz(?:[?#]|$)/i, title: /\bcbz\b/i },
   { mime: 'application/x-fictionbook+xml', href: /\.fb2(?:[?#]|$)/i, title: /\bfb2\b/i },
 ];
 
@@ -218,7 +217,7 @@ const isAdvancedEpub = (link: FormatLink, mediaType: string): boolean => {
 
 /**
  * Rank a link by how well Readest reads the format:
- * Advanced EPUB / EPUB3 > EPUB > MOBI/AZW/AZW3 > PDF/CBZ > other.
+ * Advanced EPUB / EPUB3 > EPUB > MOBI/AZW/AZW3 > PDF > other.
  */
 export const getFormatTier = (link: FormatLink): FormatTier => {
   const mediaType = getEffectiveMediaType(link);
@@ -232,7 +231,7 @@ export const getFormatTier = (link: FormatLink): FormatTier => {
   ) {
     return 2;
   }
-  if (MIMETYPES.PDF.includes(mediaType) || MIMETYPES.CBZ.includes(mediaType)) {
+  if (MIMETYPES.PDF.includes(mediaType)) {
     return 3;
   }
   return 4;

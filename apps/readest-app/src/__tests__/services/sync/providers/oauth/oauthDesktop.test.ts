@@ -69,28 +69,8 @@ describe('runDesktopDeepLinkOAuth', () => {
     expect(deps.spawnFreshBrowser).not.toHaveBeenCalled();
   });
 
-  test('passes a client secret from the config to the token exchange', async () => {
-    let onUrl!: (url: string) => void;
-    const deps = baseDeps({
-      subscribeRedirects: vi.fn(async (cb) => {
-        onUrl = cb;
-        return () => {};
-      }),
-      openDefaultBrowser: vi.fn(async (url) => {
-        const state = new URL(url).searchParams.get('state');
-        queueMicrotask(() => onUrl(`${REDIRECT}?code=CODE&state=${state}`));
-      }),
-    });
-    const fetchFn = vi.fn(async (_url: string, _init: RequestInit) => tokenJson());
-
-    await runDesktopDeepLinkOAuth({ ...CONFIG, clientSecret: 'secret' }, fetchFn, deps);
-
-    const form = new URLSearchParams(fetchFn.mock.calls[0]?.[1].body as string);
-    expect(form.get('client_secret')).toBe('secret');
-  });
-
   test('ignores another link on a shared scheme until its own redirect arrives', async () => {
-    const config = { ...CONFIG, redirectUri: 'readest://neodb-auth', redirectScheme: 'readest' };
+    const config = { ...CONFIG, redirectUri: 'readest://test-auth', redirectScheme: 'readest' };
     let onUrl!: (url: string) => void;
     const deps = baseDeps({
       subscribeRedirects: vi.fn(async (cb) => {
@@ -101,7 +81,7 @@ describe('runDesktopDeepLinkOAuth', () => {
         const state = new URL(url).searchParams.get('state');
         queueMicrotask(() => {
           onUrl('readest://book/abc');
-          onUrl(`readest://neodb-auth?code=CODE&state=${state}`);
+          onUrl(`readest://test-auth?code=CODE&state=${state}`);
         });
       }),
     });

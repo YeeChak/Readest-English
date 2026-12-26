@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.view.View
 import android.view.KeyEvent
 import android.view.RoundedCorner
@@ -37,10 +38,6 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Base64
 import android.view.PixelCopy
-import android.view.Gravity
-import android.widget.ImageView
-import android.widget.PopupWindow
-import android.graphics.drawable.ColorDrawable
 import android.webkit.WebView
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -77,6 +74,13 @@ import kotlinx.coroutines.*
 class AuthRequestArgs {
     var authUrl: String? = null
     var callbackUrl: String? = null
+}
+
+@InvokeArg
+class ListDirectoryFilesRequestArgs {
+    var uri: String = ""
+    var extensions: List<String>? = null
+    var maxDepth: Int = 4
 }
 
 @InvokeArg
@@ -209,16 +213,6 @@ class SetLookupAppArgs {
     var className: String? = null
 }
 
-@InvokeArg
-class FetchProductsRequestArgs {
-    val productIds: List<String>? = null
-}
-
-@InvokeArg
-class PurchaseProductRequestArgs {
-    val productId: String? = null
-}
-
 // One grid tile. Gson can't deserialize a union, so this holds the fields of
 // both kinds: a "book" uses hash..coverPath, a "group" uses id..coverPaths.
 @InvokeArg
@@ -286,25 +280,6 @@ class UpdateReadingWidgetRequestArgs {
     var tts: UpdateBookshelfWidgetTtsArgs? = null
 }
 
-data class ProductData(
-    val id: String,
-    val title: String,
-    val description: String,
-    val price: String,
-    val priceCurrencyCode: String?,
-    val priceAmountMicros: Long,
-    val productType: String
-)
-
-data class PurchaseData(
-    val productId: String,
-    val orderId: String,
-    val purchaseToken: String,
-    val purchaseDate: String,
-    val purchaseState: String,
-    val platform: String = "android"
-)
-
 interface KeyDownInterceptor {
     fun interceptVolumeKeys(enabled: Boolean)
     fun interceptBackKey(enabled: Boolean)
@@ -324,24 +299,17 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     private var webViewRef: WebView? = null
     // A recreated activity still has the intent that launched the app.
     private var launchIntentHandled = false
-    private val billingManager by lazy {
-        BillingManager(activity)
-    }
     // Scope for offloading blocking @Command I/O (file copy, package
     // install, font scan, dictionary lookup) off the plugin command thread.
     // Cancelled in onDestroy so in-flight work can't resolve into — or leak —
     // a dead Activity.
     private val pluginScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var pageCoverToken = 0
-    private val pageCovers = mutableMapOf<Int, Pair<PopupWindow, Bitmap>>()
+    private val pageCover = PageCoverOverlay(activity) { webViewRef }
 
     // Held while the LocalSend service runs so multicast discovery
     // announcements are delivered; most Android devices filter multicast
     // packets without it. Released in onDestroy.
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
-
-    // The in-app browser presented by `open_web_browser` (#5775); null when closed.
-    private var activeWebBrowser: WebBrowserController? = null
 
     private var sensorManager: SensorManager? = null
     private var ambientLightListening = false
@@ -395,12 +363,9 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
 
     override fun onDestroy() {
         nativePaper?.dispose(); nativePaper = null
-        pageCovers.values.forEach { (popup, bitmap) ->
-            popup.dismiss()
-            bitmap.recycle()
-        }
-        pageCovers.clear()
+        pageCover.dispose()
         stopAmbientLightUpdatesInternal()
+        OAuthLoopbackService.stop(activity)
         inputManager?.unregisterInputDeviceListener(gamepadInputListener)
         inputManager = null
         try {
@@ -430,6 +395,7 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         private var pendingFilePickerData: Intent? = null
         private var instance: NativeBridgePlugin? = null
         fun getInstance(): NativeBridgePlugin? = instance
+        fun isNativePaperDragging(): Boolean = instance?.nativePaper?.isNativePaperDragging() == true
         private var destroyedHandle: PluginHandle? = null
 
         /**
@@ -474,7 +440,6 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         webViewRef = webView
         webView.setOnTouchListener { _, event ->
             nativePaper?.touch(event)
-            penController.onViewTouch(event)
             false
         }
         super.load(webView)
@@ -497,7 +462,10 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     // Tauri declares Plugin.onResume but never registers the observer that calls it.
     private val lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityResumed(resumed: Activity) {
-            if (resumed === activity) releaseBrightnessOverride()
+            if (resumed === activity) {
+                releaseBrightnessOverride()
+                OAuthLoopbackService.stop(activity)
+            }
         }
 
         override fun onActivityCreated(a: Activity, b: Bundle?) {}
@@ -524,6 +492,7 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         // separately from any user-shared content.
         intent.data?.let { uri ->
             if (pendingAuthCallbackTarget?.matches(uri.toString()) == true) {
+                OAuthLoopbackService.stop(activity)
                 val result = JSObject().apply {
                     put("redirectUrl", uri.toString())
                 }
@@ -690,6 +659,7 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         Log.d("NativeBridgePlugin", "Launching OAuth URL: ${args.authUrl}")
         pendingInvoke = invoke
         pendingAuthCallbackTarget = callbackTarget
+        OAuthLoopbackService.start(activity)
         customTabsIntent.launchUrl(activity, uri)
     }
 
@@ -1282,111 +1252,6 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     }
 
     @Command
-    fun iap_is_available(invoke: Invoke) {
-        val isAvailable = billingManager.isBillingAvailable()
-        val result = JSObject()
-        result.put("available", isAvailable)
-        invoke.resolve(result)
-    }
-
-    @Command
-    fun iap_initialize(invoke: Invoke) {
-        billingManager.initialize { success ->
-            val result = JSObject()
-            result.put("success", success)
-            invoke.resolve(result)
-        }
-    }
-
-    @Command
-    fun iap_fetch_products(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(FetchProductsRequestArgs::class.java)
-            val productIds = args.productIds ?: emptyList()
-            if (productIds.isEmpty()) {
-                invoke.reject("Product IDs list is empty")
-                return
-            }
-
-            billingManager.fetchProducts(productIds) { products ->
-                val result = JSObject()
-                val productsArray = JSArray()
-                for (product in products) {
-                    val productObject = JSObject().apply {
-                        put("id", product.id)
-                        put("title", product.title)
-                        put("description", product.description)
-                        put("price", product.price)
-                        put("priceCurrencyCode", product.priceCurrencyCode)
-                        put("priceAmountMicros", product.priceAmountMicros)
-                        put("productType", product.productType)
-                    }
-                    productsArray.put(productObject)
-                }
-                result.put("products", productsArray)
-                invoke.resolve(result)
-            }
-        } catch (e: Exception) {
-            invoke.reject("Failed to parse fetch products arguments: ${e.message}")
-        }
-    }
-
-    @Command
-    fun iap_purchase_product(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(PurchaseProductRequestArgs::class.java)
-            val productId = args.productId ?: ""
-            if (productId.isEmpty()) {
-                invoke.reject("Product ID is empty")
-                return
-            }
-
-            billingManager.purchaseProduct(productId) { purchase ->
-                if (purchase != null) {
-                    val result = JSObject()
-                    val purchaseData = JSObject().apply {
-                        put("platform", purchase.platform)
-                        put("packageName", activity.packageName)
-                        put("productId", purchase.productId)
-                        put("orderId", purchase.orderId)
-                        put("purchaseToken", purchase.purchaseToken)
-                        put("purchaseDate", purchase.purchaseDate)
-                        put("purchaseState", purchase.purchaseState)
-                    }
-                    result.put("purchase", purchaseData)
-                    invoke.resolve(result)
-                } else {
-                    invoke.reject("Purchase failed or was cancelled")
-                }
-            }
-        } catch (e: Exception) {
-            invoke.reject("Failed to parse purchase arguments: ${e.message}")
-        }
-    }
-
-    @Command
-    fun iap_restore_purchases(invoke: Invoke) {
-        billingManager.restorePurchases { purchases ->
-            val result = JSObject()
-            val purchasesArray = JSArray()
-            for (purchase in purchases) {
-                val purchaseObject = JSObject().apply {
-                    put("platform", purchase.platform)
-                    put("packageName", activity.packageName)
-                    put("productId", purchase.productId)
-                    put("orderId", purchase.orderId)
-                    put("purchaseToken", purchase.purchaseToken)
-                    put("purchaseDate", purchase.purchaseDate)
-                    put("purchaseState", purchase.purchaseState)
-                }
-                purchasesArray.put(purchaseObject)
-            }
-            result.put("purchases", purchasesArray)
-            invoke.resolve(result)
-        }
-    }
-
-    @Command
     fun get_external_sdcard_path(invoke: Invoke) {
         val result = JSObject()
         val externalDirs = activity.getExternalFilesDirs(null)
@@ -1531,6 +1396,63 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
             invoke.resolve(result)
             pendingFolderPickerInvoke = null
         }
+    }
+
+    @Command
+    fun list_directory_files(invoke: Invoke) {
+        val args = invoke.parseArgs(ListDirectoryFilesRequestArgs::class.java)
+        pluginScope.launch {
+            try {
+                val files = withContext(Dispatchers.IO) { listDirectoryFiles(args) }
+                if (isActive) invoke.resolve(JSObject().apply { put("files", files) })
+            } catch (e: Exception) {
+                if (isActive) invoke.reject(e.message ?: "Failed to list directory files")
+            }
+        }
+    }
+
+    private fun listDirectoryFiles(args: ListDirectoryFilesRequestArgs): JSArray {
+        val treeUri = Uri.parse(args.uri)
+        val extensions = args.extensions.orEmpty().map { it.lowercase() }.toSet()
+        val maxDepth = args.maxDepth.coerceIn(1, 8)
+        val projection = arrayOf(
+            Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE
+        )
+        val files = JSArray()
+        fun walk(parentId: String, relativeDir: String, depth: Int) {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+            val cursor = activity.contentResolver.query(children, projection, null, null, null)
+                ?: throw IOException("Failed to read directory: $relativeDir")
+            cursor.use {
+                val idColumn = it.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
+                val nameColumn = it.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
+                val typeColumn = it.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
+                val sizeColumn = it.getColumnIndex(Document.COLUMN_SIZE)
+                while (it.moveToNext()) {
+                    val name = it.getString(nameColumn) ?: continue
+                    if (name.startsWith(".")) continue
+                    val docId = it.getString(idColumn) ?: continue
+                    if (it.getString(typeColumn) == Document.MIME_TYPE_DIR) {
+                        if (depth < maxDepth) {
+                            walk(docId, if (relativeDir.isEmpty()) name else "$relativeDir/$name", depth + 1)
+                        }
+                        continue
+                    }
+                    if (extensions.isNotEmpty() && name.substringAfterLast('.', "").lowercase() !in extensions) continue
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val size = if (sizeColumn < 0 || it.isNull(sizeColumn)) 0L else it.getLong(sizeColumn)
+                    files.put(JSObject().apply {
+                        put("uri", uri.toString())
+                        put("name", name)
+                        put("relativeDir", relativeDir)
+                        put("size", size.coerceAtLeast(0L))
+                    })
+                }
+            }
+        }
+        walk(DocumentsContract.getTreeDocumentId(treeUri), "", 1)
+        return files
     }
 
     fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -2328,122 +2250,6 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     }
 
     /**
-     * Open a full-screen `WebView` at the supplied URL, capture
-     * `document.documentElement.outerHTML` once the page settles, and
-     * resolve with `{ html }`. Implements the Android half of the
-     * `clip_url` command — see `clip_url.rs` for the desktop half and
-     * `ClipUrlController.kt` for the actual lifecycle.
-     */
-    @Command
-    fun clip_url(invoke: Invoke) {
-        val args = try {
-            invoke.parseArgs(ClipUrlArgs::class.java)
-        } catch (e: Exception) {
-            invoke.reject(e.message ?: "Invalid clip_url args")
-            return
-        }
-        val controller = ClipUrlController(activity, args) { result ->
-            when (result) {
-                is ClipUrlResult.Success -> {
-                    val ret = JSObject()
-                    ret.put("html", result.html)
-                    invoke.resolve(ret)
-                }
-                is ClipUrlResult.Failure -> invoke.reject(result.message)
-            }
-        }
-        controller.show()
-    }
-
-    /**
-     * Present the in-app browser (#5775). Resolves `{ openBookHash? }` when
-     * the user closes it; downloads are emitted as `web-browser-download`
-     * plugin events while it is open (queued if JS has not registered yet).
-     */
-    @Command
-    fun open_web_browser(invoke: Invoke) {
-        val args = try {
-            invoke.parseArgs(WebBrowserArgs::class.java)
-        } catch (e: Exception) {
-            invoke.reject(e.message ?: "Invalid open_web_browser args")
-            return
-        }
-        val controller = WebBrowserController(
-            activity,
-            args,
-            onDownload = { event ->
-                val payload = JSObject()
-                payload.put("url", event.url)
-                payload.put("path", event.path)
-                payload.put("filename", event.filename)
-                payload.put("success", event.success)
-                event.error?.let { payload.put("error", it) }
-                emitOrQueue("web-browser-download", payload)
-            },
-            completion = { hash, page, image ->
-                activeWebBrowser = null
-                val ret = JSObject()
-                if (hash != null) ret.put("openBookHash", hash)
-                if (page != null) {
-                    val captured = JSObject()
-                    captured.put("url", page.url)
-                    captured.put("html", page.html)
-                    ret.put("page", captured)
-                }
-                if (image != null) {
-                    val selected = JSObject()
-                    selected.put("url", image.url)
-                    selected.put("pageUrl", image.pageUrl)
-                    ret.put("image", selected)
-                }
-                invoke.resolve(ret)
-            },
-        )
-        activeWebBrowser = controller
-        controller.show()
-    }
-
-    /** Called only from Rust. The WebView owns cookie scoping, HttpOnly and persistence. */
-    @Command
-    fun web_browser_cookies(invoke: Invoke) {
-        val args = invoke.parseArgs(WebBrowserCookiesArgs::class.java)
-        activity.runOnUiThread {
-            val manager = android.webkit.CookieManager.getInstance()
-            val updates = args.setCookies ?: emptyArray()
-            fun resolve() {
-                val result = JSObject()
-                result.put("cookies", manager.getCookie(args.url) ?: "")
-                invoke.resolve(result)
-            }
-            if (updates.isEmpty()) resolve()
-            else {
-                var pending = updates.size
-                updates.forEach { cookie ->
-                    manager.setCookie(args.url, cookie) {
-                        pending--
-                        if (pending == 0) resolve()
-                    }
-                }
-            }
-        }
-    }
-
-    /** Push an import status into the open browser's banner. */
-    @Command
-    fun set_web_browser_status(invoke: Invoke) {
-        val args = try {
-            invoke.parseArgs(WebBrowserStatusArgs::class.java)
-        } catch (e: Exception) {
-            invoke.reject(e.message ?: "Invalid set_web_browser_status args")
-            return
-        }
-        activity.runOnUiThread {
-            activeWebBrowser?.setStatus(args.state ?: "", args.filename ?: "", args.bookHash)
-        }
-        invoke.resolve()
-    }
-
-    /**
      * Trigger a deep e-ink full screen refresh (GC16 waveform) to clear
      * ghosting. Driven by the page-turner "Refresh Page" action on e-ink
      * Android devices. Runs on the UI thread against the window's decor view;
@@ -2631,182 +2437,11 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         }
     }
 
-    /** A separate window freezes the visible page while PixelCopy reads the
-     * activity window underneath. A View overlay would be captured again. */
     @Command
-    fun cover_webview_region(invoke: Invoke) {
-        val args = invoke.parseArgs(CaptureWebviewRegionArgs::class.java)
-        activity.runOnUiThread {
-            val webView = webViewRef
-            if (webView == null || activity.isFinishing || activity.isDestroyed) {
-                invoke.reject("WebView not available")
-                return@runOnUiThread
-            }
-            val (x, y, width, height) = webViewRegion(args.x, args.y, args.width, args.height,
-                webView.resources.displayMetrics.density, webView.width, webView.height)
-            val location = IntArray(2)
-            webView.getLocationInWindow(location)
-            val left = location[0] + x
-            val top = location[1] + y
-            if (width <= 0 || height <= 0) {
-                invoke.reject("Empty cover region")
-                return@runOnUiThread
-            }
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            try {
-                PixelCopy.request(activity.window, Rect(left, top, left + width, top + height),
-                    bitmap, { result ->
-                        if (result != PixelCopy.SUCCESS || activity.isFinishing || activity.isDestroyed) {
-                            bitmap.recycle()
-                            invoke.reject("Page cover capture failed: $result")
-                            return@request
-                        }
-                        try {
-                            val image = ImageView(activity).apply {
-                                setImageBitmap(bitmap)
-                                scaleType = ImageView.ScaleType.FIT_XY
-                            }
-                            val popup = PopupWindow(image, width, height, false).apply {
-                                animationStyle = 0
-                                enterTransition = null
-                                exitTransition = null
-                                isTouchable = false
-                                isClippingEnabled = false
-                                // Stay under the keyboard: Android drops IME touches that pass through this window (#7171).
-                                inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
-                                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-                                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                                if (Build.VERSION.SDK_INT >= 29) setIsLaidOutInScreen(true)
-                            }
-                            val screen = IntArray(2)
-                            webView.getLocationOnScreen(screen)
-                            popup.showAtLocation(webView, Gravity.TOP or Gravity.LEFT,
-                                screen[0] + x, screen[1] + y)
-                            val token = ++pageCoverToken
-                            pageCovers[token] = Pair(popup, bitmap)
-                            // Resolve after the popup's first draw, before JS
-                            // removes its covering canvas for the next capture.
-                            image.postOnAnimation { image.postOnAnimation {
-                                invoke.resolve(JSObject().put("token", token))
-                            } }
-                        } catch (error: Exception) {
-                            bitmap.recycle()
-                            invoke.reject("Cannot cover page: ${error.message}")
-                        }
-                    }, Handler(Looper.getMainLooper()))
-            } catch (error: IllegalArgumentException) {
-                bitmap.recycle()
-                invoke.reject("Cover region out of bounds: ${error.message}")
-            }
-        }
-    }
+    fun cover_webview_region(invoke: Invoke) = pageCover.cover(invoke)
 
     @Command
-    fun uncover_webview_region(invoke: Invoke) {
-        val args = invoke.parseArgs(UncoverWebviewRegionArgs::class.java)
-        activity.runOnUiThread {
-            pageCovers.remove(args.token)?.let { (popup, bitmap) ->
-                popup.dismiss()
-                bitmap.recycle()
-            }
-            invoke.resolve()
-        }
-    }
-
-    // Handwriting (issue #3673). Vendor stylus SDKs stay behind
-    // PenInputController; see PenInputController.kt.
-    private val penController: PenInputController by lazy { PenInputControllerFactory.create() }
-
-    @Command
-    fun query_pen_capabilities(invoke: Invoke) {
-        val ret = JSObject()
-        ret.put("isBoox", penController.isBooxDevice())
-        ret.put("rawDrawing", penController.canRawDraw())
-        invoke.resolve(ret)
-    }
-
-    @InvokeArg
-    class StartRawDrawingArgs {
-        var left: Double = 0.0
-        var top: Double = 0.0
-        var width: Double = 0.0
-        var height: Double = 0.0
-        var strokeWidth: Double = 1.0
-        var strokeColor: String = "#000000"
-        var marker: Boolean = false
-        var erasing: Boolean = false
-        var excludes: List<PenRectArgs> = emptyList()
-    }
-
-    @InvokeArg
-    class PenRectArgs {
-        var left: Double = 0.0
-        var top: Double = 0.0
-        var width: Double = 0.0
-        var height: Double = 0.0
-    }
-
-    /** Region and stroke width arrive in CSS px; the pen SDK works in view px. */
-    @Command
-    fun start_raw_drawing(invoke: Invoke) {
-        val args = invoke.parseArgs(StartRawDrawingArgs::class.java)
-        val webView = webViewRef ?: return invoke.reject("WebView not ready")
-        val density = webView.resources.displayMetrics.density
-        val color = try {
-            android.graphics.Color.parseColor(args.strokeColor)
-        } catch (_: IllegalArgumentException) {
-            android.graphics.Color.BLACK
-        }
-        activity.runOnUiThread {
-            penController.start(
-                webView,
-                PenRegion(
-                    (args.left * density).toFloat(),
-                    (args.top * density).toFloat(),
-                    (args.width * density).toFloat(),
-                    (args.height * density).toFloat(),
-                ),
-                PenStyle(
-                    widthPx = (args.strokeWidth * density).toFloat(),
-                    color = color,
-                    marker = args.marker,
-                    erasing = args.erasing,
-                    excludes = args.excludes.map {
-                        PenRegion(
-                            (it.left * density).toFloat(),
-                            (it.top * density).toFloat(),
-                            (it.width * density).toFloat(),
-                            (it.height * density).toFloat(),
-                        )
-                    },
-                ),
-            ) { points, kind -> emitPenBatch(points, kind, density) }
-            invoke.resolve()
-        }
-    }
-
-    @Command
-    fun stop_raw_drawing(invoke: Invoke) {
-        activity.runOnUiThread {
-            penController.stop()
-            invoke.resolve()
-        }
-    }
-
-    private fun emitPenBatch(points: List<PenPoint>, kind: PenEventKind, density: Float) {
-        val arr = JSArray()
-        for (p in points) {
-            val o = JSObject()
-            o.put("x", p.x / density)
-            o.put("y", p.y / density)
-            o.put("pressure", p.pressure)
-            arr.put(o)
-        }
-        val payload = JSObject()
-        payload.put("kind", kind.name)
-        payload.put("points", arr)
-        triggerEvent("pen-stroke-batch", payload)
-    }
+    fun uncover_webview_region(invoke: Invoke) = pageCover.uncover(invoke)
 }
 
 @app.tauri.annotation.InvokeArg
@@ -2823,10 +2458,4 @@ class SecureItemSetArgs {
 @app.tauri.annotation.InvokeArg
 class SecureItemGetArgs {
     lateinit var key: String
-}
-
-@InvokeArg
-class WebBrowserCookiesArgs {
-    lateinit var url: String
-    var setCookies: Array<String>? = null
 }

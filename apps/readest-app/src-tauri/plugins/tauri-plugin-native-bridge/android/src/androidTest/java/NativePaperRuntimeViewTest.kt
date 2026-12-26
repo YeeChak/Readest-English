@@ -76,8 +76,11 @@ class NativePaperRuntimeViewTest {
 
     // Renders the same curl poses with the GL mesh and with the production CURL_SHADER:
     // geometry, back tint and fold shade must match pixel for pixel, short of filtering.
-    @Test fun runtimeCurlDrawsWhatTheGlCurlDraws() {
-        val w = 360; val h = 640
+    @Test fun runtimeCurlDrawsWhatTheGlCurlDraws() = compareCurl(360, 640, 1)
+
+    @Test fun runtimeSpreadDrawsWhatTheGlCurlDraws() = compareCurl(640, 360, 2)
+
+    private fun compareCurl(w: Int, h: Int, columns: Int) {
         fun page(next: Boolean) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
             setPixels(IntArray(w * h) { i ->
                 val x = i % w; val y = i / w
@@ -106,7 +109,7 @@ class NativePaperRuntimeViewTest {
             }
             for (mirrored in listOf(false, true)) for (p in listOf(0.2f, 0.45f, 0.7f)) for (y in listOf(0.2f, 0.8f)) {
                 for (surface in surfaces) await { done ->
-                    surface.scene("current", "next", true, mirrored, p, y, 1) { e ->
+                    surface.scene("current", "next", true, mirrored, p, y, columns) { e ->
                         if (e != null) done(e) else surface.drawPresented(p, y, done)
                     }
                 }
@@ -126,7 +129,7 @@ class NativePaperRuntimeViewTest {
                     if (d > 64) far++
                     if (diff(gl[i], flat[i]) > 16) curled++
                 }
-                val pose = "p=$p y=$y mirrored=$mirrored"
+                val pose = "columns=$columns p=$p y=$y mirrored=$mirrored"
                 Log.i("PaperParity", "$pose near=$near far=$far curled=$curled of ${w * h}")
                 assertTrue("$pose shows a curl", curled > w * h / 50)
                 assertTrue("$pose: $far pixels differ by more than 64/255", far < w * h / 1000)

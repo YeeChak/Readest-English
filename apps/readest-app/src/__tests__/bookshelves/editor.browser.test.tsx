@@ -1,3 +1,4 @@
+import { setFeatureEnabled } from '@/services/features/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { page, userEvent } from 'vitest/browser';
@@ -20,10 +21,6 @@ vi.mock('@/hooks/useTranslation', () => ({
     s.replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(values?.[key] ?? '')),
 }));
 vi.mock('@/services/bookshelves/persistence', () => ({ saveBookshelfDraft: saveDraft }));
-vi.mock('@/store/absServerStore', () => ({
-  useABSServerStore: () => [],
-  isAbsBookOrphaned: () => false,
-}));
 vi.mock('@/store/themeStore', () => ({
   useThemeStore: () => ({
     systemUIVisible: false,
@@ -951,3 +948,5 @@ describe('bookshelf editor responsive layout', () => {
     });
   }
 });
+
+setFeatureEnabled('calibreMetadata', true);

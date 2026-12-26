@@ -3,6 +3,7 @@ package com.readest.native_bridge
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorSpace
@@ -24,11 +25,14 @@ import android.util.Log
 import android.view.View
 import androidx.annotation.RequiresApi
 import java.nio.ShortBuffer
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
- * Single-column Curl and Page Flip drawn by AGSL in the popup's own HWUI frames:
+ * Curl and single-column Page Flip drawn by AGSL in the popup's own HWUI frames:
  * no GL thread, no SurfaceTexture queue and no cross-thread presentation. It draws
- * what [NativePaperView] draws for one column, from the same mesh and flip model.
+ * what [NativePaperView] draws, from the same mesh and flip model.
  */
 @RequiresApi(33)
 internal class NativePaperRuntimeView(context: Context) : View(context), PaperSurface {
@@ -46,10 +50,12 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
         }
         private var fitW = bitmap.width
         private var fitH = bitmap.height
+        private val scale = Matrix()
         fun fit(w: Int, h: Int) {
             if (fitW == w && fitH == h) return
             fitW = w; fitH = h
-            shader.setLocalMatrix(Matrix().apply { setScale(w.toFloat() / bitmap.width, h.toFloat() / bitmap.height) })
+            scale.setScale(w.toFloat() / bitmap.width, h.toFloat() / bitmap.height)
+            shader.setLocalMatrix(scale)
         }
     }
 
@@ -57,22 +63,33 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     private var uploads: Handler? = null
     @Volatile private var disposed = false
     private val pages = LinkedHashMap<String, Page>()
+    private val maxPages = maxResidentPages(context)
     private val curlShader = compile(CURL_SHADER)
     private val flipShader = compile(FLIP_SHADER)
-    private val curlPaint = Paint().apply { shader = curlShader }
-    private val flipPaint = Paint().apply { shader = flipShader }
-    private val flatPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // The opaque page and shader rectangles tile the frame at integer pixel boundaries.
+    private val curlPaint = Paint(0).apply { shader = curlShader; blendMode = BlendMode.SRC }
+    private val flipPaint = Paint(0).apply { shader = flipShader; blendMode = BlendMode.SRC }
+    private val flatPaint = Paint(0).apply { isDither = false; blendMode = BlendMode.SRC }
+    private val scaledPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.SRC }
     private val bounds = Rect()
+    private val strip = Rect()
+    private val curl = CylindricalCurlMath.Params()
+    private val band = FloatArray(2)
     private val flipFrame = FloatArray(PageFlipModel.FRAME_SIZE)
     private var flipMode = false
     private var lutDirty = false
     private var lutHalves = ShortArray(0)
+    private var lutBuffer: ShortBuffer? = null
+    // Both pages and their fitted matrices stay fixed within a turn.
+    // Only the pose (or the flip LUT) changes at display refresh rate.
+    private var boundShader: RuntimeShader? = null
     private var lut: Bitmap? = null
     private var lutShader: BitmapShader? = null
     private var current: String? = null
     private var destination: String? = null
     private var forward = true
     private var rtl = false
+    private var columns = 1
     private var progress = 0f
     private var grabY = 0.5f
     private var presentation = 0L
@@ -82,8 +99,9 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
         if (isUsable) warmUp()
     }
 
-    /** Promote the capture to a GPU-only bitmap off the UI thread, freeing its CPU copy, and keep at most three pages. */
-    override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, done: (Boolean, List<String>, Exception?) -> Unit) {
+    /** Promote the capture off the UI thread. A failed promotion leaves the CPU bitmap with the page. */
+    override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit,
+                        done: (Boolean, List<String>, Exception?) -> Unit) {
         val worker = uploads ?: HandlerThread("ReadestPaperUpload", Process.THREAD_PRIORITY_DISPLAY)
             .apply { start() }.let { Handler(it.looper) }.also { uploads = it }
         worker.post read@{
@@ -91,17 +109,23 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             // one too small to read instead of ending the app.
             val paperColor = try { if (valid()) bitmap.getPixel(2, 2) else null } catch (error: Exception) { error }
             if (paperColor !is Int) {
-                bitmap.recycle()
+                release(bitmap)
                 main.post { done(false, pages.keys.toList(), paperColor as Exception?) }
                 return@read
             }
+            bitmap.setHasAlpha(false)
             val stored = runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }.getOrNull() ?: bitmap
-            if (stored !== bitmap) bitmap.recycle()
+            if (stored !== bitmap) release(bitmap)
             main.post commit@{
-                if (disposed || !valid()) { stored.recycle(); done(false, pages.keys.toList(), null); return@commit }
+                if (disposed || !valid()) {
+                    if (stored === bitmap) release(bitmap) else stored.recycle()
+                    done(false, pages.keys.toList(), null)
+                    return@commit
+                }
                 pages.remove(key)?.let { recycleLater(it) }
                 pages[key] = Page(stored, paperColor)
-                while (pages.size > 3) {
+                if (key == current || key == destination) boundShader = null
+                while (pages.size > maxPages) {
                     val oldest = pages.keys.firstOrNull { it != current && it != destination } ?: break
                     recycleLater(pages.remove(oldest)!!)
                 }
@@ -119,6 +143,8 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             done(IllegalStateException("Native page textures are not ready")); return
         }
         current = from; destination = to; forward = forwards; rtl = mirrored
+        columns = spreadColumns
+        boundShader = null
         draw(p, y)
         done(null)
     }
@@ -137,7 +163,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     override fun drawPresented(p: Float, y: Float, done: (Exception?) -> Unit) {
         val token = ++presentation
         draw(p, y)
-        viewTreeObserver.registerFrameCommitCallback { main.post { if (presentation == token) done(null) } }
+        viewTreeObserver.registerFrameCommitCallback { if (presentation == token) done(null) }
     }
 
     override fun discardPresentation() { presentation++ }
@@ -160,42 +186,74 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
         current = null; destination = null
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        boundShader = null
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width; val h = height
+        if (w <= 0 || h <= 0) return
         val base = pages[(if (forward) destination else current) ?: return] ?: return
         val sheet = pages[(if (forward) current else destination) ?: return] ?: return
         base.fit(w, h); sheet.fit(w, h)
         if (flipMode) return drawFlip(canvas, base, sheet, w, h)
         val pose = if (forward) progress else 1f - progress
         bounds.set(0, 0, w, h)
-        if (pose <= 0f) return canvas.drawBitmap(sheet.bitmap, null, bounds, flatPaint)
-        if (pose >= 1f) return canvas.drawBitmap(base.bitmap, null, bounds, flatPaint)
-        val curl = CylindricalCurlMath.params(w.toFloat(), pose, grabY)
+        if (pose <= 0f) return drawFlat(canvas, sheet.bitmap, 0, w, 0, h)
+        if (pose >= 0.9999f) return drawFlat(canvas, base.bitmap, 0, w, 0, h)
+        val wf = w.toFloat(); val hf = h.toFloat()
+        CylindricalCurlMath.params(wf, pose, grabY, columns, curl)
         curlShader!!.apply {
-            setInputShader("uFront", sheet.shader)
-            setInputShader("uBack", base.shader)
-            setFloatUniform("uSize", w.toFloat(), h.toFloat())
-            setFloatUniform("uMirror", if (rtl) 1f else 0f)
-            setFloatUniform("uFold", curl.fold)
-            setFloatUniform("uNormal", curl.nx, curl.ny)
-            setFloatUniform("uRadius", curl.radius)
-            setFloatUniform("uArcLen", curl.arcLen)
-            setFloatUniform("uFlat", curl.flat)
-            setFloatUniform("uRoll", CylindricalCurlMath.ROLL)
+            val bind = boundShader !== this
+            if (bind) {
+                setInputShader("uFront", sheet.shader)
+                setInputShader("uBack", base.shader)
+            }
+            setCurlPose(wf, hf, curl, columns, rtl, bind)
+            boundShader = this
         }
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), curlPaint)
+        val strips = if (abs(curl.ny) > 0.01f) STRIP_COUNT else 1
+        val leftPage = if (rtl) base.bitmap else sheet.bitmap
+        val rightPage = if (rtl) sheet.bitmap else base.bitmap
+        for (i in 0 until strips) {
+            val top = i * h / strips
+            val bottom = (i + 1) * h / strips
+            CylindricalCurlMath.fillActiveBand(wf, hf, top.toFloat(), bottom.toFloat(), curl, columns >= 2, band)
+            val left = floor(if (rtl) wf - band[1] else band[0]).toInt()
+            val right = ceil(if (rtl) wf - band[0] else band[1]).toInt()
+            if (left > 0) drawFlat(canvas, leftPage, 0, left, top, bottom)
+            if (right < w) drawFlat(canvas, rightPage, right, w, top, bottom)
+            if (left < right) canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), curlPaint)
+        }
+    }
+
+    private fun drawFlat(canvas: Canvas, bitmap: Bitmap, left: Int, right: Int, top: Int, bottom: Int) {
+        strip.set(left, top, right, bottom)
+        if (bitmap.width == bounds.right && bitmap.height == bounds.bottom) {
+            canvas.drawBitmap(bitmap, strip, strip, flatPaint)
+        } else {
+            // Keep Page.fit's full-page transform. Rounding a fractional source edge shifts text.
+            val save = canvas.save()
+            canvas.clipRect(strip)
+            canvas.drawBitmap(bitmap, null, bounds, scaledPaint)
+            canvas.restoreToCount(save)
+        }
     }
 
     private fun drawFlip(canvas: Canvas, base: Page, sheet: Page, w: Int, h: Int) {
         if (lut?.width != w) {
             lut = Bitmap.createBitmap(w, 2, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))
             lutHalves = ShortArray(w * 2 * 4)
+            lutBuffer = ShortBuffer.wrap(lutHalves)
             lutDirty = true
         }
         val table = lut!!
         if (lutDirty) {
             PageFlipLut.fill(flipFrame, lutHalves, w)
-            table.copyPixelsFromBuffer(ShortBuffer.wrap(lutHalves))
+            val buffer = lutBuffer!!
+            buffer.rewind()
+            table.copyPixelsFromBuffer(buffer)
             // A shader made before the copy would keep sampling the old pixels.
             lutShader = BitmapShader(table, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                 filterMode = BitmapShader.FILTER_MODE_NEAREST
@@ -203,19 +261,43 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             lutDirty = false
         }
         flipShader!!.apply {
-            setInputShader("uFront", sheet.shader)
-            setInputShader("uBack", base.shader)
+            if (boundShader !== this) {
+                setInputShader("uFront", sheet.shader)
+                setInputShader("uBack", base.shader)
+                setFloatUniform("uSize", w.toFloat(), h.toFloat())
+                setFloatUniform("uMirror", if (rtl) 1f else 0f)
+                setColorUniform("uPaper", sheet.paperColor)
+                boundShader = this
+            }
             // Raw samples: the table holds numbers, not colours.
             setInputBuffer("uLut", lutShader!!)
-            setFloatUniform("uSize", w.toFloat(), h.toFloat())
-            setFloatUniform("uMirror", if (rtl) 1f else 0f)
-            setColorUniform("uPaper", sheet.paperColor)
         }
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flipPaint)
     }
 
     companion object {
+        private const val STRIP_COUNT = 16
         @Volatile private var warmed = false
+
+        private fun RuntimeShader.setCurlPose(w: Float, h: Float, curl: CylindricalCurlMath.Params,
+                                              columns: Int, rtl: Boolean, bind: Boolean = true) {
+            if (bind) {
+                setFloatUniform("uSize", w, h)
+                setFloatUniform("uMirror", if (rtl) 1f else 0f)
+                setFloatUniform("uSpread", if (columns >= 2) 1f else 0f)
+                setFloatUniform("uOrigin", curl.origin)
+                setFloatUniform("uRoll", CylindricalCurlMath.ROLL)
+                setFloatUniform("uTrig", CylindricalCurlMath.COS_ROLL, CylindricalCurlMath.SIN_ROLL)
+                setFloatUniform("uPerspective", 2f / (7f * w))
+            }
+            setFloatUniform("uFold", curl.fold)
+            setFloatUniform("uNormal", curl.nx, curl.ny)
+            setFloatUniform("uRadius", curl.radius)
+            setFloatUniform("uFlat", curl.flat)
+            setFloatUniform("uRollLimit", CylindricalCurlMath.projectedRollLimit(w, h, curl))
+            setFloatUniform("uFlap", curl.radius * (1f - CylindricalCurlMath.COS_ROLL), curl.flat + curl.radius * CylindricalCurlMath.SIN_ROLL,
+                curl.flat + curl.arcLen, 1f / maxOf(curl.arcLen, 1e-6f))
+        }
 
         private fun compile(source: String) = runCatching { RuntimeShader(source) }
             .onFailure { Log.w("ReadestPaper", "RuntimeShader unavailable: ${it.message}") }.getOrNull()
@@ -237,8 +319,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
                     val table = Bitmap.createBitmap(1, 2, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))
                     val curl = RuntimeShader(CURL_SHADER).apply {
                         setInputShader("uFront", page); setInputShader("uBack", page)
-                        setFloatUniform("uSize", 1f, 1f); setFloatUniform("uNormal", 1f, 0f)
-                        setFloatUniform("uRadius", 0.2f); setFloatUniform("uArcLen", 0.6f); setFloatUniform("uRoll", CylindricalCurlMath.ROLL)
+                        setCurlPose(1f, 1f, CylindricalCurlMath.params(1f, 0.5f, 0.5f, 2), 2, false)
                     }
                     val flip = RuntimeShader(FLIP_SHADER).apply {
                         setInputShader("uFront", page); setInputShader("uBack", page)
@@ -275,24 +356,39 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             uniform shader uBack;
             uniform float2 uSize;
             uniform float uMirror;
+            uniform float uSpread;
+            uniform float uOrigin;
             uniform float uFold;
             uniform float2 uNormal;
             uniform float uRadius;
-            uniform float uArcLen;
             uniform float uFlat;
             uniform float uRoll;
+            uniform float2 uTrig;
+            uniform float uPerspective;
+            uniform float uRollLimit;
+            uniform float4 uFlap; // zEnd, rollX, flatPlusArc, invArcLen
 
-            float pageSdf(float2 q) {
-                return min(min(q.x, uSize.x - q.x), min(q.y, uSize.y - q.y));
+            float leafSdf(float2 q) {
+                return min(min(q.x - uOrigin, uSize.x - q.x), min(q.y, uSize.y - q.y));
             }
 
-            half3 sampleSheet(float2 q) {
-                return uFront.eval(clamp(float2(uMirror > 0.5 ? uSize.x - q.x : q.x, q.y), float2(0.0), uSize)).rgb;
+            half3 flatBase(float2 fragCoord, float x, float d0) {
+                if ((uSpread > 0.5 && x <= uOrigin) || (x >= uOrigin && d0 <= uFlat)) {
+                    return uFront.eval(fragCoord).rgb;
+                }
+                return uBack.eval(fragCoord).rgb;
             }
 
             half3 shadePaper(float2 q, float shade, float back, float z) {
-                half3 rgb = sampleSheet(q);
-                rgb = mix(rgb, mix(half3(0.5), rgb, half(0.6)), half(back));
+                half3 rgb;
+                if (uSpread > 0.5 && back > 0.5) {
+                    float2 uv = float2(uMirror > 0.5 ? q.x : uSize.x - q.x, q.y);
+                    rgb = uBack.eval(clamp(uv, float2(0.0), uSize)).rgb;
+                } else {
+                    float2 uv = float2(uMirror > 0.5 ? uSize.x - q.x : q.x, q.y);
+                    rgb = uFront.eval(clamp(uv, float2(0.0), uSize)).rgb;
+                    rgb = mix(rgb, mix(half3(0.5), rgb, half(0.6)), half(back));
+                }
                 rgb = mix(rgb, half3(0.5), half(shade));
                 if (z > 10.0) {
                     float2 edge = min(q, uSize - q) * 0.5;
@@ -301,25 +397,53 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
                 return rgb;
             }
 
-            half3 rollLayer(half3 color, float2 P, float2 V, float D0, float vd, float z, float back, float sil) {
+            // Only fractional edge coverage needs another layer behind it.
+            bool composite(inout half3 accum, inout float remain, half3 rgb, float mask) {
+                if (mask >= 0.999) {
+                    accum += half(remain) * rgb;
+                    return true;
+                }
+                accum += half(remain * mask) * rgb;
+                remain *= 1.0 - mask;
+                return remain <= 0.001;
+            }
+
+            bool rollLayer(inout half3 accum, inout float remain, float2 P, float2 V,
+                           float D0, float vd, float z, float back, float sil) {
                 float D = D0 + z * vd;
                 float phi = atan(D, uRadius - z);
-                if (phi < 0.0 || phi > uRoll) return color;
+                if (phi < 0.0 || phi > uRoll) return false;
                 float s = uFlat + uRadius * phi;
                 float2 q = P + z * V + uNormal * (s - uFlat - D);
-                float mask = clamp(pageSdf(q) + 0.5, 0.0, 1.0) * sil;
-                if (mask <= 0.0) return color;
-                float shade = max(0.0, 0.25 - abs(0.25 - min(s / uArcLen, 1.0) * 0.5));
-                return mix(color, shadePaper(q, shade, back, z), half(mask));
+                float mask = clamp(leafSdf(q) + 0.5, 0.0, 1.0) * sil;
+                if (mask <= 0.0) return false;
+                float shade = max(0.0, 0.25 - abs(0.25 - min(s * uFlap.w, 1.0) * 0.5));
+                return composite(accum, remain, shadePaper(q, shade, back, z), mask);
             }
 
             half4 main(float2 fragCoord) {
                 float2 P = float2(uMirror > 0.5 ? uSize.x - fragCoord.x : fragCoord.x, fragCoord.y);
-                float2 V = 2.0 / (7.0 * uSize.x) * float2(uSize.x * 0.5 - P.x, uSize.y - P.y);
                 float d0 = dot(P - float2(uFold, uSize.y * 0.5), uNormal);
+                if (uSpread > 0.5 && uRadius < 0.0001) {
+                    float2 q = P - 2.0 * d0 * uNormal;
+                    if (leafSdf(q) > -0.5) return half4(shadePaper(q, 0.0, 1.0, 0.0), 1.0);
+                    return half4(flatBase(fragCoord, P.x, d0), 1.0);
+                }
+
+                if (d0 > uRollLimit) return half4(flatBase(fragCoord, P.x, d0), 1.0);
+                half3 accum = half3(0.0);
+                float remain = 1.0;
+                float2 V = uPerspective * float2(uSize.x * 0.5 - P.x, uSize.y - P.y);
                 float vd = dot(V, uNormal);
-                half3 color = uBack.eval(fragCoord).rgb;
-                if (d0 <= uFlat) color = sampleSheet(P);
+                float t = (d0 + uFlap.x * vd - uFlap.y) / (uTrig.x - uTrig.y * vd);
+                if (t >= 0.0) {
+                    float z = uFlap.x + t * uTrig.y;
+                    float2 q = P + z * V + uNormal * (uFlap.z + t - (d0 + z * vd));
+                    float mask = clamp(leafSdf(q) + 0.5, 0.0, 1.0);
+                    if (mask > 0.0 && composite(accum, remain, shadePaper(q, 0.0, 1.0, z), mask)) {
+                        return half4(accum, 1.0);
+                    }
+                }
 
                 float D0 = d0 - uFlat;
                 float A = 1.0 + vd * vd;
@@ -328,21 +452,10 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
                 if (disc >= 0.0) {
                     float sq = sqrt(disc);
                     float sil = clamp(disc / max(2.0 * uRadius * A, 1.0) + 0.5, 0.0, 1.0);
-                    color = rollLayer(color, P, V, D0, vd, (B - sq) / A, 0.0, sil);
-                    color = rollLayer(color, P, V, D0, vd, (B + sq) / A, 1.0, sil);
+                    if (rollLayer(accum, remain, P, V, D0, vd, (B + sq) / A, 1.0, sil)) return half4(accum, 1.0);
+                    if (rollLayer(accum, remain, P, V, D0, vd, (B - sq) / A, 0.0, sil)) return half4(accum, 1.0);
                 }
-
-                float c = cos(uRoll);
-                float sn = sin(uRoll);
-                float zEnd = uRadius * (1.0 - c);
-                float t = (d0 + zEnd * vd - (uFlat + uRadius * sn)) / (c - sn * vd);
-                if (t >= 0.0) {
-                    float z = zEnd + t * sn;
-                    float2 q = P + z * V + uNormal * (uFlat + uArcLen + t - (d0 + z * vd));
-                    float mask = clamp(pageSdf(q) + 0.5, 0.0, 1.0);
-                    if (mask > 0.0) color = mix(color, shadePaper(q, 0.0, 1.0, z), half(mask));
-                }
-                return half4(color, 1.0);
+                return half4(accum + half(remain) * flatBase(fragCoord, P.x, d0), 1.0);
             }
         """
 

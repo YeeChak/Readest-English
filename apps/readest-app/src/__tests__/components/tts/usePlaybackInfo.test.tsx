@@ -16,7 +16,30 @@ describe('usePlaybackInfo', () => {
     vi.useFakeTimers();
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  test('suspends the progress display when hidden and catches up once on return', () => {
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const get = vi.fn(() => info(10));
+    const { result, unmount } = renderHook(() =>
+      usePlaybackInfo({ bookKey: 'b1', isEink: false, onGetPlaybackInfo: get }),
+    );
+    act(() => {
+      visible.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(60000);
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockReturnValue(info(70));
+    act(() => {
+      visible.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(result.current.position).toBe(70);
+    expect(get).toHaveBeenCalledTimes(2);
+    unmount();
   });
 
   test('reads immediately and polls every second', () => {

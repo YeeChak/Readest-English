@@ -3,14 +3,18 @@ import { FiSearch } from 'react-icons/fi';
 import { FiCopy } from 'react-icons/fi';
 import { FiLink } from 'react-icons/fi';
 import { FiShare } from 'react-icons/fi';
-import { MdQrCode2 } from 'react-icons/md';
-import { FiImage } from 'react-icons/fi';
 import { PiHighlighterFill } from 'react-icons/pi';
-import { LuBookA, LuBookOpenText, LuBookPlus, LuScanSearch, LuSparkles } from 'react-icons/lu';
+import {
+  LuBookA,
+  LuBookOpenText,
+  LuBookPlus,
+  LuGitBranch,
+  LuScanSearch,
+  LuSparkles,
+} from 'react-icons/lu';
 import { BsPencilSquare } from 'react-icons/bs';
 import { BsTranslate } from 'react-icons/bs';
 import { FaHeadphones } from 'react-icons/fa6';
-import { IoIosBuild } from 'react-icons/io';
 import { AnnotationToolType } from '@/types/annotator';
 import { isSystemDictionarySupported } from '@/services/dictionaries/systemDictionary';
 import { stubTranslation as _ } from '@/utils/misc';
@@ -113,6 +117,13 @@ export const annotationToolButtons = createAnnotationToolButtons([
     quickAction: true,
   },
   {
+    type: 'syntax',
+    label: _('Syntax & Grammar'),
+    tooltip: _('Analyze sentence syntax and grammar after selection'),
+    Icon: LuGitBranch,
+    quickAction: true,
+  },
+  {
     type: 'tts',
     label: _('Speak'),
     tooltip: _('Read text aloud after selection'),
@@ -120,29 +131,11 @@ export const annotationToolButtons = createAnnotationToolButtons([
     quickAction: true,
   },
   {
-    type: 'proofread',
-    label: _('Proofread'),
-    tooltip: _('Proofread text after selection'),
-    Icon: IoIosBuild,
-  },
-  {
     type: 'share',
     label: _('Share'),
     tooltip: _('Share text after selection'),
     Icon: FiShare,
     quickAction: true,
-  },
-  {
-    type: 'shareqr',
-    label: _('Share as QR Code'),
-    tooltip: _('Show a QR code for the selected text'),
-    Icon: MdQrCode2,
-  },
-  {
-    type: 'quotecard',
-    label: _('Quote Card'),
-    tooltip: _('Create a quote card image from the selection'),
-    Icon: FiImage,
   },
 ]);
 

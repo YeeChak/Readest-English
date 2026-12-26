@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { setFeatureEnabled } from '@/services/features/registry';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -179,3 +180,5 @@ describe('X-Ray thinking', () => {
     expect(bodies()[0]).not.toHaveProperty('thinking');
   });
 });
+
+setFeatureEnabled('xray', true);

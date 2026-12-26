@@ -4,7 +4,7 @@
  * A `FileSyncProvider` exposes the minimal set of remote file operations the
  * {@link FileSyncEngine} needs; everything above this line (layout, wire
  * envelopes, merge policy, orchestration) is provider-agnostic. Implementing
- * a new backend (Google Drive / Dropbox / FTP / SFTP) means writing one of
+ * a new backend (Google Drive / FTP / SFTP) means writing one of
  * these — ideally validated against the shared provider-conformance test
  * suite — and nothing else.
  *
@@ -16,7 +16,13 @@
 
 import type { ProgressHandler } from '@/utils/transfer';
 
-export type FileSyncErrorCode = 'AUTH_FAILED' | 'NOT_FOUND' | 'NETWORK' | 'CONFLICT' | 'UNKNOWN';
+export type FileSyncErrorCode =
+  | 'PRECONDITION_FAILED'
+  | 'AUTH_FAILED'
+  | 'NOT_FOUND'
+  | 'NETWORK'
+  | 'CONFLICT'
+  | 'UNKNOWN';
 export class FileSyncError extends Error {
   code: FileSyncErrorCode;
   /** HTTP status when the request reached the server, if applicable. */
@@ -50,6 +56,7 @@ export interface FileHead {
 }
 
 export interface FileSyncProvider {
+  put?(path: string, body: string | ArrayBuffer, options?: PutOptions): Promise<FileHead>;
   /** Normalised root path: leading '/', no trailing slash (root === '/'). */
   readonly rootPath: string;
 
@@ -96,4 +103,36 @@ export interface FileSyncProvider {
     localPath: string,
     onProgress?: ProgressHandler,
   ): Promise<boolean>;
+}
+
+export interface PutOptions {
+  ifMatch?: string;
+  ifNoneMatch?: string;
+  contentType?: string;
+}
+export function conditionalHeaders(options: PutOptions) {
+  const headers: Record<string, string> = {};
+  const quote = (tag: string) =>
+    tag === '*' || tag.startsWith('"') || tag.startsWith('W/') ? tag : '"' + tag + '"';
+  if (options.ifMatch) headers['If-Match'] = quote(options.ifMatch);
+  if (options.ifNoneMatch) headers['If-None-Match'] = quote(options.ifNoneMatch);
+  return headers;
+}
+export class SyncConflictError extends FileSyncError {
+  override readonly code = 'PRECONDITION_FAILED' as const;
+  constructor(
+    public path: string,
+    public expectedEtag: string,
+    public actualEtag?: string,
+  ) {
+    super('Concurrent change at ' + path + '. Refresh and retry sync.', 'PRECONDITION_FAILED', 412);
+    this.name = 'SyncConflictError';
+  }
+}
+export interface SyncConflictRecord {
+  path: string;
+  expectedEtag: string;
+  actualEtag?: string;
+  attempt: number;
+  at: number;
 }

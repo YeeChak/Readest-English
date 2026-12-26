@@ -16,7 +16,6 @@ tauri = { version = "2" }
 serde = "1.0"
 serde_json = "1"
 thiserror = "2"
-schemars = "0.8"
 
 [features]
 # The Linux CEF runtime (`pnpm tauri`): screenshots go through the CEF

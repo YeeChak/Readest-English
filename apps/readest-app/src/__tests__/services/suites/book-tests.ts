@@ -97,11 +97,11 @@ export function bookTests(
       expect(await service.isBookAvailable(makeFakeBook())).toBe(false);
     });
 
-    it('should report an ABS book as available even with no local file', async () => {
+    it('should report an OPDSAUDIO book as available even with no local file', async () => {
       const service = getService();
       const absBook = makeFakeBook({
-        format: 'ABS',
-        filePath: 'abs://server-1/item-abc',
+        format: 'OPDSAUDIO',
+        filePath: 'opdsaudio://server-1/item-abc',
       });
       expect(await service.isBookAvailable(absBook)).toBe(true);
     });

@@ -1,0 +1,412 @@
+diff --git a/overlayer.js b/overlayer.js
+index 750b266561eb44448717469e2705d9d1cd36f023..d2fb32465f2f59a47a6aaaefaf79eba18e504d2d 100644
+--- a/overlayer.js
++++ b/overlayer.js
+@@ -1,6 +1,45 @@
+ const createSVGElement = tag =>
+     document.createElementNS('http://www.w3.org/2000/svg', tag)
+
++// Sweep the text boxes from top to bottom. Only the ends of the covered
++// intervals and the parts that change at a row boundary need a stroke.
++// This keeps the inside of a multi-line search match free of horizontal
++// rules, without enclosing the empty part of a short line or a column gap.
++const outlinePath = (rects, padding) => {
++    const events = []
++    for (const { left, top, width, height } of rects) {
++        if (!(width > 0 && height > 0) || !Number.isFinite(left + top + width + height)) continue
++        const span = [left - padding, left + width + padding]
++        events.push({ y: top - padding, span, start: true },
++            { y: top + height + padding, span, start: false })
++    }
++    events.sort((a, b) => a.y - b.y)
++    const active = new Set()
++    let edges = [], path = ''
++    for (let i = 0; i < events.length;) {
++        const y = events[i].y
++        while (i < events.length && events[i].y === y) {
++            const { start, span } = events[i++]
++            if (start) active.add(span)
++            else active.delete(span)
++        }
++        const before = edges
++        edges = []
++        for (const [left, right] of [...active].sort((a, b) => a[0] - b[0])) {
++            const last = edges.length - 1
++            if (last < 0 || left > edges[last]) edges.push(left, right)
++            else edges[last] = Math.max(edges[last], right)
++        }
++        // The paired endpoints of the symmetric difference are the
++        // horizontal edges. A shared boundary has zero length.
++        const xs = before.concat(edges).sort((a, b) => a - b)
++        for (let j = 0; j < xs.length; j += 2)
++            if (xs[j] !== xs[j + 1]) path += `M${xs[j]} ${y}H${xs[j + 1]}`
++        for (const x of edges) path += `M${x} ${y}V${events[i].y}`
++    }
++    return path
++}
++
+ let overlayerCounter = 0
+
+ // The page a rect sits in. The paginator sizes the root to a single page and
+@@ -162,6 +201,8 @@ const onLine = (rects, writingMode, at) => {
+ export class Overlayer {
+     #svg = createSVGElement('svg')
+     #map = new Map()
++    #selection = null
++    #selectionPreview = null
+     #doc = null
+     #clipPath = null
+     #clipPathPath = null
+@@ -298,7 +339,7 @@ export class Overlayer {
+         }
+         return splitRanges.length === 0 ? [range] : splitRanges
+     }
+-    #getRects(range) {
++    #getRects(range, selection = false) {
+         const docZoom = this.#zoom
+         const scaled = ({ left, top, right, bottom }, zoom = docZoom) => ({
+             left: left * zoom,
+@@ -333,10 +374,24 @@ export class Overlayer {
+                 : null
+             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
+                 ? {} : floatOf(startContainer, subRange.startOffset)
++            // Android WebView's font box can extend well into the preceding
++            // line. Constrain only the painted selection, leaving the range,
++            // grabbers and annotation hit boxes at their original positions.
++            const style = selection && !box && startContainer.nodeType === Node.TEXT_NODE
++                && startContainer.parentElement
++                ? this.#doc.defaultView.getComputedStyle(startContainer.parentElement) : null
++            const line = style && !style.writingMode.startsWith('vertical')
++                ? parseFloat(style.lineHeight) * docZoom : 0
+             for (const [i, textRect] of Array.from(subRange.getClientRects()).entries()) {
+                 const whole = scaled(box ? intersect(textRect, box) : textRect)
+                 const tag = floated ?? (i === 0 ? letter : undefined)
+                 if (tag) whole.float = tag
++                if (!tag && line > 0 && whole.height > line) {
++                    // Keep the lower part of the box for Latin descenders.
++                    whole.top += (whole.height - line) * 0.9
++                    whole.height = line
++                    whole.bottom = whole.top + line
++                }
+                 const rect = frame ? intersect(whole, frame) : whole
+                 whole.page = pageOf(root, rect)
+                 if (!frame) {
+@@ -351,6 +406,55 @@ export class Overlayer {
+         }
+         return rects
+     }
++    // Give a pending word and the real selection the same geometry. Keeping
++    // the path alive also covers the frame where WebView sheds its handles.
++    previewSelection(range) {
++        const preview = { range }
++        this.#selectionPreview = preview
++        this.drawSelection()
++        if (!this.#selection) {
++            this.#selectionPreview = null
++            return
++        }
++        return () => {
++            if (this.#selectionPreview !== preview) return
++            this.#selectionPreview = null
++            this.drawSelection()
++        }
++    }
++    // One nonzero-fill path blends overlapping lines just once, after all
++    // glyphs have been painted. Keep it out of annotation hit testing.
++    drawSelection() {
++        const root = this.#doc.documentElement
++        const sel = this.#doc.getSelection()
++        const range = this.#selectionPreview?.range ??
++            (sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null)
++        const style = range && !range.collapsed
++            ? this.#doc.defaultView.getComputedStyle(root) : null
++        const tint = style?.getPropertyValue('--rd-selection-tint').trim()
++        let d = ''
++        if (tint) {
++            for (const { left, top, width, height } of this.#getRects(range, true)) {
++                if (width > 0 && height > 0) d += `M${left} ${top}h${width}v${height}h-${width}Z`
++            }
++        }
++        if (!d) {
++            if (this.#selection) {
++                this.#selection.remove()
++                this.#selection = null
++                root.removeAttribute('data-rd-selection-overlay')
++            }
++            return
++        }
++        if (!this.#selection) {
++            this.#selection = createSVGElement('path')
++            this.#svg.append(this.#selection)
++            root.setAttribute('data-rd-selection-overlay', '')
++        }
++        this.#selection.style.mixBlendMode = style.getPropertyValue('--rd-selection-blend').trim()
++        this.#selection.setAttribute('fill', tint)
++        this.#selection.setAttribute('d', d)
++    }
+     add(key, range, draw, options) {
+         if (this.#map.has(key)) this.remove(key)
+         if (typeof range === 'function') range = range(this.#svg.getRootNode())
+@@ -366,6 +470,7 @@ export class Overlayer {
+     }
+     // Draws all marks again, or only those that reach into `box`
+     redraw(box) {
++        if (this.#selection) this.drawSelection()
+         for (const obj of this.#map.values()) {
+             const { range, draw, options, element } = obj
+             if (box && !range.intersectsNode(box)) continue
+@@ -593,11 +698,18 @@ export class Overlayer {
+         return g
+     }
+     static outline(rects, options = {}) {
+-        const { color = 'red', width: strokeWidth = 3, padding = 0, radius = 3 } = options
++        const { color = 'red', width: strokeWidth = 1.5, padding = 0, radius = 3 } = options
+         const g = createSVGElement('g')
+         g.setAttribute('fill', 'none')
+         g.setAttribute('stroke', color)
+         g.setAttribute('stroke-width', strokeWidth)
++        if (rects.length > 1) {
++            const path = createSVGElement('path')
++            path.setAttribute('stroke-linecap', 'round')
++            path.setAttribute('d', outlinePath(rects, padding + strokeWidth / 2))
++            g.append(path)
++            return g
++        }
+         for (const { left, top, height, width } of rects) {
+             const el = createSVGElement('rect')
+             el.setAttribute('x', left - padding)
+diff --git a/paginator.js b/paginator.js
+index 5cc5d3197600f6c2289c9306d713699ca8040179..b0ef23a80df20325475754af74d57559efe3c588 100644
+--- a/paginator.js
++++ b/paginator.js
+@@ -1974,16 +1974,40 @@ class View {
+     #loupeEl = null
+     #loupeScaler = null
+     #loupeCursor = null
++    frameAt(x, y) {
++        if (!this.rendered) return
++        const rect = this.#iframe.getBoundingClientRect()
++        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)
++            return rect
++    }
+     // Show a magnifier loupe inside the iframe document.
+     // winX/winY are in main-window (screen) coordinates.
+-    showLoupe(winX, winY, { isVertical, color, gap, margin, radius, magnification }) {
++    showLoupe(winX, winY, { isVertical, color, gap, margin, radius, magnification }, frameRect, viewport) {
+         const doc = this.document
+         if (!doc) return
+
+-        const frameRect = this.#iframe.getBoundingClientRect()
++        const { scrollWidth, scrollHeight } = doc.documentElement
++        const overlayerRect = this.#overlayer?.element.getBoundingClientRect()
+         // Cursor in iframe-viewport coordinates.
+         const vpX = winX - frameRect.left
+-        const vpY = winY - frameRect.top
++        let vpY = winY - frameRect.top
++
++        // A handle sits at the top or bottom of its line. Keep the letters
++        // centred in the lens even when the finger is between two lines.
++        if (!isVertical && (doc.caretPositionFromPoint || doc.caretRangeFromPoint)) {
++            const caret = doc.caretPositionFromPoint?.(vpX, vpY)?.getClientRect?.()
++                ?? doc.caretRangeFromPoint?.(vpX, vpY)?.getBoundingClientRect()
++            if (!caret?.height || Math.abs(caret.left - vpX) > radius
++                || vpY < caret.top - radius / 2 || vpY > caret.bottom + radius / 2) {
++                // Blank margin: keep the clone for the rest of this drag.
++                if (this.#loupeEl) {
++                    this.#loupeEl.style.visibility = 'hidden'
++                    this.#overlayer?.clearHole()
++                }
++                return
++            }
++            vpY = caret.top + caret.height / 2
++        }
+
+         // Cursor in document coordinates (accounts for scroll).
+         const scrollX = doc.scrollingElement?.scrollLeft ?? 0
+@@ -1996,7 +2020,7 @@ class View {
+
+         // Capsule dimensions: elongated along the reading direction.
+         // For horizontal text the capsule is wider; for vertical it is taller.
+-        const shortSide = radius * 2
++        const shortSide = Math.round(radius * (isVertical ? 2 : 1.5))
+         const longSide  = Math.round(radius * 3.6)
+         const loupeW = isVertical ? shortSide : longSide
+         const loupeH = isVertical ? longSide  : shortSide
+@@ -2008,8 +2032,14 @@ class View {
+         const GAP = gap
+         let loupeLeft = isVertical ? vpX - loupeW - GAP : vpX - halfW
+         let loupeTop  = isVertical ? vpY - halfH        : vpY - loupeH - GAP
+-        loupeLeft = Math.max(MARGIN, Math.min(loupeLeft, frameRect.width  - loupeW - MARGIN))
+-        loupeTop  = Math.max(MARGIN, Math.min(loupeTop,  frameRect.height - loupeH - MARGIN))
++        // A chapter iframe can extend several pages past the visible spread.
++        const left = Math.max(0, viewport.left - frameRect.left) + MARGIN
++        const top = Math.max(0, viewport.top - frameRect.top) + MARGIN
++        const right = Math.min(frameRect.right, viewport.right) - frameRect.left - MARGIN
++        const bottom = Math.min(frameRect.bottom, viewport.bottom) - frameRect.top - MARGIN
++        if (right - left < loupeW || bottom - top < loupeH) return this.hideLoupe()
++        loupeLeft = Math.max(left, Math.min(loupeLeft, right - loupeW))
++        loupeTop = Math.max(top, Math.min(loupeTop, bottom - loupeH))
+
+         // CSS-transform math: map document point (docX, docY) to loupe centre.
+         //   visual_pos = offset + coord × MAGNIFICATION = halfW (or halfH)
+@@ -2020,6 +2050,8 @@ class View {
+         // Build the loupe DOM once per drag; moves only reposition it.
+         if (!this.#loupeEl || !this.#loupeEl.isConnected) {
+             this.#loupeEl = doc.createElement('div')
++            this.#loupeEl.setAttribute('aria-hidden', 'true')
++            this.#loupeEl.setAttribute('data-readest-loupe', '')
+
+             // Clone the live body once — inside the iframe the epub's CSS
+             // variables, @font-face fonts, and styles apply automatically.
+@@ -2034,9 +2066,9 @@ class View {
+             // page size (width for horizontal, height for vertical).  Override
+             // with the full scroll dimension so all columns are rendered.
+             if (this.#pagesDown)
+-                htmlWrapper.style.height = `${doc.documentElement.scrollHeight}px`
++                htmlWrapper.style.height = `${scrollHeight}px`
+             else
+-                htmlWrapper.style.width = `${doc.documentElement.scrollWidth}px`
++                htmlWrapper.style.width = `${scrollWidth}px`
+             htmlWrapper.appendChild(bodyClone)
+
+             this.#loupeScaler = doc.createElement('div')
+@@ -2061,9 +2093,9 @@ class View {
+                 height: ${loupeH}px;
+                 border-radius: ${borderRadius}px;
+                 overflow: hidden;
+-                border: 2.5px solid ${color};
+-                box-shadow: 0 6px 24px rgba(0,0,0,0.28);
+-                background-color: var(--theme-bg-color);
++                border: 1px solid ${color};
++                box-shadow: 0 3px 12px rgba(0,0,0,0.18);
++                background-color: var(--theme-bg-color, Canvas);
+                 z-index: 9999;
+                 pointer-events: none;
+                 user-select: none;
+@@ -2081,17 +2113,17 @@ class View {
+         }
+
+         // Update only the dynamic position values (fast path on every move).
++        this.#loupeEl.style.visibility = 'visible'
+         this.#loupeScaler.style.left = `${offsetX}px`
+         this.#loupeScaler.style.top = `${offsetY}px`
+-        this.#loupeScaler.style.width = `${doc.documentElement.scrollWidth}px`
+-        this.#loupeScaler.style.height = `${doc.documentElement.scrollHeight}px`
++        this.#loupeScaler.style.width = `${scrollWidth}px`
++        this.#loupeScaler.style.height = `${scrollHeight}px`
+         this.#loupeEl.style.left = `${loupeLeft + scrollX}px`
+         this.#loupeEl.style.top = `${loupeTop + scrollY}px`
+
+         // Cut a capsule-shaped hole in the overlayer so highlights don't paint
+         // over the loupe.
+-        if (this.#overlayer) {
+-            const overlayerRect = this.#overlayer.element.getBoundingClientRect()
++        if (overlayerRect) {
+             const dx = frameRect.left - overlayerRect.left
+             const dy = frameRect.top - overlayerRect.top
+
+@@ -2196,6 +2228,7 @@ export class Paginator extends HTMLElement {
+     #outerContent
+     #outerObserver = new ResizeObserver(() => this.#clipOuter())
+     #views = new Map() // Map<sectionIndex, View>
++    #loupeView = null
+     #viewSizes = new Map() // last measured size of each view, for its growth
+     #anchorOnFrameResize = null // { anchor } to restore once the primary's iframe takes a resize
+     #primaryIndex = -1
+@@ -2659,6 +2692,7 @@ export class Paginator extends HTMLElement {
+             doc.addEventListener('keydown', () => isKeyboardSelecting = true)
+             doc.addEventListener('keyup', () => isKeyboardSelecting = false)
+             doc.addEventListener('selectionchange', () => {
++                this.getContents().find(content => content.doc === doc)?.overlayer?.drawSelection?.()
+                 if (this.scrolled) return
+                 const range = this.#lastVisibleRange
+                 if (!range) return
+@@ -3067,6 +3101,7 @@ export class Paginator extends HTMLElement {
+     #destroyView(index) {
+         const view = this.#views.get(index)
+         if (!view) return
++        if (view === this.#loupeView) this.#loupeView = null
+         // Dropping a view before the primary moves the text in view by its
+         // size, and scroll anchoring doesn't follow a vertical strip. Shift by
+         // that size rather than re-anchor: #anchor lags a scroll in progress.
+@@ -5114,9 +5149,10 @@ export class Paginator extends HTMLElement {
+         if (index == null || index === this.#primaryIndex) return
+         this.#primaryIndex = index
+         this.#syncA11y()
++        const beforeTrim = this.#views.size
+         this.#trimDistantViews()
+         this.#replaceBackground()
+-        this.#fillPromise = this.#preloadNext()
++        this.#fillPromise = this.#preloadNext(beforeTrim !== this.#views.size)
+     }
+     // The loaded view a position falls in
+     #viewAt(start) {
+@@ -5131,9 +5167,11 @@ export class Paginator extends HTMLElement {
+     // next/prev sections are ready when the user paginates.
+     // Does NOT re-scroll to avoid fighting with the user's current
+     // scroll position.
+-    async #preloadNext() {
++    async #preloadNext(trimmed) {
+         if (this.noPreload || this.noContinuousScroll) return
+         const count = this.#goToCount
++        let touchedSections = trimmed
++        let preloadUnchanged = false
+         this.#filling = true
+         try {
+             const { size } = this
+@@ -5154,6 +5192,7 @@ export class Paginator extends HTMLElement {
+                 if (nextIdx == null) break
+                 // Stop preloading at writing-mode boundaries
+                 if (!this.#isSameDirection(nextIdx)) break
++                touchedSections = true
+                 await this.#loadAdjacentSection(nextIdx, { preload: true })
+                 if (!this.#views.has(nextIdx)) break
+             }
+@@ -5161,9 +5200,14 @@ export class Paginator extends HTMLElement {
+             // #filling is still true, preventing onExpand from
+             // re-scrolling to a stale anchor position.
+             await new Promise(r => requestAnimationFrame(r))
++            preloadUnchanged = !touchedSections && count === this.#goToCount
+         } finally {
+             this.#filling = false
+-            this.dispatchEvent(new Event('stabilized'))
++            // Keep the lifecycle event for listeners even when all neighbours
++            // were resident. A no-op preload need not evict captured pages.
++            this.dispatchEvent(preloadUnchanged
++                ? new CustomEvent('stabilized', { detail: { preloadUnchanged } })
++                : new Event('stabilized'))
+         }
+         // The turn into another section that started this preload couldn't
+         // start the load of the one before (#afterScroll skips it while
+@@ -6340,11 +6384,28 @@ export class Paginator extends HTMLElement {
+     focusView() {
+         this.#primaryView?.document?.defaultView?.focus()
+     }
+-    showLoupe(winX, winY, { isVertical, color, gap, margin, radius, magnification }) {
+-        this.#primaryView?.showLoupe(winX, winY, { isVertical, color, gap, margin, radius, magnification })
++    showLoupe(winX, winY, options) {
++        const viewport = this.#container.getBoundingClientRect()
++        if (winX < viewport.left || winX >= viewport.right ||
++            winY < viewport.top || winY >= viewport.bottom) return this.hideLoupe()
++
++        // The other page in a spread may belong to a different chapter.
++        // Stay with the current frame until the handle actually leaves it.
++        let rect = this.#loupeView?.frameAt(winX, winY)
++        if (!rect) {
++            this.hideLoupe()
++            for (const view of this.#views.values()) {
++                rect = view.frameAt(winX, winY)
++                if (!rect) continue
++                this.#loupeView = view
++                break
++            }
++        }
++        this.#loupeView?.showLoupe(winX, winY, options, rect, viewport)
+     }
+     hideLoupe() {
+-        this.#primaryView?.hideLoupe()
++        this.#loupeView?.hideLoupe()
++        this.#loupeView = null
+     }
+     destroy() {
+         const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition

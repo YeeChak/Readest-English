@@ -1,10 +1,8 @@
+import i18n from 'i18next';
 import { getAPIBaseUrl } from '@/services/environment';
 import { stubTranslation as _ } from '@/utils/misc';
-import { ErrorCodes, TranslationProvider } from '../types';
-import { UserPlan } from '@/types/quota';
-import { getSubscriptionPlan, getTranslationQuota } from '@/utils/access';
+import { TranslationProvider } from '../types';
 import { normalizeToShortLang } from '@/utils/lang';
-import { saveDailyUsage } from '../dailyUsage';
 
 const DEEPL_API_ENDPOINT = getAPIBaseUrl() + '/deepl/translate';
 
@@ -27,7 +25,6 @@ export const toDeepLLang = (lang: string): string => {
 export const deeplProvider: TranslationProvider = {
   name: 'deepl',
   label: _('DeepL'),
-  authRequired: true,
   // No `preservesMarkup`: round-tripping inline markup through this endpoint
   // corrupts it, silently and inconsistently. Measured against the live API —
   // `<b>` and `<i>` alone survive, but `<em>` is dropped outright, and when a
@@ -41,29 +38,16 @@ export const deeplProvider: TranslationProvider = {
   // Measured against the live service: the plain text it returns is
   // HTML-encoded, `c&#39;est` for `c'est` (#8721).
   answersInHtml: true,
-  quotaExceeded: false,
   translate: async (
     text: string[],
     sourceLang: string,
     targetLang: string,
-    token?: string | null,
+    _token?: string | null,
     useCache: boolean = false,
   ): Promise<string[]> => {
-    const authRequired = deeplProvider.authRequired;
-
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-
-    let userPlan: UserPlan = 'free';
-    if (token) {
-      userPlan = getSubscriptionPlan(token);
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-
-    if (authRequired && !token) {
-      throw new Error('Authentication token is required for DeepL translation');
-    }
 
     const normalizedSourceLang = toDeepLLang(sourceLang);
     const body = JSON.stringify({
@@ -73,38 +57,16 @@ export const deeplProvider: TranslationProvider = {
       use_cache: useCache,
     });
 
-    const quota = getTranslationQuota(userPlan);
-    try {
-      const response = await fetch(DEEPL_API_ENDPOINT, { method: 'POST', headers, body });
-
-      if (!response.ok) {
-        const data = await response.json();
-        if (data && data.error && data.error === ErrorCodes.DAILY_QUOTA_EXCEEDED) {
-          saveDailyUsage(quota);
-          deeplProvider.quotaExceeded = true;
-          throw new Error(ErrorCodes.DAILY_QUOTA_EXCEEDED);
-        }
-        throw new Error(`Translation failed with status ${response.status}`);
-      }
-
-      const data = await response.json();
-      if (!data || !data.translations) {
-        throw new Error('Invalid response from translation service');
-      }
-
-      return text.map((line, i) => {
-        if (!line?.trim().length) {
-          return line;
-        }
-        const translation = data.translations?.[i];
-        if (translation?.daily_usage) {
-          saveDailyUsage(translation.daily_usage);
-          deeplProvider.quotaExceeded = data.daily_usage >= quota;
-        }
-        return translation?.text || line;
-      });
-    } catch (error) {
-      throw error;
+    const response = await fetch(DEEPL_API_ENDPOINT, { method: 'POST', headers, body });
+    // Standalone builds can return the app's HTML shell with a 200 status.
+    const data = response.ok ? await response.json().catch(() => null) : null;
+    if (!Array.isArray(data?.translations)) {
+      const message = _(
+        'The built-in DeepL proxy is unavailable. Switch to Microsoft or Google, or configure a custom AI translator or DeepL API key in Settings.',
+      );
+      throw new Error(i18n.t(message, { defaultValue: message }) || message);
     }
+
+    return text.map((line, i) => (line?.trim() && data.translations[i]?.text) || line);
   },
 };

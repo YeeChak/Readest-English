@@ -8,6 +8,8 @@ import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
 import type { ReactNode } from 'react';
 
 import DictionarySheet from '@/app/reader/components/annotator/DictionarySheet';
+import DictionaryPopup from '@/app/reader/components/annotator/DictionaryPopup';
+import zhCN from '../../../../../public/locales/zh-CN/translation.json';
 import { useVocabularyStore } from '@/store/vocabularyStore';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 
@@ -19,7 +21,13 @@ vi.mock('@/components/Dialog', () => ({
     </div>
   ),
 }));
-vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => s }));
+let messages: Record<string, string> = {};
+vi.mock('@/hooks/useTranslation', () => ({
+  useTranslation: () => (s: string) => messages[s] ?? s,
+}));
+vi.mock('@/components/Popup', () => ({
+  default: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock('@/services/tts/wordPronouncer', () => ({
   pronounceWord: vi.fn().mockResolvedValue(undefined),
   warmWordAudio: vi.fn(),
@@ -46,6 +54,7 @@ const sheet = (props: Partial<Parameters<typeof DictionarySheet>[0]> = {}) =>
 const entries = () => Object.values(useVocabularyStore.getState().entries);
 
 beforeEach(() => {
+  messages = {};
   useVocabularyStore.setState({ entries: {}, loaded: false, version: 0 });
   useCustomDictionaryStore.setState({
     settings: { ...useCustomDictionaryStore.getState().settings, saveLookupsToVocabulary: true },
@@ -54,6 +63,28 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('dictionary vocabulary chips', () => {
+  it('shows one active level, including familiar, without counting level changes as lookups', () => {
+    messages = zhCN;
+    render(
+      <DictionaryPopup
+        word='slaughtered'
+        capture={capture}
+        position={{ point: { x: 0, y: 0 } }}
+        trianglePosition={{ point: { x: 0, y: 0 }, dir: 'up' }}
+        popupWidth={480}
+        popupHeight={460}
+      />,
+    );
+    const row = screen.getByRole('group', { name: '掌握程度' });
+    expect(row.querySelector('[aria-pressed=true]')?.textContent).toBe('新词');
+    for (const label of ['学习中', '熟悉', '已掌握', '新词']) {
+      const button = screen.getByRole('button', { name: label });
+      fireEvent.click(button);
+      expect([...row.querySelectorAll('[aria-pressed=true]')]).toEqual([button]);
+      expect(entries()[0]?.lookupCount).toBe(1);
+    }
+  });
+
   it('records the lookup with its sentence when opened', () => {
     sheet({ capture });
     expect(entries()).toHaveLength(1);
@@ -74,7 +105,7 @@ describe('dictionary vocabulary chips', () => {
     ]);
   });
 
-  it('toggles Learning on and off', () => {
+  it('requires an explicit new level to reset Learning', () => {
     sheet({ capture });
     const learning = screen.getByRole('button', { name: 'Learning' });
     expect(learning.getAttribute('aria-pressed')).toBe('false');
@@ -82,6 +113,8 @@ describe('dictionary vocabulary chips', () => {
     expect(entries()[0]!.state).toBe('learning');
     expect(learning.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(learning);
+    expect(entries()[0]!.state).toBe('learning');
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
     expect(entries()[0]!.state).toBe('none');
   });
 

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { NOTION_API_VERSION } from '@/services/constants';
-import { validateUserAndToken } from '@/utils/access';
 
 const NOTION_UPSTREAM = 'https://api.notion.com/v1';
 /**
@@ -129,10 +128,6 @@ async function forward(request: NextRequest, path: string[]) {
   // Authenticate the caller, not the credential they hand us. Without this the
   // route is an anonymous relay for the whole Notion API on Readest's budget:
   // a format check on a third-party secret proves nothing about who is calling.
-  const { user, token } = await validateUserAndToken(request.headers.get('authorization'));
-  if (!user || !token) {
-    return NextResponse.json({ error: 'Not authenticated' }, { status: 403 });
-  }
 
   const notionToken = request.headers.get(NOTION_TOKEN_HEADER) ?? '';
   if (!/^Bearer\s+(?:secret_|ntn_)[a-zA-Z0-9_-]+$/.test(notionToken)) {

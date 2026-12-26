@@ -206,27 +206,27 @@ describe('TTSDownloader', () => {
     expect(result.skipped).toEqual([0]);
   });
 
-  test('a fatal synthesis failure (quota) ends a windowed download too', async () => {
+  test('a fatal synthesis failure ends a windowed download too', async () => {
     const { SpeechSynthesisFatalError } = await import('@/services/tts/providers/types');
     enumerated[0] = [sentence(0, 'A.'), sentence(1, 'B.')];
     vi.mocked(warmer.warmSentence).mockRejectedValue(
-      new SpeechSynthesisFatalError('DAILY_QUOTA_EXCEEDED'),
+      new SpeechSynthesisFatalError('PROVIDER_UNAVAILABLE'),
     );
     const prefetchSentences = vi.fn(async () => true);
     await expect(
       new TTSDownloader(enumerator, { ...warmer, prefetchSentences }).download([0]),
-    ).rejects.toThrow('DAILY_QUOTA_EXCEEDED');
+    ).rejects.toThrow('PROVIDER_UNAVAILABLE');
   });
 
-  test('a fatal synthesis failure (quota) ends the whole download', async () => {
+  test('a fatal synthesis failure ends the whole download', async () => {
     const { SpeechSynthesisFatalError } = await import('@/services/tts/providers/types');
     enumerated[0] = [sentence(0, 'A.'), sentence(1, 'B.')];
     enumerated[1] = [sentence(0, 'C.')];
     vi.mocked(warmer.warmSentence).mockRejectedValueOnce(
-      new SpeechSynthesisFatalError('DAILY_QUOTA_EXCEEDED'),
+      new SpeechSynthesisFatalError('PROVIDER_UNAVAILABLE'),
     );
     await expect(new TTSDownloader(enumerator, warmer).download([0, 1])).rejects.toThrow(
-      'DAILY_QUOTA_EXCEEDED',
+      'PROVIDER_UNAVAILABLE',
     );
     expect(warmer.warmSentence).toHaveBeenCalledTimes(1);
   });

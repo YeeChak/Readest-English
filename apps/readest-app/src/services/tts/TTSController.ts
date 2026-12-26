@@ -32,10 +32,10 @@ import { EdgeTTSClient } from './EdgeTTSClient';
 import { BufferedTTSClient } from './BufferedTTSClient';
 import { createBookTTSCacheStore } from './providers/bookCacheStore';
 import { CachingProvider } from './providers/cache';
-import { ReadestVoiceProvider } from './providers/readest';
 import { OpenAICompatibleSpeechProvider } from './providers/openaiCompatible';
 import type { CustomTTSService } from '@/types/customTTS';
-import { getSignedInToken, isCustomTTSAllowed } from '@/utils/access';
+import { speechPreference } from '@/types/customTTS';
+import { saveTTSBreakpoint, flushTTSBreakpoint } from './breakpointStore';
 import { SectionTimeline, TimelineSentence } from './SectionTimeline';
 import { estimateSentenceSeconds, hydrateProvisionalDurations } from './ttsDuration';
 import { DownloadableSentence, SectionEnumerator, TTSDownloader } from './TTSDownloader';
@@ -205,7 +205,6 @@ export class TTSController extends EventTarget {
   // The owning reader's book key, bound (and re-bound) by attachView; the
   // per-book TTS cache derives its book hash from it.
   bookKey?: string;
-  isAuthenticated: boolean = false;
   preprocessCallback?: (ssml: string) => Promise<string>;
   onSectionChange?: (sectionIndex: number) => Promise<void>;
   // When true, the speak loop pauses at the end of the current chapter/section
@@ -268,6 +267,7 @@ export class TTSController extends EventTarget {
   // Opening paragraphs (raw SSML) of what is read after the current document
   // (the next chunk of a chunked section, else the next section), for preloads
   // across its end; built once per document read.
+  #warmedSection?: { index: number; doc: Document };
   #nextOpening: {
     after: Document | null;
     ssmls: Promise<string[]>;
@@ -344,12 +344,6 @@ export class TTSController extends EventTarget {
   ttsClient: TTSClient;
   ttsWebClient: TTSClient;
   ttsEdgeClient: EdgeTTSClient;
-  // Readest Voice (premium, Plus/Pro): never the default engine, only chosen
-  // by picking one of its voices.
-  ttsReadestClient: BufferedTTSClient;
-  #readestProvider: ReadestVoiceProvider;
-  // The user's own OpenAI-compatible services (premium, BYOK): like Readest
-  // Voice, never the default engine, only chosen by picking one of its voices.
   ttsCustomClient: BufferedTTSClient;
   // Supplied by the reader (setCustomTTSServices) so the controller stays free
   // of store imports.
@@ -358,7 +352,6 @@ export class TTSController extends EventTarget {
   ttsMediaOverlayClient: MediaOverlayClient;
   ttsWebVoices: TTSVoice[] = [];
   ttsEdgeVoices: TTSVoice[] = [];
-  ttsReadestVoices: TTSVoice[] = [];
   ttsCustomVoices: TTSVoice[] = [];
   ttsNativeVoices: TTSVoice[] = [];
   ttsTargetLang: string = '';
@@ -370,7 +363,6 @@ export class TTSController extends EventTarget {
   constructor(
     appService: AppService | null,
     view: FoliateView,
-    isAuthenticated: boolean = false,
     preprocessCallback?: (ssml: string) => Promise<string>,
     onSectionChange?: (sectionIndex: number) => Promise<void>,
   ) {
@@ -384,20 +376,12 @@ export class TTSController extends EventTarget {
       () => this.bookKey?.split('-')[0] || null,
     );
     this.ttsEdgeClient = new EdgeTTSClient(this, appService, cacheStore);
-    this.#readestProvider = new ReadestVoiceProvider(this);
-    this.ttsReadestClient = new BufferedTTSClient(
-      cacheStore ? new CachingProvider(this.#readestProvider, cacheStore) : this.#readestProvider,
-      this,
-      appService,
-    );
-    const customProvider = new OpenAICompatibleSpeechProvider(
-      () => this.#customTTSServices(),
-      async () => isCustomTTSAllowed(getSignedInToken()),
-    );
+    const customProvider = new OpenAICompatibleSpeechProvider(() => this.#customTTSServices());
     this.ttsCustomClient = new BufferedTTSClient(
       cacheStore ? new CachingProvider(customProvider, cacheStore) : customProvider,
       this,
       appService,
+      (voice) => this.#lookahead(voice),
     );
     // Android TextToSpeech, iOS AVSpeechSynthesizer, or Linux speech-dispatcher.
     if (appService?.isAndroidApp || appService?.isIOSApp || appService?.isLinuxApp) {
@@ -407,7 +391,6 @@ export class TTSController extends EventTarget {
     this.ttsClient = this.ttsWebClient;
     this.appService = appService;
     this.view = view;
-    this.isAuthenticated = isAuthenticated;
     this.preprocessCallback = preprocessCallback;
     this.onSectionChange = onSectionChange;
   }
@@ -424,6 +407,7 @@ export class TTSController extends EventTarget {
   set state(value: TTSState) {
     if (this.#state === value) return;
     this.#state = value;
+    if (this.bookKey && value.includes('paused')) flushTTSBreakpoint(this.bookKey.split('-')[0]!);
     queueMicrotask(() => {
       this.dispatchEvent(new CustomEvent('tts-state-change', { detail: { state: value } }));
     });
@@ -651,7 +635,6 @@ export class TTSController extends EventTarget {
     // Started together: each can take seconds (Edge synthesizes a probe
     // sentence, system TTS waits for its voices), and play waits on them all.
     // Results are still taken in priority order.
-    const readestReady = withinEngineTimeout(this.ttsReadestClient.init(), false);
     const customReady = withinEngineTimeout(this.ttsCustomClient.init(), false);
     const edgeReady = withinEngineTimeout(this.ttsEdgeClient.init(), false);
     const nativeReady = this.ttsNativeClient
@@ -668,11 +651,6 @@ export class TTSController extends EventTarget {
     if (await webReady) {
       availableClients.push(this.ttsWebClient);
     }
-    // Last: Readest Voice is never the default, only a remembered choice.
-    const readestOk = await readestReady;
-    if (readestOk) {
-      availableClients.push(this.ttsReadestClient);
-    }
     const customOk = await customReady;
     if (customOk) {
       availableClients.push(this.ttsCustomClient);
@@ -688,13 +666,11 @@ export class TTSController extends EventTarget {
       }
     }
     // An engine whose init failed or timed out has no voices to list.
-    [this.ttsWebVoices, this.ttsEdgeVoices, this.ttsReadestVoices, this.ttsCustomVoices] =
-      await Promise.all([
-        withinEngineTimeout(this.ttsWebClient.getAllVoices(), []),
-        withinEngineTimeout(this.ttsEdgeClient.getAllVoices(), []),
-        readestOk ? withinEngineTimeout(this.ttsReadestClient.getAllVoices(), []) : [],
-        customOk ? this.ttsCustomClient.getAllVoices() : [],
-      ]);
+    [this.ttsWebVoices, this.ttsEdgeVoices, this.ttsCustomVoices] = await Promise.all([
+      withinEngineTimeout(this.ttsWebClient.getAllVoices(), []),
+      withinEngineTimeout(this.ttsEdgeClient.getAllVoices(), []),
+      customOk ? this.ttsCustomClient.getAllVoices() : [],
+    ]);
 
     // A book that ships its own narration should be read by its narrator, not
     // synthesized — that is the whole point of having the recording. The
@@ -1097,6 +1073,13 @@ export class TTSController extends EventTarget {
     return createTTSNodeFilter({ skipEmbeddedTranslation: this.#skipEmbeddedTranslation });
   }
 
+  getSectionHeading() {
+    return (
+      this.#ttsDoc?.querySelector?.('h1,h2,[role="heading"]')?.textContent?.trim() ||
+      this.#ttsDoc?.title?.trim()
+    );
+  }
+
   // The reader's visible section can intentionally diverge from the section
   // queued by Read Aloud (for example while paused at a chapter boundary).
   // Expose the session cursor so player surfaces never have to infer it from
@@ -1179,7 +1162,11 @@ export class TTSController extends EventTarget {
     // it carries the display transforms and highlights anchor into it by
     // identity. Otherwise replay a fresh document through the same transform
     // pipeline so speech and highlight offsets match the displayed text.
-    const doc = this.#getLiveSectionDoc(sectionIndex) ?? (await this.#createSectionDoc(section));
+    const warmed = this.#warmedSection;
+    this.#warmedSection = undefined;
+    const doc =
+      this.#getLiveSectionDoc(sectionIndex) ??
+      (warmed?.index === sectionIndex ? warmed.doc : await this.#createSectionDoc(section));
 
     // The section changed (or is initializing): any previous timeline maps a
     // dead document.
@@ -1360,10 +1347,7 @@ export class TTSController extends EventTarget {
   // document + TTS instance per section, so it never disturbs live playback,
   // and labels sentences identically to ensureTimeline so packs written here
   // and by playback share one manifest.
-  // Downloads synthesize with the engine the reader listens with: Readest
-  // Voice or a custom service when one is active, Edge otherwise.
   #downloadClient(): BufferedTTSClient {
-    if (this.ttsClient === this.ttsReadestClient) return this.ttsReadestClient;
     if (this.ttsClient === this.ttsCustomClient) return this.ttsCustomClient;
     return this.ttsEdgeClient;
   }
@@ -1596,7 +1580,6 @@ export class TTSController extends EventTarget {
   // client (same as supportsPlaybackInfo/supportsGapControl's comparison).
   setSentenceGap(sec: number): void {
     this.ttsEdgeClient.setSentenceGap(sec);
-    this.ttsReadestClient.setSentenceGap(sec);
     this.ttsCustomClient.setSentenceGap(sec);
   }
 
@@ -1608,7 +1591,6 @@ export class TTSController extends EventTarget {
     // The buffered client needs it too: it schedules this pause as silence on
     // its own audio clock rather than letting #delayParagraphGap sleep for it.
     this.ttsEdgeClient.setParagraphGap(sec);
-    this.ttsReadestClient.setParagraphGap(sec);
     this.ttsCustomClient.setParagraphGap(sec);
   }
 
@@ -2010,6 +1992,11 @@ export class TTSController extends EventTarget {
     for await (const _ of iter);
   }
 
+  #lookahead(voice: string) {
+    const global = speechPreference('lookahead');
+    const service = this.#customTTSServices().find((s) => voice.startsWith(s.id + ':'));
+    return global ? Math.min(8, Math.max(0, Math.floor(service?.lookaheadSegments ?? global))) : 0;
+  }
   async preloadNextSSML(count: number = 4) {
     const tts = this.#getTts();
     if (!tts) return;
@@ -2018,7 +2005,14 @@ export class TTSController extends EventTarget {
     // paragraphs requested, however short they are, so the buffer never drains.
     const capabilities = this.ttsClient.getCapabilities();
     const byDuration = !!capabilities.windowedPrefetch;
-    const maxCount = byDuration ? PRELOAD_MAX_PARAGRAPHS : count;
+    const { signal } = this.#preloadAbort;
+    const maxCount =
+      this.ttsClient === this.ttsCustomClient
+        ? this.#lookahead(this.getVoiceId())
+        : byDuration
+          ? PRELOAD_MAX_PARAGRAPHS
+          : count;
+    if (!maxCount) return;
     const voiceId = this.ttsClient.getVoiceId();
     let seconds = 0;
 
@@ -2061,7 +2055,12 @@ export class TTSController extends EventTarget {
     // that is the next chunk, long before the chapter ends.
     const budgetLeft = () =>
       rawSsmls.length < maxCount && (!byDuration || seconds < PRELOAD_AHEAD_SEC);
-    if ((byDuration || capabilities.preloadsAudio) && sectionEnded && budgetLeft()) {
+    if (
+      (byDuration || capabilities.preloadsAudio) &&
+      sectionEnded &&
+      (!this.stopAtChapterEnd || this.#adjacentChunkAnchor(1)) &&
+      budgetLeft()
+    ) {
       if (!this.#nextOpening || this.#nextOpening.after !== this.#ttsDoc) {
         const chunkAnchor = this.#adjacentChunkAnchor(1);
         this.#nextOpening = {
@@ -2074,25 +2073,33 @@ export class TTSController extends EventTarget {
       }
       // Offered again on every preload: the client takes it only once this
       // section's last audio file is playing (#7193).
-      const narration = await this.#nextOpening.narration;
+      const opening = this.#nextOpening;
+      const narration = await opening.narration;
+      if (signal.aborted || opening.after !== this.#ttsDoc) return;
       if (narration) await this.#queueNarration(narration);
-      for (const ssml of await this.#nextOpening.ssmls) {
+      for (const ssml of await opening.ssmls) {
         if (!budgetLeft()) break;
         rawSsmls.push(ssml);
         seconds += estimate(ssml);
       }
     }
 
+    if (signal.aborted) return;
     const ssmls: string[] = [];
     for (const raw of rawSsmls) {
+      if (signal.aborted) return;
       const ssml = await this.#preprocessSSML(raw);
       if (!ssml) break;
       ssmls.push(ssml);
     }
+    if (this.ttsClient === this.ttsCustomClient) {
+      if (!signal.aborted) await this.ttsCustomClient.preloadWindow(ssmls, signal);
+      return;
+    }
     // In reading order, one after another: a windowed provider queues preloads
     // as they arrive, so the paragraph read next must reach it first.
-    const { signal } = this.#preloadAbort;
     for (const ssml of ssmls) {
+      if (signal.aborted) return;
       await this.preloadSSML(ssml, signal);
     }
   }
@@ -2106,7 +2113,15 @@ export class TTSController extends EventTarget {
     const section = this.view.book.sections?.[sectionIndex];
     if (!section?.createDocument) return [];
     try {
+      const { signal } = this.#preloadAbort;
       const doc = await this.#createSectionDoc(section);
+      if (signal.aborted) return [];
+      if (
+        !from &&
+        this.ttsClient === this.ttsCustomClient &&
+        sectionIndex === this.#ttsSectionIndex + 1
+      )
+        this.#warmedSection = { index: sectionIndex, doc };
       const { TTS } = await import('foliate-js/tts.js');
       const { textWalker } = await import('foliate-js/text-walker.js');
       const tts = new TTS(
@@ -2124,7 +2139,7 @@ export class TTSController extends EventTarget {
         ssmls.push(raw);
         const text = raw.replace(/<[^>]*>/g, ' ');
         seconds += estimateSentenceSeconds(text, this.ttsLang || 'en', voiceId);
-        if (seconds >= PRELOAD_AHEAD_SEC) break;
+        if (this.ttsClient === this.ttsCustomClient || seconds >= PRELOAD_AHEAD_SEC) break;
       }
       return ssmls;
     } catch (err) {
@@ -2297,7 +2312,9 @@ export class TTSController extends EventTarget {
           } else {
             this.dispatchSpeakMark(marks[0], true);
           }
-          await this.preloadSSML(ssml, signal);
+          // Custom voices fill their window in the scheduler. Give the audible
+          // request first access to the pool.
+          if (this.ttsClient !== this.ttsCustomClient) await this.preloadSSML(ssml, signal);
         }
         if (signal.aborted) return;
         // Paused while the utterance loaded: the engine had nothing to pause
@@ -2325,7 +2342,9 @@ export class TTSController extends EventTarget {
         };
         // Or once this paragraph is slow to become audible (uncached audio
         // waits on the network; the next paragraphs should not).
-        const preloadTimer = setTimeout(preloadNext, PRELOAD_NEXT_AFTER_MS);
+        const preloadTimer = setTimeout(() => {
+          if (this.ttsClient !== this.ttsCustomClient || marks.length <= 2) preloadNext();
+        }, PRELOAD_NEXT_AFTER_MS);
         signal.addEventListener('abort', () => clearTimeout(preloadTimer), { once: true });
         for await (const { code, mark } of iter) {
           // Anything the iterator yields means the client is done waiting:
@@ -2343,7 +2362,12 @@ export class TTSController extends EventTarget {
           // Once this paragraph is audible: stepping through the next ones is
           // synchronous DOM work that would otherwise sit in the pause before it.
           clearTimeout(preloadTimer);
-          preloadNext();
+          if (
+            this.ttsClient !== this.ttsCustomClient ||
+            code === 'end' ||
+            marks.slice(-2).some((m) => m.name === mark)
+          )
+            preloadNext();
           if (code === 'end') {
             const range = this.#getTts()?.getLastRange();
             if (this.#stopsAfter(range)) {
@@ -2685,11 +2709,14 @@ export class TTSController extends EventTarget {
   }
 
   #withdrawPreloads() {
+    this.#warmedSection = undefined;
+    this.#nextOpening = null;
     this.#preloadAbort.abort();
     this.#preloadAbort = new AbortController();
   }
 
   async stop(handover = false) {
+    if (!handover && this.bookKey) flushTTSBreakpoint(this.bookKey.split('-')[0]!);
     this.#awaitingAudioSince = null;
     // A handover (the next paragraph starting) keeps them: they are its audio.
     if (!handover) this.#withdrawPreloads();
@@ -2795,19 +2822,12 @@ export class TTSController extends EventTarget {
     const preferred = TTSUtils.getPreferredClientForLang(lang);
     const languageClient = this.#availableClients.find((client) => client.name === preferred);
     if (languageClient && !this.narrationActive) this.ttsClient = languageClient;
-    // Readest Voice is a remembered choice, never a default: for a book in a
-    // language it has no voice for, the default engine reads instead, and the
-    // choice stays remembered for books it can read.
-    // Custom services likewise, unless a voice of theirs reads any language.
     const speaks = (voices: TTSVoice[]) =>
       voices.some(
         (voice) =>
           !voice.disabled && (voice.lang === MULTILINGUAL_LANG || isSameLang(voice.lang, lang)),
       );
-    if (
-      (this.ttsClient === this.ttsReadestClient && !speaks(this.ttsReadestVoices)) ||
-      (this.ttsClient === this.ttsCustomClient && !speaks(this.ttsCustomVoices))
-    ) {
+    if (this.ttsClient === this.ttsCustomClient && !speaks(this.ttsCustomVoices)) {
       this.ttsClient = this.ttsEdgeClient.initialized ? this.ttsEdgeClient : this.ttsWebClient;
     }
     this.setPrimaryLang(lang);
@@ -2815,7 +2835,6 @@ export class TTSController extends EventTarget {
 
   async setPrimaryLang(lang: string) {
     if (this.ttsEdgeClient.initialized) this.ttsEdgeClient.setPrimaryLang(lang);
-    if (this.ttsReadestClient.initialized) this.ttsReadestClient.setPrimaryLang(lang);
     if (this.ttsCustomClient.initialized) this.ttsCustomClient.setPrimaryLang(lang);
     if (this.ttsWebClient.initialized) this.ttsWebClient.setPrimaryLang(lang);
     if (this.ttsNativeClient?.initialized) this.ttsNativeClient?.setPrimaryLang(lang);
@@ -2835,17 +2854,6 @@ export class TTSController extends EventTarget {
     const ttsWebVoices = await this.ttsWebClient.getVoices(lang);
     const ttsEdgeVoices = await this.ttsEdgeClient.getVoices(lang);
     const ttsNativeVoices = (await this.ttsNativeClient?.getVoices(lang)) ?? [];
-    // Listed for every reader, the voices their plan lacks greyed out; hidden
-    // only when there is no catalog (kill switch, offline).
-    const ttsReadestVoices =
-      (await this.ttsReadestClient.getAllVoices()).length > 0
-        ? (await this.ttsReadestClient.getVoices(lang)).filter((group) => group.voices.length > 0)
-        : [];
-    // The picker is open: boot a GPU worker so the first window is warm, but
-    // only for a reader whose plan has a Readest voice to play.
-    if (ttsReadestVoices.some((group) => group.voices.some((voice) => !voice.disabled))) {
-      this.#readestProvider.warmup();
-    }
     // The book's own narrator leads the list when there is one: it is the best
     // voice available for that book by a wide margin.
     const narrationVoices = this.narrationAvailable
@@ -2863,7 +2871,6 @@ export class TTSController extends EventTarget {
     const voicesGroups = [
       ...narrationVoices,
       ...ttsCustomVoices,
-      ...ttsReadestVoices,
       ...ttsEdgeVoices,
       ...ttsNativeVoices,
       ...ttsWebVoices,
@@ -2895,17 +2902,10 @@ export class TTSController extends EventTarget {
       return;
     }
 
-    // Never for the engine-default voice (''): Edge and native treat it as
-    // "any enabled voice", and matching it here would move a paying reader who
-    // never chose Readest Voice onto it.
     const useCustomTTS =
       voiceId !== '' &&
       this.ttsCustomClient.initialized &&
       this.ttsCustomVoices.some((voice) => voice.id === voiceId);
-    const useReadestTTS =
-      voiceId !== '' &&
-      this.ttsReadestClient.initialized &&
-      this.ttsReadestVoices.some((voice) => voice.id === voiceId && !voice.disabled);
     const useEdgeTTS = !!this.ttsEdgeVoices.find(
       (voice) => (voiceId === '' || voice.id === voiceId) && !voice.disabled,
     );
@@ -2914,9 +2914,6 @@ export class TTSController extends EventTarget {
     );
     if (useCustomTTS) {
       this.ttsClient = this.ttsCustomClient;
-      await this.ttsClient.setRate(this.ttsRate);
-    } else if (useReadestTTS) {
-      this.ttsClient = this.ttsReadestClient;
       await this.ttsClient.setRate(this.ttsRate);
     } else if (useEdgeTTS) {
       this.ttsClient = this.ttsEdgeClient;
@@ -3091,6 +3088,15 @@ export class TTSController extends EventTarget {
         // extra work for synthesized voices or exact Media Overlays.
         const sentenceCfi =
           playbackRange === range ? cfi : this.view.getCFI(this.#ttsSectionIndex, range);
+        if (!startingPlayback && this.bookKey && sentenceCfi)
+          saveTTSBreakpoint({
+            bookHash: this.bookKey.split('-')[0]!,
+            sectionIndex: this.#ttsSectionIndex,
+            cfi: sentenceCfi,
+            textSnippet: (sentence?.text ?? mark.text).slice(0, 160),
+            voiceId: this.getVoiceId(),
+            rate: this.ttsRate,
+          });
         this.dispatchEvent(new CustomEvent('tts-highlight-mark', { detail: { cfi, sentenceCfi } }));
         this.#dispatchPosition(cfi, 'sentence', startingPlayback ? playbackRange : undefined);
       } catch {
@@ -3361,9 +3367,6 @@ export class TTSController extends EventTarget {
     }
     if (this.ttsEdgeClient.initialized) {
       await this.ttsEdgeClient.shutdown();
-    }
-    if (this.ttsReadestClient.initialized) {
-      await this.ttsReadestClient.shutdown();
     }
     if (this.ttsCustomClient.initialized) {
       await this.ttsCustomClient.shutdown();

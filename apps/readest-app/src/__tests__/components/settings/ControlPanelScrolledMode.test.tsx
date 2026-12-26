@@ -12,9 +12,10 @@ import { render, cleanup, screen, fireEvent } from '@testing-library/react';
  */
 
 let currentIsFixedLayout = false;
+let isMobileApp = false;
 
 vi.mock('@/context/EnvContext', () => ({
-  useEnv: () => ({ envConfig: {}, appService: { isMobileApp: false } }),
+  useEnv: () => ({ envConfig: {}, appService: { isMobileApp } }),
 }));
 
 vi.mock('@/hooks/useTranslation', () => ({
@@ -71,9 +72,9 @@ vi.mock('@/utils/share', () => ({
   canShareText: () => true,
 }));
 
-vi.mock('@/utils/telemetry', () => ({
-  optInTelemetry: vi.fn(),
-  optOutTelemetry: vi.fn(),
+vi.mock('@/utils/bridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/bridge')>()),
+  lockScreenOrientation: vi.fn(),
 }));
 
 // Unrelated to the Scroll section and pulls in the device-control store.
@@ -92,6 +93,7 @@ vi.mock('@/app/reader/hooks/useCapturedTurn', () => ({
   applyPageTurnAttributes: (...args: unknown[]) => applyPageTurnAttributes(...args),
 }));
 
+import { useLearningUiStore } from '@/store/learningUiStore';
 import ControlPanel from '@/components/settings/ControlPanel';
 import { saveViewSettings } from '@/helpers/settings';
 
@@ -101,8 +103,46 @@ const scrolledModeSwitch = () =>
 
 afterEach(() => {
   cleanup();
+  useLearningUiStore.setState(useLearningUiStore.getInitialState());
   currentIsFixedLayout = false;
+  isMobileApp = false;
   applyPageTurnAttributes.mockClear();
+});
+
+it('shows Desktop Alt+Click Lookup only outside the mobile app', () => {
+  const { rerender } = render(<ControlPanel bookKey='test' onRegisterReset={() => {}} />);
+  expect(screen.getByText('Desktop Alt+Click Lookup')).toBeTruthy();
+  expect(screen.getByText('Touch Lookup (Center Zone)')).toBeTruthy();
+  const trigger = screen.getByRole('combobox', { name: 'Desktop Lookup Trigger' });
+  expect(trigger).toHaveProperty('value', 'double-click');
+  fireEvent.change(trigger, { target: { value: 'single-click' } });
+  expect(useLearningUiStore.getState().desktopLookupMode).toBe('single-click');
+  fireEvent.change(trigger, { target: { value: 'double-click' } });
+  isMobileApp = true;
+  rerender(<ControlPanel bookKey='test' onRegisterReset={() => {}} />);
+  expect(screen.queryByText('Desktop Alt+Click Lookup')).toBeNull();
+  expect(screen.queryByText('Desktop Lookup Trigger')).toBeNull();
+  const lookup = screen.getByRole('checkbox', { name: 'Touch Lookup (Center Zone)' });
+  expect(lookup).toHaveProperty('checked', false);
+  expect(screen.getByText(/Tap to turn pages or show the toolbar/)).toBeTruthy();
+  fireEvent.click(lookup);
+  expect(screen.getByText(/Tap a word in the center of the page/)).toBeTruthy();
+  fireEvent.click(lookup);
+});
+
+it('uses one gesture guide and one optional lookup switch for fingers and pens', () => {
+  isMobileApp = true;
+  render(<ControlPanel bookKey='test' onRegisterReset={() => {}} />);
+  expect(screen.getByText(/Use a finger or stylus to swipe between pages/)).toBeTruthy();
+  expect(screen.queryByRole('combobox', { name: 'Reading Gesture Mode' })).toBeNull();
+  expect(screen.queryByText('Pen Tap-to-Lookup')).toBeNull();
+  expect(screen.queryByText('Pen Direct Drag-Select (No Long-Press)')).toBeNull();
+  const lookup = screen.getByRole('checkbox', { name: 'Touch Lookup (Center Zone)' });
+  expect(lookup.closest('[data-setting-id="settings.control.tapToLookup"]')).toBeTruthy();
+  expect(screen.queryByText('Page turn margin')).toBeNull();
+  fireEvent.click(lookup);
+  expect(useLearningUiStore.getState().tapToLookup).toBe(true);
+  expect(screen.getByRole('combobox', { name: 'Page turn margin' })).toBeTruthy();
 });
 
 describe('Settings > Behavior > Scroll', () => {
@@ -128,13 +168,6 @@ describe('Settings > Behavior > Scroll', () => {
       false,
       false,
     );
-  });
-
-  it('offers Scrolled Mode for a fixed-layout book (PDF / CBZ)', () => {
-    currentIsFixedLayout = true;
-    render(<ControlPanel bookKey='test' onRegisterReset={() => {}} />);
-
-    expect(scrolledModeSwitch()?.disabled).toBe(false);
   });
 
   it('offers Scrolled Mode for a reflowable book', () => {

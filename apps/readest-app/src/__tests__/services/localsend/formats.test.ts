@@ -22,8 +22,8 @@ describe('partitionSupportedFiles', () => {
       file('6', 'noextension'),
       file('7', 'series.rbooks'),
     ]);
-    expect(supported.map((f) => f.id)).toEqual(['1', '3', '4', '7']);
-    expect(skipped.map((f) => f.id)).toEqual(['2', '5', '6']);
+    expect(supported.map((f) => f.id)).toEqual(['1', '4', '7']);
+    expect(skipped.map((f) => f.id)).toEqual(['2', '3', '5', '6']);
   });
 
   it('handles an empty list', () => {

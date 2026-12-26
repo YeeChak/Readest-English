@@ -108,8 +108,7 @@ describe('a mouse release that leaves no selection', () => {
     const highlightListener = vi.fn();
     const onMouseDown = (event: MouseEvent) => handleMousedown('book-1', event);
     const onMouseUp = (event: MouseEvent) => handleMouseup('book-1', event);
-    const onClick = (event: MouseEvent) =>
-      handleClick('book-1', { current: true }, false, false, event);
+    const onClick = (event: MouseEvent) => handleClick('book-1', { current: true }, false, event);
     const postMessage = vi.spyOn(window, 'postMessage');
     const singleClicks = () =>
       postMessage.mock.calls.filter(([msg]) => msg?.type === 'iframe-single-click').length;

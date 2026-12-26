@@ -34,7 +34,6 @@ import SearchResultsNav from './sidebar/SearchResultsNav';
 import VimCommandLine from './VimCommandLine';
 import BooknotesNav from './sidebar/BooknotesNav';
 import FoliateViewer from './FoliateViewer';
-import HandwritingOverlay from './handwriting/HandwritingOverlay';
 import JumpReturn from './JumpReturn';
 import SectionInfo from './SectionInfo';
 import HeaderBar from './HeaderBar';
@@ -345,8 +344,6 @@ const BookCellInner: React.FC<BookCellProps> = ({
           />
         )}
       </div>
-      {/* After the page chrome so it can't paint over ink near the edges. */}
-      <HandwritingOverlay bookKey={bookKey} gridInsets={gridInsets} />
       <BookmarkPullDown bookKey={bookKey} ribbonHidden={!!hoveredBookKey} slideRef={slideRef} />
       <PageNavigationButtons bookKey={bookKey} isDropdownOpen={isDropdownOpen} />
       <JumpReturn bookKey={bookKey} gridInsets={gridInsets} />
@@ -418,13 +415,11 @@ const BooksGrid: React.FC<BooksGridProps> = ({ bookKeys, onCloseBook, onGoToLibr
   const sideBarBookKey = useSidebarStore((s) => s.sideBarBookKey);
   const [dropdownOpenBook, setDropdownOpenBook] = useState<string>('');
 
-  const {
-    safeAreaInsets: screenInsets,
-    statusBarHiddenInsets,
-    statusBarShownInsets,
-    isIPhoneDuo,
-    screenCornerRadius,
-  } = useThemeStore();
+  const screenInsets = useThemeStore((s) => s.safeAreaInsets);
+  const statusBarHiddenInsets = useThemeStore((s) => s.statusBarHiddenInsets);
+  const statusBarShownInsets = useThemeStore((s) => s.statusBarShownInsets);
+  const isIPhoneDuo = useThemeStore((s) => s.isIPhoneDuo);
+  const screenCornerRadius = useThemeStore((s) => s.screenCornerRadius);
   const alwaysShowStatusBar = useSettingsStore((s) => s.settings.alwaysShowStatusBar);
   const aspectRatio = window.innerWidth / window.innerHeight;
   // An RTL UI lays the books out from the right.

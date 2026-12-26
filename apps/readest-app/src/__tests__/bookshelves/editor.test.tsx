@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { createRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -96,10 +97,6 @@ vi.mock('@/components/Dialog', () => ({
         {children}
       </div>
     ) : null,
-}));
-vi.mock('@/store/absServerStore', () => ({
-  useABSServerStore: () => [],
-  isAbsBookOrphaned: () => false,
 }));
 
 beforeEach(() => {
@@ -419,7 +416,7 @@ describe('bookshelf editor', () => {
       library: [
         {
           ...useLibraryStore.getState().library[0]!,
-          format: 'ABS',
+          format: 'OPDSAUDIO',
           readingStatus: 'finished',
         },
       ],
@@ -1174,3 +1171,5 @@ describe('bookshelf editor', () => {
     expect(screen.queryByRole('button', { name: 'Move down' })).toBeNull();
   });
 });
+
+setFeatureEnabled('calibreMetadata', true);

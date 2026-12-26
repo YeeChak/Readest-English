@@ -18,15 +18,13 @@ const MobileFooterBar: React.FC<FooterBarChildProps> = ({
   forceMobileLayout,
   onSetActionTab,
 }) => {
-  const isMobile = forceMobileLayout || window.innerWidth < 640 || window.innerHeight < 640;
-  const sliderHeight = useResponsiveSize(28);
   const marginIconSize = useResponsiveSize(20);
   const isIPhoneDuo = useThemeStore((s) => s.isIPhoneDuo);
-  // iPhone Duo's status-bar strip reports as a large left/right inset (#6307);
-  // the bases match the panels' px-4 and the bar's px-8.
+  // The navigation row alone sets the mobile footer's height. Anchor every
+  // panel to its top, including the row's safe area and the e-ink border.
+  const bottomOffset = '100%';
   const panelInsetStyle = getHorizontalInsetStyle(gridInsets, isIPhoneDuo, 16);
-  const barInsetStyle = getHorizontalInsetStyle(gridInsets, isIPhoneDuo, 32);
-  const bottomOffset = isMobile ? `${gridInsets.bottom * 0.33 + 64}px` : '64px';
+  const barInsetStyle = getHorizontalInsetStyle(gridInsets, isIPhoneDuo, 24);
 
   return (
     <>
@@ -43,7 +41,7 @@ const MobileFooterBar: React.FC<FooterBarChildProps> = ({
         progressValid={progressValid}
         navigationHandlers={navigationHandlers}
         bottomOffset={bottomOffset}
-        sliderHeight={sliderHeight}
+        sliderHeight={48}
         forceMobileLayout={forceMobileLayout}
         insetStyle={panelInsetStyle}
       />

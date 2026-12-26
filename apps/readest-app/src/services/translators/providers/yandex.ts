@@ -94,7 +94,7 @@ async function withRequestLimit<T>(task: () => Promise<T>, signal?: AbortSignal)
   }
 }
 
-const getRequestTarget = (endpoint: 'session' | 'translate', token?: string | null) => {
+const getRequestTarget = (endpoint: 'session' | 'translate', _token?: string | null) => {
   if (isTauriAppPlatform()) {
     return {
       fetchImpl: tauriFetch,
@@ -103,15 +103,11 @@ const getRequestTarget = (endpoint: 'session' | 'translate', token?: string | nu
       direct: true,
     };
   }
-  if (!token) {
-    throw new Error('yandex translate requires authentication in web builds');
-  }
   return {
     fetchImpl: window.fetch.bind(window),
     url: `${PROXY_URL}?endpoint=${endpoint}`,
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Bearer ${token}`,
     },
     direct: false,
   };
@@ -314,9 +310,6 @@ async function translateChunk(
 export const yandexProvider: TranslationProvider = {
   name: 'yandex',
   label: _('Yandex Translate'),
-  get authRequired() {
-    return !isTauriAppPlatform();
-  },
   translate: async (
     texts: string[],
     sourceLang: string,

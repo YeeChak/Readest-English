@@ -4,25 +4,16 @@ import React, { useEffect, useState } from 'react';
 import {
   RiAlertLine,
   RiAppleLine,
-  RiBook3Line,
-  RiBookOpenLine,
   RiBookReadLine,
-  RiBookMarkedLine,
-  RiBookShelfLine,
   RiBookmark3Line,
   RiCheckLine,
-  RiCloudFill,
   RiCloudLine,
   RiDatabase2Line,
-  RiDropboxLine,
   RiFileList3Line,
   RiGoogleLine,
-  RiHeadphoneLine,
   RiMarkdownLine,
   RiMicrosoftLine,
-  RiPlanetLine,
   RiRssLine,
-  RiSendPlaneLine,
   RiSubtractLine,
   RiWifiLine,
 } from 'react-icons/ri';
@@ -56,26 +47,17 @@ const NODE_GAP = 8;
 const LINES_WIDTH = 72;
 
 const ICONS: Record<ConnectorId, React.ElementType> = {
-  'readest-cloud': RiCloudFill,
-  kosync: RiBookOpenLine,
-  bookorbit: RiPlanetLine,
-  grimmory: RiBookShelfLine,
   readwise: RiBookReadLine,
-  hardcover: RiBook3Line,
   pagebound: RiBookmark3Line,
-  neodb: RiBookMarkedLine,
   notion: RiFileList3Line,
   obsidian: RiMarkdownLine,
-  audiobookshelf: RiHeadphoneLine,
   opds: RiRssLine,
   localsend: RiWifiLine,
-  send: RiSendPlaneLine,
   webdav: RiCloudLine,
   gdrive: RiGoogleLine,
   s3: RiDatabase2Line,
   onedrive: RiMicrosoftLine,
   icloud: RiAppleLine,
-  dropbox: RiDropboxLine,
 };
 
 const HEALTH_ICONS = { ok: RiCheckLine, failed: RiAlertLine, unknown: RiSubtractLine };

@@ -17,10 +17,33 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe('useTTSLyrics', () => {
+  test('skips background lyric work and fetches the current sheet on return', async () => {
+    vi.useFakeTimers();
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const onGetLyrics = vi.fn().mockResolvedValue({ sectionIndex: 4, lines });
+    const onGetActiveIndex = vi.fn(() => 2);
+    const { result } = renderHook(() =>
+      useTTSLyrics({ bookKey: 'b', enabled: true, onGetLyrics, onGetActiveIndex }),
+    );
+    await act(async () => {
+      await eventDispatcher.dispatch('tts-position', { bookKey: 'b', sectionIndex: 4 });
+      vi.advanceTimersByTime(60000);
+    });
+    expect(onGetLyrics).not.toHaveBeenCalled();
+    expect(onGetActiveIndex).not.toHaveBeenCalled();
+    await act(async () => {
+      visible.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(onGetLyrics).toHaveBeenCalledTimes(1);
+    expect(result.current.lines).toEqual(lines);
+    expect(result.current.activeIndex).toBe(2);
+  });
   test('fetches the section transcript once and reports it usable', async () => {
     const onGetLyrics = vi.fn().mockResolvedValue({ sectionIndex: 3, lines });
     const { result } = renderHook(() =>

@@ -1,3 +1,4 @@
+import { getUnifiedAIService, PretranslationQueue, useAIUnifiedStore } from '@/services/ai/unified';
 import { useCallback, useEffect, useEffectEvent, useRef } from 'react';
 import { FoliateView } from '@/types/view';
 import { UseTranslatorOptions } from '@/services/translators';
@@ -226,6 +227,28 @@ export function useTextTranslation(
   const promptId = viewSettings?.translationPromptId;
   const showTranslateSourceRef = useRef(viewSettings?.showTranslateSource);
 
+  const prefetch = useAIUnifiedStore((s) => s.enablePretranslation);
+  const section = progress?.index ?? progress?.range?.startContainer?.ownerDocument;
+  const ahead = useRef<{
+    queue: PretranslationQueue;
+    section: typeof section;
+    seen: WeakSet<HTMLElement>;
+  } | null>(null);
+  const context = {
+    bookTitle: book?.title,
+    bookAuthor: book?.author,
+    sourceLang: book?.primaryLanguage,
+    targetLang: targetLang || getLocale(),
+  };
+  useEffect(() => {
+    if (!translationEnabled || provider !== 'unified-ai' || !prefetch) return;
+    const queue = new PretranslationQueue();
+    ahead.current = { queue, section, seen: new WeakSet() };
+    return () => {
+      queue.dispose();
+      ahead.current = null;
+    };
+  }, [prefetch, section, translationEnabled, provider, targetLang, bookKey, view]);
   const { translate, translator } = useTranslator({
     provider,
     targetLang: targetLang || getLocale(),
@@ -256,6 +279,11 @@ export function useTextTranslation(
   const activeTranslations = useRef(0);
   // A reset starts a fresh queue while its previous requests can still resolve.
   const translationGeneration = useRef(0);
+  const viewport = useRef<AbortController | null>(null);
+  const cancelViewport = useCallback(() => {
+    viewport.current?.abort();
+    viewport.current = null;
+  }, []);
   // Read through a ref: the queue drains from observer callbacks created on
   // earlier renders. Batching providers ask for more in-flight paragraphs.
   const maxConcurrentRef = useRef(5);
@@ -273,6 +301,7 @@ export function useTextTranslation(
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelViewport();
       translationGeneration.current++;
       // The `[view]` cleanup misses these when translation was off at mount.
       if (batchTimerRef.current) {
@@ -345,6 +374,7 @@ export function useTextTranslation(
   };
 
   const updateTranslation = () => {
+    cancelViewport();
     translationGeneration.current++;
     translationQueue.current = [];
     scheduledTranslations.current = new Set();
@@ -468,7 +498,20 @@ export function useTextTranslation(
           : [];
       const useMarkup = markupChunks.length > 0;
 
-      const translated = await translate(useMarkup ? markupChunks : [text]);
+      const translated =
+        translationRef.current.provider === 'unified-ai'
+          ? [
+              await getUnifiedAIService().translateWithContext({
+                ...context,
+                targetLang: targetLang || getLocale(),
+                text,
+                mode: 'paragraph',
+                priority: 'viewport',
+                signal: (viewport.current ??= new AbortController()).signal,
+                stream: false,
+              }),
+            ]
+          : await translate(useMarkup ? markupChunks : [text]);
       if (!mountedRef.current || generation !== translationGeneration.current) return;
       const joined = translated.join('');
       // A plain-text reply is drawn as text; one that came back HTML-encoded
@@ -516,7 +559,8 @@ export function useTextTranslation(
         eventDispatcher.dispatch('translation-inserted', { bookKey, element: el });
       });
     } catch (err) {
-      console.warn('Translation failed:', err);
+      if (!(err instanceof Error && err.name === 'AbortError'))
+        console.warn('Translation failed:', err);
     } finally {
       if (!pendingDOMUpdate) scheduled.delete(el);
     }
@@ -552,6 +596,18 @@ export function useTextTranslation(
     if (startIndex === -1) return;
     const beforeContext = 2;
     const afterContext = 5;
+    const pending = ahead.current;
+    if (pending && mountedRef.current && pending.section === section) {
+      const items = nodes
+        .slice(endIndex + afterContext + 1, endIndex + afterContext + 25)
+        .flatMap((node) => {
+          if (pending.seen.has(node) || node.querySelector('.translation-target')) return [];
+          pending.seen.add(node);
+          const text = extractSourcePayload(node).text.replaceAll('\n', '').trim();
+          return text ? [{ ...context, text }] : [];
+        });
+      if (items.length) pending.queue.enqueue(items);
+    }
     nodes
       .slice(Math.max(0, startIndex - beforeContext), endIndex + afterContext + 1)
       .forEach(scheduleTranslation);
@@ -588,7 +644,7 @@ export function useTextTranslation(
       translateInRange(range);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress]);
+  }, [progress, prefetch, translationEnabled, provider, targetLang]);
 
   useEffect(() => {
     const previous = translationRef.current;
@@ -611,6 +667,7 @@ export function useTextTranslation(
 
     if (enabledChanged) {
       enabled.current = translationEnabled;
+      if (!translationEnabled) cancelViewport();
     }
 
     if (showTranslateSourceChanged) {
@@ -661,6 +718,7 @@ export function useTextTranslation(
       observerRefs.current.forEach((observer) => observer.disconnect());
       observerRefs.current = [];
       translatedElements.current = [];
+      cancelViewport();
       translationGeneration.current++;
       translationQueue.current = [];
       scheduledTranslations.current = new Set();

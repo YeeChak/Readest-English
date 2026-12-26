@@ -8,7 +8,7 @@ import Popup from '@/components/Popup';
 
 // E-ink popup pointer triangle regression: the popup is outlined by stacking a
 // white inner triangle over a black outer one. Popup positions itself above a
-// selection (dir 'up') using its ResizeObserver-measured height, and demotes
+// selection (dir 'up') using its fixed or measured border-box height, and demotes
 // the inner triangle behind the outer whenever the triangle point falls inside
 // the popup rect. In e-ink mode the container gains a 1px border, so a
 // content-box measurement under-reports the rendered height by 2px, the popup
@@ -49,11 +49,14 @@ describe('Popup e-ink triangle (popup above selection)', () => {
     roCallback = undefined;
   });
 
-  test('keeps the inner triangle on top when the popup sits above the selection', () => {
+  test.each([
+    'fixed',
+    'auto',
+  ] as const)('keeps the inner triangle on top with %s height', (mode) => {
     const { container } = render(
       <Popup
         width={200}
-        height={44}
+        height={mode === 'fixed' ? 44 : undefined}
         position={{ point: { x: 100, y: 400 }, dir: 'up' }}
         trianglePosition={{ point: { x: 150, y: 560 }, dir: 'up' }}
       >
@@ -62,9 +65,18 @@ describe('Popup e-ink triangle (popup above selection)', () => {
     );
 
     const popup = container.querySelector('#popup-container')!;
-    act(() => {
-      roCallback!(einkEntry(popup), new MockResizeObserver(() => {}) as unknown as ResizeObserver);
-    });
+    if (mode === 'fixed') {
+      // The specified CSS height already includes both borders.
+      expect(roCallback).toBeUndefined();
+    } else {
+      expect(roCallback).toBeTypeOf('function');
+      act(() => {
+        roCallback!(
+          einkEntry(popup),
+          new MockResizeObserver(() => {}) as unknown as ResizeObserver,
+        );
+      });
+    }
 
     // The popup bottom must land exactly on the triangle attachment point
     // (560 = point.y), not 2px past it.

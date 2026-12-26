@@ -180,6 +180,17 @@ describe('popup coordinates stay relative to the cell origin', () => {
     expect(compute(insets)).toEqual(none);
   });
 
+  it('keeps the toolbar above a selection near the bottom of a short split pane', () => {
+    const rect = { left: 0, right: 380, top: 60, bottom: 460 };
+    const selection = target();
+    selection.getClientRects = () =>
+      [{ left: 100, right: 150, top: 365, bottom: 395 }] as unknown as DOMRectList;
+    const anchor = getPosition(selection, rect, padding);
+    expect(anchor.dir).toBe('up');
+    const popup = getPopupPosition(anchor, rect, 270, 88, padding);
+    expect(popup.point.y + 88).toBeLessThanOrEqual(365 - rect.top);
+  });
+
   it('clamps a popup away from a side status strip', () => {
     // Target near the left edge: the popup must clear the 84px strip.
     const nearEdge = document.createElement('span');

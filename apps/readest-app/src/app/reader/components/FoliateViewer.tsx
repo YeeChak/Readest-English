@@ -1,3 +1,4 @@
+import { isFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -17,6 +18,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { getBookProgress, setPagePreview } from '@/store/readerProgressStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
+import { useShallow } from 'zustand/react/shallow';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { useParallelViewStore } from '@/store/parallelViewStore';
 import { useMouseEvent, useTouchEvent, useOpenMediaEvent } from '../hooks/useIframeEvents';
@@ -28,8 +30,6 @@ import BrightnessOverlay from './BrightnessOverlay';
 import { usePagination, viewPagination } from '../hooks/usePagination';
 import { useFoliateEvents } from '../hooks/useFoliateEvents';
 import { useFormFields } from '../hooks/useFormFields';
-import { useProgressSync } from '../hooks/useProgressSync';
-import { useABSProgressSync } from '../hooks/useABSProgressSync';
 import { useProgressAutoSave } from '../hooks/useProgressAutoSave';
 import {
   CHUNKED_SECTION_THRESHOLD,
@@ -44,9 +44,6 @@ import { useBackgroundTexture } from '@/hooks/useBackgroundTexture';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEinkMode } from '@/hooks/useEinkMode';
-import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
-import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
-import { useKOSync } from '../hooks/useKOSync';
 import { useFileSync } from '../hooks/useFileSync';
 import {
   applyEinkModeAttribute,
@@ -79,7 +76,6 @@ import { keepScrolledPosition } from '@/app/reader/utils/keepScrolledPosition';
 import { getFixedLayoutDocs } from '@/app/reader/utils/fixedLayoutDocs';
 import { useVocabularyStore } from '@/store/vocabularyStore';
 import { vocabularyLang } from '@/services/vocabulary/entry';
-import { initVocabularySync } from '@/services/vocabulary/vocabularySync';
 import { getBookDirFromLanguage, getBookDirFromWritingMode } from '@/utils/book';
 import { getIndexFromCfi } from '@/utils/cfi';
 import { useUICSS } from '@/hooks/useUICSS';
@@ -102,6 +98,7 @@ import {
   setImageViewerGesture,
 } from '../utils/iframeEventHandlers';
 import { getCurrentRendererLayout, useDuoPose } from '@/hooks/useDuoPose';
+import { getMaxColumnCount, usesMobileColumnLimit } from '@/utils/config';
 import { applyRendererLayout } from '@/utils/duo';
 import { getLockedPanX } from '../utils/lockedPan';
 import { getDirFromUILanguage } from '@/utils/rtl';
@@ -116,7 +113,6 @@ import {
 import { lockScreenOrientation, setSelectionSuppressed } from '@/utils/bridge';
 import { useTextTranslation } from '../hooks/useTextTranslation';
 import { useBookCoverAutoSave } from '../hooks/useAutoSaveBookCover';
-import { useDiscordPresence } from '@/hooks/useDiscordPresence';
 import { manageSyntaxHighlighting } from '@/utils/highlightjs';
 import { isDialogueHighlightActive, manageDialogueHighlight } from '@/utils/dialogueHighlight';
 import { getViewInsets } from '@/utils/insets';
@@ -141,13 +137,11 @@ import AutoscrollIndicator from './AutoscrollIndicator';
 import AutoScrollControl from './AutoScrollControl';
 import AutoScrollSpeedOverlay from './AutoScrollSpeedOverlay';
 import Spinner from '@/components/Spinner';
-import KOSyncConflictResolver from './KOSyncResolver';
 import ImageViewer from './ImageViewer';
 import ImageContextMenu from './ImageContextMenu';
 import TableViewer from './TableViewer';
 import ExternalLinkConfirm from './ExternalLinkConfirm';
 import { getTTSMiniPlayerClearance } from '../utils/ttsMiniPlayerPosition';
-import { getDrawingDockClearance } from '../utils/drawingDock';
 
 declare global {
   interface Window {
@@ -162,35 +156,18 @@ const isLandscapeBox = (el: Element) => {
   return width > height;
 };
 
-// The hooks that follow the reading position (progress sync and save, KOSync, file sync, the
+// The hooks that follow the reading position (progress sync and save, file sync, the
 // translation of the shown page) subscribe to the progress, which every page turn writes. Here they
 // re-render on a turn without the viewer and everything it holds.
 const PositionFollowers: React.FC<{
   bookKey: string;
   viewRef: React.RefObject<FoliateView | null>;
 }> = ({ bookKey, viewRef }) => {
-  useProgressSync(bookKey);
-  useABSProgressSync(bookKey);
   useProgressAutoSave(bookKey);
-  const syncs = [
-    useKOSync(bookKey),
-    useKOSync(bookKey, bookOrbitProgressProvider),
-    useKOSync(bookKey, grimmoryProgressProvider),
-  ];
   useFileSync(bookKey);
   useTextTranslation(bookKey, viewRef.current);
 
-  return syncs.map((sync, i) =>
-    sync.syncState === 'conflict' && sync.conflictDetails ? (
-      <KOSyncConflictResolver
-        key={i}
-        details={sync.conflictDetails}
-        onResolveWithLocal={sync.resolveWithLocal}
-        onResolveWithRemote={sync.resolveWithRemote}
-        onClose={sync.resolveWithLocal}
-      />
-    ) : null,
-  );
+  return null;
 };
 
 // Foliate rounds a location down, so the book's last page reads total / total.
@@ -210,11 +187,19 @@ const FoliateViewer: React.FC<{
   const _ = useTranslation();
   const searchParams = useSearchParams();
   const { appService, envConfig } = useEnv();
-  const { themeCode, isDarkMode, isIPhoneDuo, duoFold, safeAreaInsets, statusBarHiddenInsets } =
-    useThemeStore();
+  const themeCode = useThemeStore((s) => s.themeCode);
+  const isDarkMode = useThemeStore((s) => s.isDarkMode);
+  const isIPhoneDuo = useThemeStore((s) => s.isIPhoneDuo);
+  const duoFold = useThemeStore((s) => s.duoFold);
+  const safeAreaInsets = useThemeStore((s) => s.safeAreaInsets);
+  const statusBarHiddenInsets = useThemeStore((s) => s.statusBarHiddenInsets);
   const duoPose = useDuoPose();
-  const { settings } = useSettingsStore();
-  const { loadFont, loadCustomFonts, getLoadedFonts, getAvailableFonts } = useCustomFontStore();
+  const settings = useSettingsStore((s) => s.settings);
+  const loadFont = useCustomFontStore((s) => s.loadFont);
+  const loadCustomFonts = useCustomFontStore((s) => s.loadCustomFonts);
+  const loadedFonts = useCustomFontStore(useShallow((s) => s.getLoadedFonts()));
+  const getLoadedFonts = useCustomFontStore((s) => s.getLoadedFonts);
+  const getAvailableFonts = useCustomFontStore((s) => s.getAvailableFonts);
   // Per-field selectors — see store/readerProgressStore.ts header for the
   // "destructure-subscribes-the-whole-store" rationale.
   const getView = useReaderStore((s) => s.getView);
@@ -234,7 +219,7 @@ const FoliateViewer: React.FC<{
   const { applyBackgroundTexture } = useBackgroundTexture();
   const { applyEinkMode } = useEinkMode();
   const bookData = getBookData(bookKey);
-  const viewState = getViewState(bookKey);
+  const viewState = useReaderStore((s) => s.getViewState(bookKey));
   const viewSettings = getViewSettings(bookKey);
   // PDF theme colors reach the canvas through CanvasRenderingContext2D.filter,
   // which WebKit lacks, so a setting synced from another device can't apply here.
@@ -284,12 +269,6 @@ const FoliateViewer: React.FC<{
   }, []);
 
   useAutoFocus<HTMLDivElement>({ ref: containerRef });
-
-  useDiscordPresence(
-    bookData?.book || null,
-    !!viewState?.isPrimary,
-    settings.discordRichPresenceEnabled,
-  );
 
   useEffect(() => {
     const timer = setTimeout(() => setToastMessage(''), 2000);
@@ -535,7 +514,7 @@ const FoliateViewer: React.FC<{
   // expand()) without touching the settings value, so the loaded fonts are
   // part of the key.
   const settingsFingerprint = viewSettings
-    ? JSON.stringify(viewSettings) + '|' + JSON.stringify(getLoadedFonts())
+    ? JSON.stringify(viewSettings) + '|' + JSON.stringify(loadedFonts)
     : '';
   const stablePageNumbers = viewSettings?.stablePageNumbers;
   useEffect(() => {
@@ -573,10 +552,20 @@ const FoliateViewer: React.FC<{
         // `(orientation: ...)` rules follow (see applyOrientationMedia), and
         // changes what the book's vw/vh lengths resolve to.
         let landscape = isLandscapeBox(el);
+        const fitColumns = !isIPhoneDuo && usesMobileColumnLimit();
         observer = new ResizeObserver(([entry]) => {
           invalidateChapterScreens();
           if (entry && !getBookData(bookKey)?.isFixedLayout) {
             const { width, height } = entry.contentRect;
+            // A split or sidebar changes this pane without resizing the window.
+            // Only cross a column boundary once: each write repaginates the book.
+            const settings = fitColumns && width > 0 && getViewSettings(bookKey);
+            if (settings) {
+              const columns = String(getMaxColumnCount(settings, width));
+              if (el.renderer.getAttribute('max-column-count') !== columns) {
+                el.renderer.setAttribute('max-column-count', columns);
+              }
+            }
             for (const { doc } of el.renderer.getContents()) {
               const vertical = !!doc.body && getDirection(doc).vertical;
               applyViewportUnits(doc, width, height, vertical);
@@ -596,7 +585,7 @@ const FoliateViewer: React.FC<{
       cancelAnimationFrame(raf);
       observer?.disconnect();
     };
-  }, [bookKey, invalidateChapterScreens]);
+  }, [bookKey, invalidateChapterScreens, isIPhoneDuo, getViewSettings]);
 
   const getDocTransformHandler = ({ width, height }: { width: number; height: number }) => {
     return (event: Event) => {
@@ -644,7 +633,6 @@ const FoliateViewer: React.FC<{
                 'sanitizer',
                 'simplecc',
                 'nbsp',
-                'proofread',
                 'warichu',
               ],
             };
@@ -820,13 +808,7 @@ const FoliateViewer: React.FC<{
         );
         detail.doc.addEventListener(
           'click',
-          handleClick.bind(
-            null,
-            bookKey,
-            doubleClickDisabled,
-            !!bookData?.isFixedLayout,
-            bookData?.book?.format === 'CBZ',
-          ),
+          handleClick.bind(null, bookKey, doubleClickDisabled, !!bookData?.isFixedLayout),
         );
         detail.doc.addEventListener('wheel', handleWheel.bind(null, bookKey));
         if (bookData?.isFixedLayout) {
@@ -880,10 +862,7 @@ const FoliateViewer: React.FC<{
   });
   useEffect(() => {
     if (!appService) return;
-    void useVocabularyStore
-      .getState()
-      .load(appService)
-      .then(() => initVocabularySync());
+    void useVocabularyStore.getState().load(appService);
   }, [appService]);
   const buildWordLensCtx = (bookLang?: string | null) => {
     // Read the live setting (not the first-render `settings` snapshot closed over
@@ -940,12 +919,14 @@ const FoliateViewer: React.FC<{
     const isFixedLayout = bookDoc.rendition?.layout === 'pre-paginated';
     for (const { doc } of contents) {
       if (doc) {
-        const hasPending = doc.querySelectorAll('.warichu-pending').length > 0;
-        const hasExisting = doc.querySelectorAll('.warichu-head').length > 0;
-        if (hasPending) {
-          layoutWarichu(doc);
-        } else if (hasExisting) {
-          relayoutWarichu(doc);
+        if (isFeatureEnabled('advancedTypography')) {
+          const hasPending = doc.querySelectorAll('.warichu-pending').length > 0;
+          const hasExisting = doc.querySelectorAll('.warichu-head').length > 0;
+          if (hasPending) {
+            layoutWarichu(doc);
+          } else if (hasExisting) {
+            relayoutWarichu(doc);
+          }
         }
         if (vs && appService && !isFixedLayout) {
           void refreshSectionGlosses(doc, vs, buildWordLensCtx(bookLang));
@@ -1240,7 +1221,7 @@ const FoliateViewer: React.FC<{
       applyEinkMode(eink);
       // Resolved after the awaits above: the Duo's pose can arrive while the
       // book opens, before the re-layout effect has a renderer to apply it to.
-      const rendererLayout = getCurrentRendererLayout(viewSettings);
+      const rendererLayout = getCurrentRendererLayout(viewSettings, view.clientWidth);
       const { maxColumnCount, maxInlineSize } = rendererLayout;
       if (bookDoc?.rendition?.layout === 'pre-paginated') {
         bookDoc.rendition.spread = rendererLayout.spreadMode;
@@ -1321,7 +1302,7 @@ const FoliateViewer: React.FC<{
       }
       // The reader is showing a deep-link target, not the user's actual reading
       // position. Mark the view as a preview so progress writers (auto-save,
-      // cloud sync, kosync) skip until the user takes a reading action. The
+      // cloud sync) skip until the user takes a reading action. The
       // flag clears on the first user-initiated relocate (page / scroll) in
       // docRelocateHandler below. Set before `inited` so everything that starts
       // reading on init (e.g. Auto Scroll resume) already sees the preview.
@@ -1386,7 +1367,6 @@ const FoliateViewer: React.FC<{
         : 0;
     // The drawing dock stays up for the whole drawing session, so the text
     // makes room for it instead of running underneath.
-    const drawingDock = viewState?.drawingEnabled ? getDrawingDockClearance(gridInsets) : null;
     // Vertical mode cannot scroll lines vertically out from under top/bottom
     // safe-area insets (Dynamic Island/notch, home indicator/rounded corners).
     // Preserve gridInsets.top and gridInsets.bottom while dividing out
@@ -1407,7 +1387,6 @@ const FoliateViewer: React.FC<{
         : showBottomFooter
           ? insets.bottom
           : viewInsets.bottom) + moreBottomInset,
-      drawingDock?.bottom ?? 0,
     );
     const leftMargin = baseLeftInset + moreLeftInset;
     viewRef.current?.renderer.setAttribute('margin-top', `${topMargin}px`);
@@ -1439,7 +1418,6 @@ const FoliateViewer: React.FC<{
       const scrollTop = headerVisible ? topMargin : 0;
       const scrollBottom = Math.max(
         footerVisible ? Math.max(footerBarHeight, miniPlayerClearance) : miniPlayerClearance,
-        drawingDock?.bottom ?? 0,
       );
       setScrollMargins({ top: bookData?.isFixedLayout ? 0 : scrollTop, bottom: scrollBottom });
     } else {
@@ -1651,12 +1629,10 @@ const FoliateViewer: React.FC<{
   useEffect(() => {
     const renderer = viewRef.current?.renderer;
     if (!renderer || !viewSettings || bookDoc.rendition?.layout === 'pre-paginated') return;
-    renderer.setAttribute(
-      'max-inline-size',
-      `${getCurrentRendererLayout(viewSettings).maxInlineSize}px`,
-    );
+    const layout = getCurrentRendererLayout(viewSettings, viewRef.current?.clientWidth);
+    applyRendererLayout(renderer, layout, bookDoc.rendition);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewSettings?.vertical]);
+  }, [viewSettings?.vertical, viewSettings?.scrolled, viewSettings?.maxColumnCount]);
 
   // The max inline size depends on the window (a near-square window trims it
   // on touch devices, and vertical writing measures the longer screen axis),
@@ -1673,7 +1649,8 @@ const FoliateViewer: React.FC<{
         const renderer = viewRef.current?.renderer;
         const viewSettings = getViewSettings(bookKey);
         if (!renderer || !viewSettings) return;
-        applyRendererLayout(renderer, getCurrentRendererLayout(viewSettings), bookDoc.rendition);
+        const layout = getCurrentRendererLayout(viewSettings, viewRef.current?.clientWidth);
+        applyRendererLayout(renderer, layout, bookDoc.rendition);
       }, 150);
     };
     window.addEventListener('resize', handleResize);
@@ -1742,7 +1719,7 @@ const FoliateViewer: React.FC<{
     viewSettings?.scrolled,
     viewSettings?.noContinuousScroll,
     viewState?.ttsEnabled,
-    viewState?.drawingEnabled,
+
     // Switching Player Style changes whether a band is reserved at all.
     viewSettings?.ttsPlayerStyle,
     // footerReservesBand inputs: the band must collapse/return live when the

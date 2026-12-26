@@ -141,12 +141,15 @@ const FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,md5Checksum';
  * `nextPageToken` that drives pagination. Pass `pageToken` to fetch a
  * subsequent page; omit it for the first page.
  */
-export const listUrl = (query: string, pageToken?: string): string => {
+export const listUrl = (query: string, pageToken?: string, checkSharing = false): string => {
   const url = new URL(FILES_ENDPOINT);
   url.searchParams.set('q', query);
   // `nextPageToken` rides alongside the per-row fields so a large directory is
   // drained page by page rather than silently truncated at the first page.
-  url.searchParams.set('fields', `nextPageToken,files(${FILE_FIELDS})`);
+  url.searchParams.set(
+    'fields',
+    `nextPageToken,files(${FILE_FIELDS}${checkSharing ? ',shared' : ''})`,
+  );
   url.searchParams.set('pageSize', String(LIST_PAGE_SIZE));
   if (pageToken) url.searchParams.set('pageToken', pageToken);
   return url.toString();

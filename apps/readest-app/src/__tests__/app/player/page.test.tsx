@@ -1,8 +1,7 @@
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import type { Book } from '@/types/book';
-import type { ABSEpisode, ABSMediaProgress } from '@/types/audiobookshelf';
 
 // React StrictMode (dev-only, e.g. under `pnpm dev-web`) runs every effect
 // through mount -> cleanup -> mount again on the SAME component instance
@@ -27,9 +26,7 @@ import type { ABSEpisode, ABSMediaProgress } from '@/types/audiobookshelf';
 // book's object reference, and checks the controller's CURRENT state before
 // calling start() instead of a flag frozen at claim time.
 const mocks = vi.hoisted(() => ({
-  openAudiobookSession: vi.fn(),
-  openBookOrbitAudiobookSession: vi.fn(),
-  loadAbsEpisodes: vi.fn(),
+  openOpdsAudiobookSession: vi.fn(),
   getSessionByHash: vi.fn(() => null as { bookKey: string; controller: unknown } | null),
   // A real listener set (not a mock fn) so tests can simulate the manager
   // firing 'session-changed' by just invoking every registered callback -
@@ -65,17 +62,13 @@ vi.mock('@/store/themeStore', () => ({
 }));
 
 const appService = {};
+vi.mock('@/services/features/registry', () => ({ isFeatureEnabled: () => true }));
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ envConfig: { getAppService: async () => appService }, appService }),
 }));
 
-vi.mock('@/services/audiobook/openAudiobook', () => ({
-  openAudiobookSession: mocks.openAudiobookSession,
-  loadAbsEpisodes: mocks.loadAbsEpisodes,
-}));
-
-vi.mock('@/services/bookorbit/openBookOrbitAudiobook', () => ({
-  openBookOrbitAudiobookSession: mocks.openBookOrbitAudiobookSession,
+vi.mock('@/services/opds/openOpdsAudiobook', () => ({
+  openOpdsAudiobookSession: mocks.openOpdsAudiobookSession,
 }));
 
 vi.mock('@/services/tts/TTSSessionManager', () => ({
@@ -107,22 +100,7 @@ vi.mock('@/components/Spinner', () => ({
 // handleSelectEpisode). The button has no text content, so it does not
 // change `.textContent` for the existing `player-view` assertions below.
 vi.mock('@/app/player/components/PlayerView', () => ({
-  default: ({
-    bookKey,
-    onSelectEpisode,
-  }: {
-    bookKey: string;
-    onSelectEpisode: (episode: ABSEpisode) => void;
-  }) => (
-    <div data-testid='player-view'>
-      {bookKey}
-      <button
-        type='button'
-        aria-label='switch-episode'
-        onClick={() => onSelectEpisode({ id: 'ep2' } as ABSEpisode)}
-      />
-    </div>
-  ),
+  default: ({ bookKey }: { bookKey: string }) => <div data-testid='player-view'>{bookKey}</div>,
 }));
 
 // NOT mocked: this is the real store. The regression this file pins is
@@ -131,15 +109,12 @@ vi.mock('@/app/player/components/PlayerView', () => ({
 // reproduce - a static "always the same object" mock is why this path went
 // unexercised the first time around.
 import { useLibraryStore } from '@/store/libraryStore';
-import { navigateToLibrary } from '@/utils/nav';
-import { eventDispatcher } from '@/utils/event';
-import { BookOrbitAuthError } from '@/services/bookorbit/client';
 import PlayerPage from '@/app/player/page';
 
 const book: Book = {
   hash: 'h1',
-  format: 'ABS',
-  filePath: 'abs://srv1/item1',
+  format: 'OPDSAUDIO',
+  filePath: 'opdsaudio://srv1/item1',
   title: 'Pride and Prejudice',
   author: 'Jane Austen',
   createdAt: 0,
@@ -147,21 +122,6 @@ const book: Book = {
 };
 
 // Same hash as `book` - the route's `id` is fixed to 'h1' by the
-// next/navigation mock above, so every fixture must resolve through it.
-const podcastBook: Book = {
-  hash: 'h1',
-  format: 'ABS',
-  filePath: 'abs://srv1/show1',
-  title: 'The Daily Show',
-  author: 'A Network',
-  absMediaType: 'podcast',
-  createdAt: 0,
-  updatedAt: 0,
-};
-
-const episode1: ABSEpisode = { id: 'ep1', title: 'Episode One', publishedAt: 2000, duration: 600 };
-const episode2: ABSEpisode = { id: 'ep2', title: 'Episode Two', publishedAt: 1000, duration: 500 };
-
 describe('PlayerPage under React StrictMode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -177,7 +137,7 @@ describe('PlayerPage under React StrictMode', () => {
 
   it('resolves the session and renders the player through StrictMode double-invoked effects', async () => {
     const start = vi.fn().mockResolvedValue(undefined);
-    mocks.openAudiobookSession.mockResolvedValue({
+    mocks.openOpdsAudiobookSession.mockResolvedValue({
       bookKey: 'h1-abc123',
       controller: { kind: 'audiobook', state: 'stopped', start },
     });
@@ -189,14 +149,14 @@ describe('PlayerPage under React StrictMode', () => {
     );
 
     // Pre-fix, this never settles: the spinner spins forever and
-    // openAudiobookSession's result is discarded by the stale `cancelled`
+    // openOpdsAudiobookSession's result is discarded by the stale `cancelled`
     // flag from the replayed effect's own (never-cleared) guard.
     await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
     expect(screen.getByTestId('player-view').textContent).toBe('h1-abc123');
 
     // Exactly one open, and exactly one start() - not a second independent
     // claim, and not a second (frozen-flag) resume - racing the first.
-    expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(1);
+    expect(mocks.openOpdsAudiobookSession).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledTimes(1);
   });
 
@@ -207,12 +167,12 @@ describe('PlayerPage under React StrictMode', () => {
       state: 'stopped',
       start,
     };
-    mocks.openAudiobookSession.mockResolvedValue({ bookKey: 'h1-abc123', controller });
+    mocks.openOpdsAudiobookSession.mockResolvedValue({ bookKey: 'h1-abc123', controller });
 
     render(<PlayerPage />);
 
     await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-    expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(1);
+    expect(mocks.openOpdsAudiobookSession).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledTimes(1);
 
     // The user taps pause in the player - the controller's own state moves
@@ -236,435 +196,7 @@ describe('PlayerPage under React StrictMode', () => {
       await Promise.resolve();
     });
 
-    expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(1);
+    expect(mocks.openOpdsAudiobookSession).toHaveBeenCalledTimes(1);
     expect(start).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('PlayerPage with a podcast show', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // clearAllMocks keeps queued mockResolvedValueOnce values; drop them so
-    // one test's unconsumed episode fetch can't leak into the next.
-    mocks.loadAbsEpisodes.mockReset();
-    mocks.getSessionByHash.mockReturnValue(null);
-    mocks.sessionListeners.clear();
-    useLibraryStore.getState().setLibrary([podcastBook]);
-  });
-
-  afterEach(() => {
-    cleanup();
-    useLibraryStore.getState().setLibrary([]);
-  });
-
-  it('renders the Episodes view without claiming a session or navigating away', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    expect(screen.getByText('Episode Two')).toBeTruthy();
-    expect(screen.queryByTestId('player-view')).toBeNull();
-    expect(mocks.openAudiobookSession).not.toHaveBeenCalled();
-    expect(navigateToLibrary).not.toHaveBeenCalled();
-  });
-
-  it('adopts an already-live session for the show directly into the transport view', async () => {
-    const start = vi.fn().mockResolvedValue(undefined);
-    mocks.getSessionByHash.mockReturnValue({
-      bookKey: 'h1-live',
-      controller: { kind: 'audiobook', state: 'playing', start, getEpisodeId: () => 'ep1' },
-    });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-    expect(screen.getByTestId('player-view').textContent).toBe('h1-live');
-    expect(mocks.openAudiobookSession).not.toHaveBeenCalled();
-    expect(mocks.loadAbsEpisodes).not.toHaveBeenCalled();
-    // Adopting a live session must not restart playback the user may have
-    // already paused.
-    expect(start).not.toHaveBeenCalled();
-  });
-
-  it('claims a session for the tapped episode and auto-starts it', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    const start = vi.fn().mockResolvedValue(undefined);
-    mocks.openAudiobookSession.mockResolvedValue({
-      bookKey: 'h1-ep1',
-      controller: { kind: 'audiobook', state: 'stopped', start, getEpisodeId: () => 'ep1' },
-    });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-    expect(mocks.openAudiobookSession).toHaveBeenCalledWith(
-      expect.objectContaining({ book: podcastBook, episodeId: 'ep1' }),
-    );
-    expect(start).toHaveBeenCalledTimes(1);
-  });
-
-  it('carries the previous rate onto a newly claimed episode controller when switching episodes', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    const controller1 = {
-      kind: 'audiobook',
-      state: 'stopped',
-      rate: 1,
-      start: vi.fn().mockResolvedValue(undefined),
-      setRate: vi.fn().mockResolvedValue(undefined),
-      getEpisodeId: () => 'ep1',
-    };
-    const controller2 = {
-      kind: 'audiobook',
-      state: 'stopped',
-      rate: 1,
-      start: vi.fn().mockResolvedValue(undefined),
-      setRate: vi.fn().mockResolvedValue(undefined),
-      getEpisodeId: () => 'ep2',
-    };
-    mocks.openAudiobookSession
-      .mockResolvedValueOnce({ bookKey: 'h1-ep1', controller: controller1 })
-      .mockResolvedValueOnce({ bookKey: 'h1-ep2', controller: controller2 });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-
-    // The controller (not this route) owns rate; this simulates the user
-    // having bumped playback speed to 1.5x while episode one was playing.
-    controller1.rate = 1.5;
-
-    fireEvent.click(screen.getByLabelText('switch-episode'));
-
-    await waitFor(() => expect(screen.getByTestId('player-view').textContent).toBe('h1-ep2'));
-    // The new controller's clock always starts at 1x - without carrying the
-    // old rate over, the switch would silently drop back to 1x.
-    expect(controller2.setRate).toHaveBeenCalledWith(1.5);
-  });
-
-  it('does not call setRate on the very first episode claim (no prior controller)', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    const setRate = vi.fn().mockResolvedValue(undefined);
-    mocks.openAudiobookSession.mockResolvedValue({
-      bookKey: 'h1-ep1',
-      controller: {
-        kind: 'audiobook',
-        state: 'stopped',
-        rate: 1,
-        start: vi.fn().mockResolvedValue(undefined),
-        setRate,
-        getEpisodeId: () => 'ep1',
-      },
-    });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-    expect(setRate).not.toHaveBeenCalled();
-  });
-
-  it('applies the outgoing controller rate at claim-resolution time, not tap time', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    const controller1 = {
-      kind: 'audiobook',
-      state: 'stopped',
-      rate: 1,
-      start: vi.fn().mockResolvedValue(undefined),
-      setRate: vi.fn().mockResolvedValue(undefined),
-      getEpisodeId: () => 'ep1',
-    };
-    const controller2 = {
-      kind: 'audiobook',
-      state: 'stopped',
-      rate: 1,
-      start: vi.fn().mockResolvedValue(undefined),
-      setRate: vi.fn().mockResolvedValue(undefined),
-      getEpisodeId: () => 'ep2',
-    };
-    mocks.openAudiobookSession.mockResolvedValueOnce({
-      bookKey: 'h1-ep1',
-      controller: controller1,
-    });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-
-    let resolveSecondClaim!: (value: { bookKey: string; controller: typeof controller2 }) => void;
-    mocks.openAudiobookSession.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveSecondClaim = resolve;
-      }),
-    );
-
-    fireEvent.click(screen.getByLabelText('switch-episode'));
-
-    // The user changes speed on the OUTGOING (episode one) controller while
-    // the episode-two claim is still in flight - a rate captured at tap
-    // time (before this) would miss it.
-    controller1.rate = 1.75;
-
-    await act(async () => {
-      resolveSecondClaim({ bookKey: 'h1-ep2', controller: controller2 });
-    });
-
-    await waitFor(() => expect(screen.getByTestId('player-view').textContent).toBe('h1-ep2'));
-    expect(controller2.setRate).toHaveBeenCalledWith(1.75);
-  });
-
-  it('returns to the Episodes view with refreshed progress once the episode session ends', async () => {
-    const finishedProgress: ABSMediaProgress = {
-      libraryItemId: 'show1',
-      episodeId: 'ep1',
-      currentTime: 600,
-      duration: 600,
-      isFinished: true,
-      lastUpdate: 0,
-    };
-    mocks.loadAbsEpisodes
-      .mockResolvedValueOnce({ episodes: [episode1], progressByEpisodeId: new Map() })
-      .mockResolvedValueOnce({
-        episodes: [episode1],
-        progressByEpisodeId: new Map([['ep1', finishedProgress]]),
-      });
-    const start = vi.fn().mockResolvedValue(undefined);
-    mocks.openAudiobookSession.mockResolvedValue({
-      bookKey: 'h1-ep1',
-      controller: { kind: 'audiobook', state: 'stopped', start, getEpisodeId: () => 'ep1' },
-    });
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-
-    // The live session ends elsewhere (natural end, error, or user stop).
-    // `player-view` appears on commit, but the route subscribes to
-    // 'session-changed' in a passive effect that can run a task later on a
-    // loaded runner - firing before it lands would reach no listener.
-    await waitFor(() => expect(mocks.sessionListeners.size).toBe(1));
-    mocks.getSessionByHash.mockReturnValue(null);
-    act(() => {
-      mocks.sessionListeners.forEach((fn) => fn());
-    });
-
-    await waitFor(() => expect(screen.queryByTestId('player-view')).toBeNull());
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    expect(mocks.loadAbsEpisodes).toHaveBeenCalledTimes(2);
-  });
-
-  it('bounces to the library when the adopted session ends and the episode refetch fails', async () => {
-    // Adopting a live session skips episode loading entirely (asserted
-    // above), so `episodes` is still null when this session ends - the
-    // route has nothing to fall back to except a fresh loadAbsEpisodes
-    // call. If that call also fails (server gone, fetch error), the route
-    // must not just swallow it and sit on the bare spinner forever.
-    const start = vi.fn().mockResolvedValue(undefined);
-    mocks.getSessionByHash.mockReturnValue({
-      bookKey: 'h1-live',
-      controller: { kind: 'audiobook', state: 'playing', start, getEpisodeId: () => 'ep1' },
-    });
-    mocks.loadAbsEpisodes.mockResolvedValue(null);
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-
-    // `player-view` appears on commit, but the route subscribes to
-    // 'session-changed' in a passive effect that can run a task later on a
-    // loaded runner - firing before it lands would reach no listener.
-    await waitFor(() => expect(mocks.sessionListeners.size).toBe(1));
-    mocks.getSessionByHash.mockReturnValue(null);
-    act(() => {
-      mocks.sessionListeners.forEach((fn) => fn());
-    });
-
-    await waitFor(() => expect(navigateToLibrary).toHaveBeenCalledTimes(1));
-  });
-
-  it('ignores a second episode tap while a claim is already in flight', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    let resolveClaim!: (value: {
-      bookKey: string;
-      controller: {
-        kind: 'audiobook';
-        state: string;
-        start: () => Promise<void>;
-        getEpisodeId: () => string;
-      };
-    }) => void;
-    mocks.openAudiobookSession.mockReturnValue(
-      new Promise((resolve) => {
-        resolveClaim = resolve;
-      }),
-    );
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-    fireEvent.click(screen.getByText('Episode Two'));
-
-    // Let any (incorrectly) fired second claim's microtasks start.
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    // Pre-fix: two taps before the first claim settles put two full claims
-    // in flight (two getItemExpanded fetches, two server sessions). Only
-    // the first tap's claim must have gone out.
-    expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(1);
-    expect(mocks.openAudiobookSession).toHaveBeenCalledWith(
-      expect.objectContaining({ episodeId: 'ep1' }),
-    );
-
-    const start = vi.fn().mockResolvedValue(undefined);
-    await act(async () => {
-      resolveClaim({
-        bookKey: 'h1-ep1',
-        controller: { kind: 'audiobook', state: 'stopped', start, getEpisodeId: () => 'ep1' },
-      });
-    });
-
-    await waitFor(() => expect(screen.getByTestId('player-view')).toBeTruthy());
-    // Still just the one claim - the guard must have cleared after settling
-    // rather than leaving the route permanently locked out, but nothing here
-    // re-tapped, so no second claim should exist either.
-    expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(1);
-  });
-
-  it('clears the pending row and allows a retap when the claim fails', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    // A failed claim (episode not found, connection error) already toasts
-    // and resolves null - openAudiobookSession never rejects for this.
-    let resolveClaim!: (value: null) => void;
-    mocks.openAudiobookSession.mockReturnValue(
-      new Promise((resolve) => {
-        resolveClaim = resolve;
-      }),
-    );
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-
-    // Confirms the row actually went busy first - a route that never wires
-    // pendingEpisodeId through would trivially "clear" a row that was never
-    // marked busy in the first place.
-    expect(screen.getByText('Episode One').closest('button')?.getAttribute('aria-busy')).toBe(
-      'true',
-    );
-
-    await act(async () => {
-      resolveClaim(null);
-    });
-
-    // Pre-fix: nothing ever cleared pendingEpisodeId on a null result, so
-    // the tapped row stayed aria-busy="true" forever.
-    await waitFor(() =>
-      expect(screen.getByText('Episode One').closest('button')?.getAttribute('aria-busy')).toBe(
-        'false',
-      ),
-    );
-    expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(1);
-
-    // Retapping must actually go out - not silently swallowed by a
-    // re-entrancy guard that never cleared.
-    fireEvent.click(screen.getByText('Episode One'));
-    await waitFor(() => expect(mocks.openAudiobookSession).toHaveBeenCalledTimes(2));
-  });
-
-  it('shows the pending state on the route-level Episodes list while a claim is in flight', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-    let resolveClaim!: (value: null) => void;
-    mocks.openAudiobookSession.mockReturnValue(
-      new Promise((resolve) => {
-        resolveClaim = resolve;
-      }),
-    );
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-    fireEvent.click(screen.getByText('Episode One'));
-
-    expect(screen.getByText('Episode One').closest('button')?.getAttribute('aria-busy')).toBe(
-      'true',
-    );
-    // Only the tapped row is busy, not every row in the list.
-    expect(screen.getByText('Episode Two').closest('button')?.getAttribute('aria-busy')).toBe(
-      'false',
-    );
-
-    await act(async () => {
-      resolveClaim(null);
-      await Promise.resolve();
-    });
-  });
-});
-
-describe('PlayerPage with a BookOrbit audiobook', () => {
-  afterEach(() => {
-    cleanup();
-    useLibraryStore.getState().setLibrary([]);
-  });
-
-  // A revoked or expired API key, one sent to a server before BookOrbit 3.8,
-  // or a password that is not the account's: the server refuses the sign-in.
-  // The route used to keep spinning with nothing said (#7508).
-  it('says the sign-in failed and returns to the library', async () => {
-    useLibraryStore
-      .getState()
-      .setLibrary([{ ...book, format: 'BOOKORBIT', filePath: 'bookorbit://9' }]);
-    mocks.openBookOrbitAudiobookSession.mockRejectedValue(new BookOrbitAuthError());
-    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
-
-    render(<PlayerPage />);
-
-    await waitFor(() => expect(navigateToLibrary).toHaveBeenCalled());
-    expect(dispatch).toHaveBeenCalledWith(
-      'toast',
-      expect.objectContaining({
-        type: 'error',
-        message: 'Could not sign in to BookOrbit for audiobooks',
-      }),
-    );
   });
 });

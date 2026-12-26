@@ -181,20 +181,28 @@ export const useAutoPageTurn = (bookKey: string, contentInsets: Insets = ZERO_IN
   };
 
   const armDwell = (corner: Corner) => {
-    if (autoTurnTimer.current) return;
-    autoTurnTimer.current = setTimeout(() => {
+    // A fast drag can reach the opposite corner without a sample in between.
+    clearTimer();
+    autoTurnTimer.current = setTimeout(async () => {
       autoTurnTimer.current = null;
-      // Skip if a turn is already running or the signal left the corner.
-      if (isAutoTurning.current || !isInCornerRef.current(corner)) return;
+      if (isAutoTurning.current || engagedCorner.current !== corner) return;
+      const view = getView(bookKey);
+      if (!view || !isInCornerRef.current(corner)) {
+        cancel();
+        return;
+      }
       isAutoTurning.current = true;
       setTurnHint({ corner, turned: true });
-      const view = getView(bookKey);
-      // Logical next()/prev() so RTL books turn the correct way.
-      const turning = corner === 'br' ? view?.next() : view?.prev();
-      Promise.resolve(turning).finally(() => {
+      try {
+        // Logical next()/prev() so RTL books turn the correct way.
+        await (corner === 'br' ? view.next() : view.prev());
         afterTurnSubs.current.forEach((cb) => cb(corner));
+      } catch (error) {
+        console.warn('Selection auto-turn failed', error);
+        cancel();
+      } finally {
         isAutoTurning.current = false;
-      });
+      }
     }, AUTO_TURN_DWELL_MS);
   };
 

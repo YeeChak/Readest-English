@@ -1,10 +1,8 @@
+import env from '@/services/environment';
 import { create } from 'zustand';
 import type { EnvConfigType } from '@/services/environment';
 import type { CustomTTSService } from '@/types/customTTS';
 import { useSettingsStore } from './settingsStore';
-import { getReplicaPersistEnv } from '@/services/sync/replicaPersist';
-import { publishReplicaDelete, publishReplicaUpsert } from '@/services/sync/replicaPublish';
-import { CUSTOM_TTS_KIND } from '@/services/sync/adapters/customTTS';
 
 type ServiceInput = Omit<CustomTTSService, 'id' | 'addedAt' | 'updatedAt'>;
 
@@ -17,8 +15,7 @@ const markDeleted = (list: CustomTTSService[], id: string) =>
   list.map((s) => (s.id === id ? { ...s, deletedAt: Date.now() } : s));
 
 const persist = () => {
-  const env = getReplicaPersistEnv();
-  if (env) void useCustomTTSStore.getState().saveCustomTTSServices(env);
+  void useCustomTTSStore.getState().saveCustomTTSServices(env);
 };
 
 interface CustomTTSState {
@@ -44,6 +41,7 @@ export const useCustomTTSStore = create<CustomTTSState>((set, get) => ({
   addService: (input) => {
     const now = Date.now();
     const service: CustomTTSService = {
+      protocol: 'auto',
       ...input,
       id: crypto.randomUUID(),
       addedAt: now,
@@ -51,7 +49,6 @@ export const useCustomTTSStore = create<CustomTTSState>((set, get) => ({
       reincarnation: Math.random().toString(36).slice(2),
     };
     set((state) => ({ services: [...state.services, service] }));
-    void publishReplicaUpsert(CUSTOM_TTS_KIND, service, service.id, service.reincarnation);
     return service;
   },
 
@@ -60,22 +57,31 @@ export const useCustomTTSStore = create<CustomTTSState>((set, get) => ({
     if (!old) return;
     const service = { ...old, ...patch, updatedAt: Date.now() };
     set((state) => ({ services: replace(state.services, service) }));
-    void publishReplicaUpsert(CUSTOM_TTS_KIND, service, id, service.reincarnation);
   },
 
   removeService: (id) => {
     set((state) => ({ services: markDeleted(state.services, id) }));
-    void publishReplicaDelete(CUSTOM_TTS_KIND, id);
   },
 
   applyRemoteService: (remote) => {
     const old = get().services.find((s) => s.id === remote.id);
+    const merged = { ...old, ...remote };
+    const local =
+      old &&
+      old.baseUrl === merged.baseUrl &&
+      old.protocol === merged.protocol &&
+      old.region === merged.region
+        ? old
+        : undefined;
     // A row pushed while the publisher's CryptoSession was locked carries no
     // apiKey; keep the local one instead of wiping it.
     const service: CustomTTSService = {
-      ...remote,
-      apiKey: remote.apiKey ?? old?.apiKey,
-      lastSeenCipher: remote.lastSeenCipher ?? old?.lastSeenCipher,
+      // The legacy replica has no protocol or proxy header fields. Never
+      // forward device credentials to an endpoint changed by another device.
+      ...merged,
+      headers: local?.headers,
+      apiKey: remote.apiKey ?? local?.apiKey,
+      lastSeenCipher: remote.lastSeenCipher ?? local?.lastSeenCipher,
       deletedAt: undefined,
     };
     set((state) => ({ services: replace(state.services, service) }));
@@ -95,10 +101,9 @@ export const useCustomTTSStore = create<CustomTTSState>((set, get) => ({
 
   saveCustomTTSServices: async (envConfig) => {
     const { settings, setSettings, saveSettings } = useSettingsStore.getState();
-    // Tombstones stay in memory for the pull orchestrator but are not persisted.
-    settings.customTTSServices = get().services.filter((s) => !s.deletedAt);
-    setSettings(settings);
-    await saveSettings(envConfig, settings);
+    const next = { ...settings, customTTSServices: get().services.filter((s) => !s.deletedAt) };
+    setSettings(next);
+    await saveSettings(envConfig, next);
   },
 }));
 

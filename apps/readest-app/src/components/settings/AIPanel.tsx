@@ -1,3 +1,4 @@
+import UnifiedAIHub from './UnifiedAIHub';
 import clsx from 'clsx';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { PiCheckCircle, PiWarningCircle, PiArrowsClockwise, PiSpinner } from 'react-icons/pi';
@@ -404,439 +405,446 @@ const AIPanel: React.FC = () => {
   const disabledSection = !enabled ? 'opacity-50 pointer-events-none select-none' : '';
 
   return (
-    <div className='my-4 w-full space-y-6'>
-      <BoxedList title={_('AI Assistant')}>
-        <SettingsSwitchRow
-          label={_('Enable AI Assistant')}
-          checked={enabled}
-          onChange={() => setEnabled(!enabled)}
-        />
-      </BoxedList>
+    <UnifiedAIHub>
+      <details className='min-w-0 rounded-xl bg-base-200/50 p-3 text-sm'>
+        <summary className='cursor-pointer font-semibold'>
+          {_('Legacy Book RAG & Embeddings')}
+        </summary>
+        <div className='mt-4 space-y-6'>
+          <BoxedList title={_('AI Assistant')}>
+            <SettingsSwitchRow
+              label={_('Enable AI Assistant')}
+              checked={enabled}
+              onChange={() => setEnabled(!enabled)}
+            />
+          </BoxedList>
 
-      <BoxedList title={_('Provider')} className={disabledSection}>
-        <SettingsRow label={_('Ollama (Local)')} asLabel>
-          <input
-            type='radio'
-            name='ai-provider'
-            className='radio'
-            checked={provider === 'ollama'}
-            onChange={() => setProvider('ollama')}
-            disabled={!enabled}
-          />
-        </SettingsRow>
-        <SettingsRow label={_('AI Gateway (Cloud)')} asLabel>
-          <input
-            type='radio'
-            name='ai-provider'
-            className='radio'
-            checked={provider === 'ai-gateway'}
-            onChange={() => setProvider('ai-gateway')}
-            disabled={!enabled}
-          />
-        </SettingsRow>
-        <SettingsRow label={_('OpenAI Compatible')} asLabel>
-          <input
-            type='radio'
-            name='ai-provider'
-            className='radio'
-            checked={provider === 'openrouter'}
-            onChange={() => setProvider('openrouter')}
-            disabled={!enabled}
-          />
-        </SettingsRow>
-      </BoxedList>
+          <BoxedList title={_('Provider')} className={disabledSection}>
+            <SettingsRow label={_('Ollama (Local)')} asLabel>
+              <input
+                type='radio'
+                name='ai-provider'
+                className='radio'
+                checked={provider === 'ollama'}
+                onChange={() => setProvider('ollama')}
+                disabled={!enabled}
+              />
+            </SettingsRow>
+            <SettingsRow label={_('AI Gateway (Cloud)')} asLabel>
+              <input
+                type='radio'
+                name='ai-provider'
+                className='radio'
+                checked={provider === 'ai-gateway'}
+                onChange={() => setProvider('ai-gateway')}
+                disabled={!enabled}
+              />
+            </SettingsRow>
+            <SettingsRow label={_('OpenAI Compatible')} asLabel>
+              <input
+                type='radio'
+                name='ai-provider'
+                className='radio'
+                checked={provider === 'openrouter'}
+                onChange={() => setProvider('openrouter')}
+                disabled={!enabled}
+              />
+            </SettingsRow>
+          </BoxedList>
 
-      {provider === 'ollama' && (
-        <BoxedList title={_('Ollama Configuration')} className={disabledSection}>
-          {/* Stacked-content rows: label-on-top, input below — used when the
+          {provider === 'ollama' && (
+            <BoxedList title={_('Ollama Configuration')} className={disabledSection}>
+              {/* Stacked-content rows: label-on-top, input below — used when the
               control is too wide to fit alongside the label (full-width text
               inputs, long selects). Custom <div> rather than <SettingsRow>
               since SettingsRow assumes label-left/control-right. */}
-          <div className='flex flex-col gap-2 py-3 pe-4'>
-            <div className='flex w-full items-center justify-between'>
-              <SettingLabel>{_('Server URL')}</SettingLabel>
-              <button
-                className='hover:bg-base-200 inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-150'
-                onClick={fetchOllamaModels}
-                disabled={!enabled || fetchingModels}
-                title={_('Refresh Models')}
-                aria-label={_('Refresh Models')}
-              >
-                <PiArrowsClockwise className='size-4' />
-              </button>
-            </div>
-            <input
-              type='text'
-              dir='ltr'
-              className='input input-sm w-full rtl:text-right'
-              value={ollamaUrl}
-              onChange={(e) => setOllamaUrl(e.target.value)}
-              placeholder='http://127.0.0.1:11434'
-              disabled={!enabled}
-            />
-          </div>
-          {ollamaModels.length > 0 ? (
-            <>
               <div className='flex flex-col gap-2 py-3 pe-4'>
-                <SettingLabel>{_('AI Model')}</SettingLabel>
-                <select
-                  className='select select-sm bg-base-100 text-base-content w-full'
-                  value={ollamaModel}
-                  onChange={(e) => setOllamaModel(e.target.value)}
-                  disabled={!enabled}
-                >
-                  {ollamaModels.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className='flex flex-col gap-2 py-3 pe-4'>
-                <SettingLabel>{_('Embedding Model')}</SettingLabel>
-                <select
-                  className='select select-sm bg-base-100 text-base-content w-full'
-                  value={ollamaEmbeddingModel}
-                  onChange={(e) => setOllamaEmbeddingModel(e.target.value)}
-                  disabled={!enabled}
-                >
-                  {ollamaModels.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </>
-          ) : !fetchingModels ? (
-            <SettingsRow
-              label={<span className='text-warning text-sm'>{_('No models detected')}</span>}
-            />
-          ) : null}
-        </BoxedList>
-      )}
-
-      {provider === 'ai-gateway' && (
-        <BoxedList
-          title={_('AI Gateway Configuration')}
-          description={_(
-            'Choose from a selection of high-quality, economical AI models. You can also bring your own model by selecting "Custom Model" below.',
-          )}
-          className={disabledSection}
-        >
-          <div className='flex flex-col gap-2 pe-4 py-3'>
-            <div className='flex w-full items-center justify-between'>
-              <SettingLabel>{_('API Key')}</SettingLabel>
-              <a
-                href='https://vercel.com/docs/ai/ai-gateway'
-                target='_blank'
-                rel='noopener noreferrer'
-                className={clsx('link text-xs', !enabled && 'pointer-events-none')}
-              >
-                {_('Get Key')}
-              </a>
-            </div>
-            <input
-              type='password'
-              className='input input-sm w-full'
-              value={gatewayKey}
-              onChange={(e) => setGatewayKey(e.target.value)}
-              placeholder='vck_...'
-              disabled={!enabled}
-            />
-          </div>
-          <div className='flex flex-col gap-2 pe-4 py-3'>
-            <SettingLabel>{_('Model')}</SettingLabel>
-            <select
-              className='select select-sm bg-base-100 text-base-content w-full'
-              value={selectedModel}
-              onChange={(e) => handleModelChange(e.target.value)}
-              disabled={!enabled}
-            >
-              {modelOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label} — ${opt.inputCost}/M in, ${opt.outputCost}/M out
-                </option>
-              ))}
-              <option value={CUSTOM_MODEL_VALUE}>{_('Custom Model...')}</option>
-            </select>
-          </div>
-
-          {selectedModel === CUSTOM_MODEL_VALUE && (
-            <div className='flex flex-col gap-2 pe-4 py-3'>
-              <SettingLabel>{_('Custom Model ID')}</SettingLabel>
-              <div className='flex w-full gap-2'>
+                <div className='flex w-full items-center justify-between'>
+                  <SettingLabel>{_('Server URL')}</SettingLabel>
+                  <button
+                    className='hover:bg-base-200 inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-150'
+                    onClick={fetchOllamaModels}
+                    disabled={!enabled || fetchingModels}
+                    title={_('Refresh Models')}
+                    aria-label={_('Refresh Models')}
+                  >
+                    <PiArrowsClockwise className='size-4' />
+                  </button>
+                </div>
                 <input
                   type='text'
-                  className='input input-sm flex-1'
-                  value={customModelInput}
-                  onChange={(e) => {
-                    setCustomModelInput(e.target.value);
-                    setCustomModelStatus('idle');
-                    setCustomModelError('');
-                  }}
-                  placeholder='provider/model-name'
+                  dir='ltr'
+                  className='input input-sm w-full rtl:text-right'
+                  value={ollamaUrl}
+                  onChange={(e) => setOllamaUrl(e.target.value)}
+                  placeholder='http://127.0.0.1:11434'
                   disabled={!enabled}
                 />
-                <button
-                  className='btn btn-outline btn-sm'
-                  onClick={validateCustomModel}
-                  disabled={!enabled || customModelStatus === 'validating'}
-                >
-                  {customModelStatus === 'validating' ? (
-                    <PiSpinner className='size-4 animate-spin' />
-                  ) : (
-                    _('Validate')
-                  )}
-                </button>
               </div>
-              {customModelStatus === 'valid' && customModelPricing && (
-                <span className='text-success flex items-center gap-1 text-sm'>
-                  <PiCheckCircle />
-                  {_('Model available')} · ${customModelPricing.input}/M in, $
-                  {customModelPricing.output}/M out
-                </span>
-              )}
-              {customModelStatus === 'invalid' && (
-                <span className='text-error text-sm'>{customModelError}</span>
-              )}
-            </div>
+              {ollamaModels.length > 0 ? (
+                <>
+                  <div className='flex flex-col gap-2 py-3 pe-4'>
+                    <SettingLabel>{_('AI Model')}</SettingLabel>
+                    <select
+                      className='select select-sm bg-base-100 text-base-content w-full'
+                      value={ollamaModel}
+                      onChange={(e) => setOllamaModel(e.target.value)}
+                      disabled={!enabled}
+                    >
+                      {ollamaModels.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className='flex flex-col gap-2 py-3 pe-4'>
+                    <SettingLabel>{_('Embedding Model')}</SettingLabel>
+                    <select
+                      className='select select-sm bg-base-100 text-base-content w-full'
+                      value={ollamaEmbeddingModel}
+                      onChange={(e) => setOllamaEmbeddingModel(e.target.value)}
+                      disabled={!enabled}
+                    >
+                      {ollamaModels.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              ) : !fetchingModels ? (
+                <SettingsRow
+                  label={<span className='text-warning text-sm'>{_('No models detected')}</span>}
+                />
+              ) : null}
+            </BoxedList>
           )}
-        </BoxedList>
-      )}
 
-      {provider === 'openrouter' && (
-        <BoxedList
-          title={_('OpenAI Compatible Configuration')}
-          description={_(
-            'Bring your own API key for OpenAI or any OpenAI-compatible endpoint. Also works with Together / Groq / vLLM / OpenRouter and other OpenAI-compatible services. The model list is fetched live from the endpoint you configure.',
+          {provider === 'ai-gateway' && (
+            <BoxedList
+              title={_('AI Gateway Configuration')}
+              description={_(
+                'Choose from a selection of high-quality, economical AI models. You can also bring your own model by selecting "Custom Model" below.',
+              )}
+              className={disabledSection}
+            >
+              <div className='flex flex-col gap-2 pe-4 py-3'>
+                <div className='flex w-full items-center justify-between'>
+                  <SettingLabel>{_('API Key')}</SettingLabel>
+                  <a
+                    href='https://vercel.com/docs/ai/ai-gateway'
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    className={clsx('link text-xs', !enabled && 'pointer-events-none')}
+                  >
+                    {_('Get Key')}
+                  </a>
+                </div>
+                <input
+                  type='password'
+                  className='input input-sm w-full'
+                  value={gatewayKey}
+                  onChange={(e) => setGatewayKey(e.target.value)}
+                  placeholder='vck_...'
+                  disabled={!enabled}
+                />
+              </div>
+              <div className='flex flex-col gap-2 pe-4 py-3'>
+                <SettingLabel>{_('Model')}</SettingLabel>
+                <select
+                  className='select select-sm bg-base-100 text-base-content w-full'
+                  value={selectedModel}
+                  onChange={(e) => handleModelChange(e.target.value)}
+                  disabled={!enabled}
+                >
+                  {modelOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label} — ${opt.inputCost}/M in, ${opt.outputCost}/M out
+                    </option>
+                  ))}
+                  <option value={CUSTOM_MODEL_VALUE}>{_('Custom Model...')}</option>
+                </select>
+              </div>
+
+              {selectedModel === CUSTOM_MODEL_VALUE && (
+                <div className='flex flex-col gap-2 pe-4 py-3'>
+                  <SettingLabel>{_('Custom Model ID')}</SettingLabel>
+                  <div className='flex w-full gap-2'>
+                    <input
+                      type='text'
+                      className='input input-sm flex-1'
+                      value={customModelInput}
+                      onChange={(e) => {
+                        setCustomModelInput(e.target.value);
+                        setCustomModelStatus('idle');
+                        setCustomModelError('');
+                      }}
+                      placeholder='provider/model-name'
+                      disabled={!enabled}
+                    />
+                    <button
+                      className='btn btn-outline btn-sm'
+                      onClick={validateCustomModel}
+                      disabled={!enabled || customModelStatus === 'validating'}
+                    >
+                      {customModelStatus === 'validating' ? (
+                        <PiSpinner className='size-4 animate-spin' />
+                      ) : (
+                        _('Validate')
+                      )}
+                    </button>
+                  </div>
+                  {customModelStatus === 'valid' && customModelPricing && (
+                    <span className='text-success flex items-center gap-1 text-sm'>
+                      <PiCheckCircle />
+                      {_('Model available')} · ${customModelPricing.input}/M in, $
+                      {customModelPricing.output}/M out
+                    </span>
+                  )}
+                  {customModelStatus === 'invalid' && (
+                    <span className='text-error text-sm'>{customModelError}</span>
+                  )}
+                </div>
+              )}
+            </BoxedList>
           )}
-          className={disabledSection}
-        >
-          {/* API key */}
-          <div className='flex flex-col gap-2 pe-4 py-3'>
-            <div className='flex w-full items-center justify-between'>
-              <SettingLabel>{_('API Key')}</SettingLabel>
-              <a
-                href='https://openrouter.ai/keys'
-                target='_blank'
-                rel='noopener noreferrer'
-                className={clsx('link text-xs', !enabled && 'pointer-events-none')}
-              >
-                {_('Get Key')}
-              </a>
-            </div>
-            <input
-              type='password'
-              className='input input-sm w-full'
-              value={openrouterKey}
-              onChange={(e) => setOpenrouterKey(e.target.value)}
-              placeholder='sk-or-...'
-              disabled={!enabled}
-              autoComplete='off'
-            />
-          </div>
 
-          {/* Base URL + refresh */}
-          <div className='flex flex-col gap-2 pe-4 py-3'>
-            <div className='flex w-full items-center justify-between'>
-              <SettingLabel>{_('Base URL')}</SettingLabel>
-              <button
-                className='hover:bg-base-200 inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-150'
-                onClick={fetchOpenrouterModelList}
-                disabled={!enabled || openrouterFetchingModels || !openrouterKey}
-                title={_('Refresh Models')}
-                aria-label={_('Refresh Models')}
-              >
-                {openrouterFetchingModels ? (
-                  <PiSpinner className='size-4 animate-spin' />
+          {provider === 'openrouter' && (
+            <BoxedList
+              title={_('OpenAI Compatible Configuration')}
+              description={_(
+                'Bring your own API key for OpenAI or any OpenAI-compatible endpoint. Also works with Together / Groq / vLLM / OpenRouter and other OpenAI-compatible services. The model list is fetched live from the endpoint you configure.',
+              )}
+              className={disabledSection}
+            >
+              {/* API key */}
+              <div className='flex flex-col gap-2 pe-4 py-3'>
+                <div className='flex w-full items-center justify-between'>
+                  <SettingLabel>{_('API Key')}</SettingLabel>
+                  <a
+                    href='https://openrouter.ai/keys'
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    className={clsx('link text-xs', !enabled && 'pointer-events-none')}
+                  >
+                    {_('Get Key')}
+                  </a>
+                </div>
+                <input
+                  type='password'
+                  className='input input-sm w-full'
+                  value={openrouterKey}
+                  onChange={(e) => setOpenrouterKey(e.target.value)}
+                  placeholder='sk-or-...'
+                  disabled={!enabled}
+                  autoComplete='off'
+                />
+              </div>
+
+              {/* Base URL + refresh */}
+              <div className='flex flex-col gap-2 pe-4 py-3'>
+                <div className='flex w-full items-center justify-between'>
+                  <SettingLabel>{_('Base URL')}</SettingLabel>
+                  <button
+                    className='hover:bg-base-200 inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-150'
+                    onClick={fetchOpenrouterModelList}
+                    disabled={!enabled || openrouterFetchingModels || !openrouterKey}
+                    title={_('Refresh Models')}
+                    aria-label={_('Refresh Models')}
+                  >
+                    {openrouterFetchingModels ? (
+                      <PiSpinner className='size-4 animate-spin' />
+                    ) : (
+                      <PiArrowsClockwise className='size-4' />
+                    )}
+                  </button>
+                </div>
+                <input
+                  type='text'
+                  dir='ltr'
+                  className='input input-sm w-full rtl:text-right'
+                  value={openrouterUrl}
+                  onChange={(e) => setOpenrouterUrl(e.target.value)}
+                  placeholder='https://openrouter.ai/api/v1'
+                  disabled={!enabled}
+                />
+              </div>
+
+              {/* Model picker — populated from the endpoint's /models */}
+              <div className='flex flex-col gap-2 pe-4 py-3'>
+                <SettingLabel>{_('LLM Model')}</SettingLabel>
+                {openrouterModels.length > 0 ? (
+                  <select
+                    className='select select-sm bg-base-100 text-base-content w-full'
+                    value={openrouterModel}
+                    onChange={(e) => setOpenrouterModel(e.target.value)}
+                    disabled={!enabled}
+                  >
+                    {openrouterModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name ? `${m.name} (${m.id})` : m.id}
+                      </option>
+                    ))}
+                  </select>
                 ) : (
-                  <PiArrowsClockwise className='size-4' />
+                  // Fallback: free-text input when /models isn't reachable yet,
+                  // so the user isn't locked out before refreshing succeeds.
+                  <input
+                    type='text'
+                    className='input input-sm w-full'
+                    value={openrouterModel}
+                    onChange={(e) => setOpenrouterModel(e.target.value)}
+                    placeholder='openai/gpt-4o-mini'
+                    disabled={!enabled}
+                  />
                 )}
-              </button>
-            </div>
-            <input
-              type='text'
-              dir='ltr'
-              className='input input-sm w-full rtl:text-right'
-              value={openrouterUrl}
-              onChange={(e) => setOpenrouterUrl(e.target.value)}
-              placeholder='https://openrouter.ai/api/v1'
-              disabled={!enabled}
-            />
-          </div>
+                {openrouterModelsError && (
+                  <span className='text-error text-xs'>{openrouterModelsError}</span>
+                )}
+                {!openrouterModelsError && !openrouterKey && (
+                  <span className='text-base-content/60 text-xs'>
+                    {_('Enter an API key, then refresh to load available models.')}
+                  </span>
+                )}
+              </div>
 
-          {/* Model picker — populated from the endpoint's /models */}
-          <div className='flex flex-col gap-2 pe-4 py-3'>
-            <SettingLabel>{_('LLM Model')}</SettingLabel>
-            {openrouterModels.length > 0 ? (
-              <select
-                className='select select-sm bg-base-100 text-base-content w-full'
-                value={openrouterModel}
-                onChange={(e) => setOpenrouterModel(e.target.value)}
-                disabled={!enabled}
-              >
-                {openrouterModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name ? `${m.name} (${m.id})` : m.id}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              // Fallback: free-text input when /models isn't reachable yet,
-              // so the user isn't locked out before refreshing succeeds.
-              <input
-                type='text'
-                className='input input-sm w-full'
-                value={openrouterModel}
-                onChange={(e) => setOpenrouterModel(e.target.value)}
-                placeholder='openai/gpt-4o-mini'
-                disabled={!enabled}
-              />
-            )}
-            {openrouterModelsError && (
-              <span className='text-error text-xs'>{openrouterModelsError}</span>
-            )}
-            {!openrouterModelsError && !openrouterKey && (
-              <span className='text-base-content/60 text-xs'>
-                {_('Enter an API key, then refresh to load available models.')}
-              </span>
-            )}
-          </div>
-
-          {/* Embedding model — same /models listing as the LLM picker.
+              {/* Embedding model — same /models listing as the LLM picker.
               OpenAI's /v1/models doesn't tag chat vs embedding, so the two
               selects share one list and the user picks the right one.
               Falls back to free text when the list isn't loaded yet, so
               the user can still type a known ID before refreshing. */}
-          <div className='flex flex-col gap-2 pe-4 py-3'>
-            <SettingLabel>{_('Embedding Model')}</SettingLabel>
-            {openrouterModels.length > 0 ? (
-              <select
-                className='select select-sm bg-base-100 text-base-content w-full'
-                value={openrouterEmbeddingModel}
-                onChange={(e) => setOpenrouterEmbeddingModel(e.target.value)}
-                disabled={!enabled}
+              <div className='flex flex-col gap-2 pe-4 py-3'>
+                <SettingLabel>{_('Embedding Model')}</SettingLabel>
+                {openrouterModels.length > 0 ? (
+                  <select
+                    className='select select-sm bg-base-100 text-base-content w-full'
+                    value={openrouterEmbeddingModel}
+                    onChange={(e) => setOpenrouterEmbeddingModel(e.target.value)}
+                    disabled={!enabled}
+                  >
+                    <option value=''>{_('None (disable RAG)')}</option>
+                    {openrouterModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name ? `${m.name} (${m.id})` : m.id}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type='text'
+                    className='input input-sm w-full'
+                    value={openrouterEmbeddingModel}
+                    onChange={(e) => setOpenrouterEmbeddingModel(e.target.value)}
+                    placeholder='openai/text-embedding-3-small'
+                    disabled={!enabled}
+                  />
+                )}
+                <span className='text-base-content/60 text-xs'>
+                  {_(
+                    'Optional. Leave blank if your endpoint does not support embeddings — chat will still work but RAG features will be unavailable.',
+                  )}
+                </span>
+              </div>
+            </BoxedList>
+          )}
+
+          <BoxedList
+            title={_('Reedy Retrieval (Beta)')}
+            className={disabledSection}
+            description={
+              isTauriAppPlatform()
+                ? _(
+                    'Uses Turso vector search + CFI-anchored citations. The model decides when to look up passages instead of getting them stuffed into the system prompt.',
+                  )
+                : _('Reedy is desktop-only in this beta. Use the Readest desktop app to try it.')
+            }
+          >
+            <SettingsSwitchRow
+              label={_('Use Reedy retrieval')}
+              checked={reedyEnabled}
+              disabled={!enabled || !isTauriAppPlatform()}
+              onChange={() => {
+                const next = !reedyEnabled;
+                setReedyEnabled(next);
+                saveAiSetting('reedy', {
+                  enabled: next,
+                  runtime: reedyAgentRuntime ? 'agent' : 'mvp',
+                });
+              }}
+            />
+            <SettingsSwitchRow
+              label={_('Use agent runtime (experimental)')}
+              checked={reedyAgentRuntime}
+              disabled={!enabled || !reedyEnabled || !isTauriAppPlatform()}
+              onChange={() => {
+                const next = !reedyAgentRuntime;
+                setReedyAgentRuntime(next);
+                saveAiSetting('reedy', {
+                  enabled: reedyEnabled,
+                  runtime: next ? 'agent' : 'mvp',
+                });
+              }}
+            />
+            <div className='flex min-h-14 items-center justify-between gap-3 pe-4'>
+              <div className='flex min-w-0 flex-col gap-0.5'>
+                <SettingLabel>{_('Send Reedy feedback')}</SettingLabel>
+              </div>
+              <button
+                className='btn btn-outline btn-sm'
+                disabled={!enabled || !isTauriAppPlatform() || !appService}
+                onClick={async () => {
+                  if (!appService) return;
+                  try {
+                    const bundle = await exportReedyMetricsBundle(appService);
+                    const blob = new Blob([bundle], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `reedy-feedback-${new Date().toISOString().slice(0, 10)}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                  } catch (err) {
+                    console.error('[Reedy] feedback export failed', err);
+                  }
+                }}
               >
-                <option value=''>{_('None (disable RAG)')}</option>
-                {openrouterModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name ? `${m.name} (${m.id})` : m.id}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type='text'
-                className='input input-sm w-full'
-                value={openrouterEmbeddingModel}
-                onChange={(e) => setOpenrouterEmbeddingModel(e.target.value)}
-                placeholder='openai/text-embedding-3-small'
-                disabled={!enabled}
-              />
-            )}
-            <span className='text-base-content/60 text-xs'>
-              {_(
-                'Optional. Leave blank if your endpoint does not support embeddings — chat will still work but RAG features will be unavailable.',
-              )}
-            </span>
-          </div>
-        </BoxedList>
-      )}
+                {_('Download')}
+              </button>
+            </div>
+          </BoxedList>
 
-      <BoxedList
-        title={_('Reedy Retrieval (Beta)')}
-        className={disabledSection}
-        description={
-          isTauriAppPlatform()
-            ? _(
-                'Uses Turso vector search + CFI-anchored citations. The model decides when to look up passages instead of getting them stuffed into the system prompt.',
-              )
-            : _('Reedy is desktop-only in this beta. Use the Readest desktop app to try it.')
-        }
-      >
-        <SettingsSwitchRow
-          label={_('Use Reedy retrieval')}
-          checked={reedyEnabled}
-          disabled={!enabled || !isTauriAppPlatform()}
-          onChange={() => {
-            const next = !reedyEnabled;
-            setReedyEnabled(next);
-            saveAiSetting('reedy', {
-              enabled: next,
-              runtime: reedyAgentRuntime ? 'agent' : 'mvp',
-            });
-          }}
-        />
-        <SettingsSwitchRow
-          label={_('Use agent runtime (experimental)')}
-          checked={reedyAgentRuntime}
-          disabled={!enabled || !reedyEnabled || !isTauriAppPlatform()}
-          onChange={() => {
-            const next = !reedyAgentRuntime;
-            setReedyAgentRuntime(next);
-            saveAiSetting('reedy', {
-              enabled: reedyEnabled,
-              runtime: next ? 'agent' : 'mvp',
-            });
-          }}
-        />
-        <div className='flex min-h-14 items-center justify-between gap-3 pe-4'>
-          <div className='flex min-w-0 flex-col gap-0.5'>
-            <SettingLabel>{_('Send Reedy feedback')}</SettingLabel>
-          </div>
-          <button
-            className='btn btn-outline btn-sm'
-            disabled={!enabled || !isTauriAppPlatform() || !appService}
-            onClick={async () => {
-              if (!appService) return;
-              try {
-                const bundle = await exportReedyMetricsBundle(appService);
-                const blob = new Blob([bundle], { type: 'application/json' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `reedy-feedback-${new Date().toISOString().slice(0, 10)}.json`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-                URL.revokeObjectURL(url);
-              } catch (err) {
-                console.error('[Reedy] feedback export failed', err);
-              }
-            }}
-          >
-            {_('Download')}
-          </button>
+          <BoxedList title={_('Connection')} className={disabledSection}>
+            <div className='flex min-h-14 items-center justify-between gap-3 pe-4'>
+              <button
+                className='btn btn-outline btn-sm'
+                onClick={handleTestConnection}
+                disabled={!enabled || connectionStatus === 'testing'}
+              >
+                {_('Test Connection')}
+              </button>
+              <div>
+                {connectionStatus === 'success' && (
+                  <span className='text-success flex items-center gap-1 text-sm'>
+                    <PiCheckCircle className='size-4 shrink-0' />
+                    {_('Connected')}
+                  </span>
+                )}
+                {connectionStatus === 'error' && (
+                  <span className='text-error flex items-center gap-1 text-sm'>
+                    <PiWarningCircle className='size-4 shrink-0' />
+                    {errorMessage || _('Failed')}
+                  </span>
+                )}
+              </div>
+            </div>
+          </BoxedList>
         </div>
-      </BoxedList>
-
-      <BoxedList title={_('Connection')} className={disabledSection}>
-        <div className='flex min-h-14 items-center justify-between gap-3 pe-4'>
-          <button
-            className='btn btn-outline btn-sm'
-            onClick={handleTestConnection}
-            disabled={!enabled || connectionStatus === 'testing'}
-          >
-            {_('Test Connection')}
-          </button>
-          <div>
-            {connectionStatus === 'success' && (
-              <span className='text-success flex items-center gap-1 text-sm'>
-                <PiCheckCircle className='size-4 shrink-0' />
-                {_('Connected')}
-              </span>
-            )}
-            {connectionStatus === 'error' && (
-              <span className='text-error flex items-center gap-1 text-sm'>
-                <PiWarningCircle className='size-4 shrink-0' />
-                {errorMessage || _('Failed')}
-              </span>
-            )}
-          </div>
-        </div>
-      </BoxedList>
-    </div>
+      </details>
+    </UnifiedAIHub>
   );
 };
 

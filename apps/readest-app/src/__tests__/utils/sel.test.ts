@@ -6,9 +6,32 @@ import type { Rect, Position } from '@/utils/sel';
 // constrainPointWithinRect is also non-exported but exercised through getPosition.
 
 // For getPopupPosition we can test directly.
-import { getPopupPosition, isPointInRect } from '@/utils/sel';
+import { getLookupSideAnchor, getPopupPosition, isPointInRect } from '@/utils/sel';
 
 describe('sel utilities', () => {
+  describe('tablet lookup panels', () => {
+    const frame = { left: 70, top: 30, right: 1270, bottom: 780 };
+    it.each([
+      [90, 635, 'right'],
+      [700, 1220, 'left'],
+    ] as const)('keeps a full panel to the side of the text at %i', (left, right, dir) => {
+      const anchor = getLookupSideAnchor({ left, right, top: 360, bottom: 410 }, frame, 480, 10)!;
+      expect(anchor.dir).toBe(dir);
+      expect(anchor.point.y).toBe(355);
+      const { point } = getPopupPosition(anchor, frame, 480, 460, 10);
+      expect(point.x + 480 + frame.left < left || point.x + frame.left > right).toBe(true);
+      expect(point.y).toBeGreaterThanOrEqual(10);
+      expect(point.y + 460).toBeLessThanOrEqual(740);
+    });
+    it('leaves selections spanning both columns and offscreen anchors alone', () => {
+      const passage = { left: 100, right: 1120, top: 150, bottom: 330 };
+      expect(getLookupSideAnchor(passage, frame, 480, 10)).toBeUndefined();
+      expect(
+        getLookupSideAnchor({ ...passage, left: 680, top: -500 }, frame, 480, 10),
+      ).toBeUndefined();
+    });
+  });
+
   describe('isPointInRect', () => {
     const rect: Rect = { left: 100, top: 50, right: 300, bottom: 200 };
 

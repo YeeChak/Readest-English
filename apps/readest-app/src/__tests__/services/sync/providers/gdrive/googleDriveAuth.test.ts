@@ -1,10 +1,71 @@
 // @vitest-environment node
 import { describe, expect, test, vi } from 'vitest';
-import { resolveGoogleAccountLabel } from '@/services/sync/providers/gdrive/googleDriveAuth';
+import {
+  createGoogleDriveAuth,
+  resolveGoogleAccountLabel,
+} from '@/services/sync/providers/gdrive/googleDriveAuth';
+import { createGoogleDriveProvider } from '@/services/sync/providers/gdrive/GoogleDriveProvider';
 import type { FetchFn } from '@/services/sync/providers/oauth/tokenEndpoint';
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('Google Drive token recovery', () => {
+  const makeAuth = (fetchFn: FetchFn) => {
+    const tokens = { accessToken: 'expired', refreshToken: 'renew', expiresAt: 0 };
+    const persistence = {
+      load: vi.fn(async () => tokens),
+      save: vi.fn(async () => {}),
+      clear: vi.fn(async () => {}),
+    };
+    const auth = createGoogleDriveAuth({
+      clientId: 'test',
+      fetchFn,
+      persistence,
+      initialTokens: tokens,
+    });
+    return { auth, persistence };
+  };
+
+  test('aborts a shared stalled refresh, keeps credentials and allows a fresh request', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi
+        .fn<FetchFn>()
+        .mockImplementationOnce(
+          (_, init) =>
+            new Promise((_, reject) => {
+              init.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+            }),
+        )
+        .mockResolvedValueOnce(json({ access_token: 'fresh', expires_in: 3600 }));
+      const { auth, persistence } = makeAuth(fetchFn);
+      const waiting = Promise.allSettled([auth.getAccessToken(), auth.getAccessToken()]);
+      await vi.advanceTimersByTimeAsync(12000);
+      for (const result of await waiting) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: 'NETWORK' } });
+      }
+      expect(persistence.clear).not.toHaveBeenCalled();
+      expect(await auth.getAccessToken()).toBe('fresh');
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(persistence.save).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('does not back off and replay a revoked grant', async () => {
+    const { auth, persistence } = makeAuth(async () => json({ error: 'invalid_grant' }, 400));
+    const sleep = vi.fn();
+    const provider = createGoogleDriveProvider(auth, vi.fn(), { sleep });
+    await expect(provider.list('/Readest')).rejects.toMatchObject({
+      code: 'AUTH_FAILED',
+      status: 400,
+    });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(persistence.clear).toHaveBeenCalledOnce();
+  });
+});
 
 describe('resolveGoogleAccountLabel', () => {
   test('returns the email address from about.get', async () => {

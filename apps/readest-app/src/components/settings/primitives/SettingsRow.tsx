@@ -59,16 +59,16 @@ const SettingsRow: React.FC<SettingsRowProps> = ({
       data-setting-id={dataSettingId}
       className={clsx(
         'flex min-h-14 justify-between gap-3 pe-4',
-        align === 'start' ? 'items-start py-3.5' : 'items-center',
+        align === 'start' ? 'items-start py-3.5' : 'items-center py-2',
         disabled && 'cursor-not-allowed opacity-50',
         asLabel && !disabled && 'cursor-pointer',
         className,
       )}
     >
-      <div className='flex min-w-0 flex-col'>
+      <div className='flex min-w-0 flex-col gap-0.5'>
         <SettingLabel>{label}</SettingLabel>
         {description && (
-          <span className='text-base-content/65 line-clamp-1 text-[0.8em] leading-snug'>
+          <span className='text-base-content/70 text-[0.875em] leading-snug [overflow-wrap:anywhere]'>
             {description}
           </span>
         )}

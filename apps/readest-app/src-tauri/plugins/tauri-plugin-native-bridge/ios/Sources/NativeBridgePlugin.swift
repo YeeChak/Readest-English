@@ -3,7 +3,6 @@ import AuthenticationServices
 import CoreText
 import MediaPlayer
 import ObjectiveC
-import StoreKit
 import SwiftRs
 import Tauri
 import UIKit
@@ -31,9 +30,6 @@ func getLocalizedDisplayName(familyName: String) -> String? {
 
 class SafariAuthRequestArgs: Decodable {
   let authUrl: String
-  // ASWebAuthenticationSession callback scheme. Defaults to "readest" (the
-  // Supabase login); the Google Drive flow passes its reverse-DNS scheme so the
-  // session intercepts that redirect instead.
   let callbackScheme: String?
 }
 
@@ -76,10 +72,6 @@ class CopyUriToPathRequestArgs: Decodable {
   let dst: String?
 }
 
-class ReadShareClipHtmlArgs: Decodable {
-  let fileName: String
-}
-
 struct ICloudEnsureDownloadedArgs: Decodable {
   let path: String
   let timeoutMs: Int?
@@ -87,34 +79,6 @@ struct ICloudEnsureDownloadedArgs: Decodable {
 
 struct InitializeRequest: Decodable {
   let publicKey: String?
-}
-
-struct FetchProductsRequest: Decodable {
-  let productIds: [String]
-}
-
-struct PurchaseProductRequest: Decodable {
-  let productId: String
-  let appAccountToken: String?
-}
-
-struct ProductData: Codable {
-  let id: String
-  let title: String
-  let description: String
-  let price: String
-  let priceCurrencyCode: String?
-  let priceAmountMicros: Int64
-  let productType: String
-}
-
-struct PurchaseData: Codable {
-  let productId: String
-  let transactionId: String
-  let originalTransactionId: String
-  let purchaseDate: String
-  let purchaseState: String
-  let platform: String
 }
 
 class VolumeKeyHandler: NSObject {
@@ -713,9 +677,6 @@ class NativeBridgePlugin: Plugin {
   private var webViewLifecycleManager: WebViewLifecycleManager?
   private var pencilGestureHandler: PencilGestureHandler?
   private var traitChangeRegistered = false
-  // The in-app browser currently presented by `open_web_browser` (#5775);
-  // `set_web_browser_status` pushes import results into its banner.
-  private weak var activeWebBrowser: WebBrowserController?
 
   // On iPhone Duo `UIScreen.main` is the cover display even while the app is on
   // the inner one, so ask the window there (#8987). Elsewhere the main screen is
@@ -905,13 +866,13 @@ class NativeBridgePlugin: Plugin {
       // Push pending saves → JS, clear queue iff JS confirmed.
       let saves = AppGroupBridge.readPendingSaves()
       guard !saves.isEmpty else { return }
-      let payload: [[String: Any?]] = saves.map { save in
-        [
-          "url": save.url,
+      let payload: [[String: Any?]] = saves.compactMap { save in
+        guard let file = AppGroupBridge.textURL(for: save),
+              let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        return [
+          "text": text,
           "groupId": save.groupId,
           "groupName": save.groupName,
-          "htmlFile": save.htmlFile,
-          "textFile": save.textFile,
           "title": save.title,
           "addedAt": save.addedAt,
         ]
@@ -923,6 +884,11 @@ class NativeBridgePlugin: Plugin {
         "(window.__readestOnShareExtensionPending && window.__readestOnShareExtensionPending(\(jsonString))) === true"
       webView.evaluateJavaScript(script) { result, _ in
         if let acknowledged = result as? Bool, acknowledged {
+          for save in saves {
+            if let file = AppGroupBridge.textURL(for: save) {
+              try? FileManager.default.removeItem(at: file)
+            }
+          }
           AppGroupBridge.clearPendingSaves()
         }
       }
@@ -1353,97 +1319,6 @@ class NativeBridgePlugin: Plugin {
         UIDevice.current.setValue(specificOrientation.rawValue, forKey: "orientation")
         UIViewController.attemptRotationToDeviceOrientation()
       }
-    }
-  }
-
-  @objc public func iap_is_available(_ invoke: Invoke) {
-    invoke.resolve(["available": true])
-  }
-
-  @objc public func iap_initialize(_ invoke: Invoke) {
-    StoreKitManager.shared.initialize()
-    invoke.resolve(["success": true])
-  }
-
-  @objc public func iap_fetch_products(_ invoke: Invoke) {
-    do {
-      let args = try invoke.parseArgs(FetchProductsRequest.self)
-
-      StoreKitManager.shared.fetchProducts(productIds: args.productIds) { products in
-        let productsData: [ProductData] = products.map { product in
-          return ProductData(
-            id: product.productIdentifier,
-            title: product.localizedTitle,
-            description: product.localizedDescription,
-            price: product.price.stringValue,
-            priceCurrencyCode: product.priceLocale.currencyCode,
-            priceAmountMicros: Int64(product.price.doubleValue * 1_000_000),
-            productType: product.productIdentifier.contains("monthly")
-              || product.productIdentifier.contains("yearly") ? "subscription" : "consumable"
-          )
-        }
-        invoke.resolve(["products": productsData])
-      }
-    } catch {
-      invoke.reject("Failed to parse fetch products arguments: \(error.localizedDescription)")
-    }
-  }
-
-  @objc public func iap_purchase_product(_ invoke: Invoke) {
-    do {
-      let args = try invoke.parseArgs(PurchaseProductRequest.self)
-
-      StoreKitManager.shared.fetchProducts(productIds: [args.productId]) { products in
-        guard let product = products.first else {
-          invoke.reject("Product not found")
-          return
-        }
-
-        StoreKitManager.shared.purchase(
-          product: product, appAccountToken: args.appAccountToken
-        ) { result in
-          switch result {
-          case .success(let txn):
-            let purchase = PurchaseData(
-              productId: txn.payment.productIdentifier,
-              transactionId: txn.transactionIdentifier ?? "",
-              originalTransactionId: txn.original?.transactionIdentifier ?? txn
-                .transactionIdentifier ?? "",
-              purchaseDate: ISO8601DateFormatter().string(from: txn.transactionDate ?? Date()),
-              purchaseState: "purchased",
-              platform: "ios"
-            )
-            invoke.resolve(["purchase": purchase])
-          case .failure(let error):
-            invoke.reject("Purchase failed: \(error.localizedDescription)")
-          }
-        }
-      }
-    } catch {
-      invoke.reject("Failed to parse purchase arguments: \(error.localizedDescription)")
-    }
-  }
-
-  @objc public func iap_restore_purchases(_ invoke: Invoke) {
-    StoreKitManager.shared.restorePurchases { transactions in
-      let restored = transactions.map { txn -> PurchaseData in
-        return PurchaseData(
-          productId: txn.payment.productIdentifier,
-          transactionId: txn.transactionIdentifier ?? "",
-          originalTransactionId: txn.original?.transactionIdentifier ?? txn.transactionIdentifier
-            ?? "",
-          purchaseDate: ISO8601DateFormatter().string(from: txn.transactionDate ?? Date()),
-          purchaseState: "restored",
-          platform: "ios"
-        )
-      }
-      invoke.resolve(["purchases": restored])
-    }
-  }
-
-  @objc public func get_system_color_scheme(_ invoke: Invoke) {
-    DispatchQueue.main.async { [weak self] in
-      invoke.resolve(["colorScheme": self?.systemColorScheme() ?? "light"])
     }
   }
 
@@ -1939,174 +1814,6 @@ class NativeBridgePlugin: Plugin {
     }
   }
 
-  /// Open a hidden-but-visible WKWebView at `url`, capture
-  /// `document.documentElement.outerHTML` after the page settles, and
-  /// resolve with `{ html }`. Implements the mobile half of the
-  /// `clip_url` command — see `clip_url.rs` for the desktop half and
-  /// `ClipUrlController.swift` for the actual lifecycle.
-  @objc public func clip_url(_ invoke: Invoke) {
-    let args: ClipUrlArgs
-    do {
-      args = try invoke.parseArgs(ClipUrlArgs.self)
-    } catch {
-      invoke.reject(error.localizedDescription)
-      return
-    }
-    DispatchQueue.main.async {
-      // Find the topmost view controller to present from. The Tauri
-      // root WKWebView lives in the app's key window — present over
-      // whatever's currently on top of it (e.g., the library page,
-      // a settings sheet) so the user keeps their place after the
-      // controller dismisses.
-      guard let presenter = topmostViewController() else {
-        invoke.reject("Could not find a view controller to present from")
-        return
-      }
-
-      let controller = ClipUrlController(args: args) { result in
-        switch result {
-        case .success(let html):
-          invoke.resolve(["html": html])
-        case .failure(let err):
-          invoke.reject(err.message)
-        }
-      }
-      if args.backgroundCapture == true && args.interactive != true {
-        presenter.addChild(controller)
-        controller.view.frame = presenter.view.bounds
-        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        controller.view.isUserInteractionEnabled = false
-        controller.view.accessibilityElementsHidden = true
-        presenter.view.insertSubview(controller.view, at: 0)
-        controller.didMove(toParent: presenter)
-      } else {
-        presenter.present(controller, animated: true)
-      }
-    }
-  }
-
-  /// Present the in-app browser (#5775). Resolves `{ openBookHash? }` when
-  /// the user closes it; downloads are forwarded as `web-browser-download`
-  /// plugin events while it is open. See `WebBrowserController.swift`.
-  @objc public func open_web_browser(_ invoke: Invoke) {
-    let args: WebBrowserArgs
-    do {
-      args = try invoke.parseArgs(WebBrowserArgs.self)
-    } catch {
-      invoke.reject(error.localizedDescription)
-      return
-    }
-    guard let url = URL(string: args.url), let scheme = url.scheme?.lowercased(),
-      scheme == "http" || scheme == "https"
-    else {
-      invoke.reject("Invalid URL")
-      return
-    }
-    DispatchQueue.main.async {
-      guard let presenter = topmostViewController() else {
-        invoke.reject("Could not find a view controller to present from")
-        return
-      }
-      let controller = WebBrowserController(args: args)
-      controller.onDownload = { [weak self] event in
-        var data: JSObject = [
-          "url": event.url, "path": event.path, "filename": event.filename,
-          "success": event.success,
-        ]
-        if let error = event.error { data["error"] = error }
-        self?.trigger("web-browser-download", data: data)
-      }
-      controller.onFinish = { [weak self] hash, page, image in
-        self?.activeWebBrowser = nil
-        var ret = JSObject()
-        if let hash = hash { ret["openBookHash"] = hash }
-        if let page = page { ret["page"] = ["url": page.url, "html": page.html] }
-        if let image = image { ret["image"] = ["url": image.url, "pageUrl": image.pageUrl] }
-        invoke.resolve(ret)
-      }
-      self.activeWebBrowser = controller
-      presenter.present(controller, animated: true)
-    }
-  }
-
-  /// Native-only exchange; session cookies never reach the frontend.
-  @objc public func web_browser_cookies(_ invoke: Invoke) {
-    struct Args: Decodable { let url: String; let setCookies: [String] }
-    let args: Args
-    do { args = try invoke.parseArgs(Args.self) }
-    catch { invoke.reject(error.localizedDescription); return }
-    guard let url = URL(string: args.url), let host = url.host,
-      url.scheme == "https" || url.scheme == "http" else { invoke.reject("Invalid URL"); return }
-    func matchesDomain(_ domain: String) -> Bool {
-      if domain.hasPrefix(".") {
-        return host == String(domain.dropFirst()) || host.hasSuffix(domain)
-      }
-      return domain == host
-    }
-    DispatchQueue.main.async {
-      let store = WKWebsiteDataStore.default().httpCookieStore
-      let group = DispatchGroup()
-      for header in args.setCookies {
-        for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url) where matchesDomain(cookie.domain) {
-          group.enter()
-          store.setCookie(cookie) { group.leave() }
-        }
-      }
-      group.notify(queue: .main) {
-        store.getAllCookies { cookies in
-          let matching = cookies.filter { cookie in
-            let path = cookie.path
-            let requestPath = url.path.isEmpty ? "/" : url.path
-            return matchesDomain(cookie.domain) && (!cookie.isSecure || url.scheme == "https")
-              && (cookie.expiresDate == nil || cookie.expiresDate! > Date())
-              && (requestPath == path || (requestPath.hasPrefix(path) && (path.hasSuffix("/") || requestPath.dropFirst(path.count).hasPrefix("/"))))
-          }.sorted { $0.path.count > $1.path.count }
-          invoke.resolve(["cookies": matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")])
-        }
-      }
-    }
-  }
-
-  /// Push an import status (importing / added / failed / unsupported) into
-  /// the open browser's banner. No-op when no browser is presented.
-  @objc public func set_web_browser_status(_ invoke: Invoke) {
-    let args: WebBrowserStatusArgs
-    do {
-      args = try invoke.parseArgs(WebBrowserStatusArgs.self)
-    } catch {
-      invoke.reject(error.localizedDescription)
-      return
-    }
-    DispatchQueue.main.async {
-      self.activeWebBrowser?.setStatus(
-        state: args.state, filename: args.filename, bookHash: args.bookHash)
-    }
-    // Acknowledge off the main queue, as `NativeBridgePlugin.kt` does. Resolving
-    // from inside the hop deadlocks any caller that is itself on the main thread
-    // (`run_mobile_plugin` blocks it), which the iOS watchdog kills after 10s.
-    invoke.resolve()
-  }
-
-  /// Read + delete a file the Share Extension wrote to App Group
-  /// `SharedClips/`: page HTML captured from the user's signed-in Safari
-  /// tab, or shared text. Resolves `{ html }` with the file's text, or `{}`
-  /// when the file is missing/unreadable — for HTML the JS caller falls
-  /// back to the `clip_url` re-fetch.
-  @objc public func read_share_clip_html(_ invoke: Invoke) {
-    let args: ReadShareClipHtmlArgs
-    do {
-      args = try invoke.parseArgs(ReadShareClipHtmlArgs.self)
-    } catch {
-      invoke.reject(error.localizedDescription)
-      return
-    }
-    if let html = AppGroupBridge.takeSharedClipHtml(fileName: args.fileName) {
-      invoke.resolve(["html": html])
-    } else {
-      invoke.resolve([:])
-    }
-  }
-
   /// Resolve the default ubiquity container (nil = the first container in the
   /// entitlements, iCloud.com.bilingify.readest) and ensure Documents/ exists.
   /// url(forUbiquityContainerIdentifier:) may block, so hop off the main
@@ -2191,6 +1898,61 @@ class NativeBridgePlugin: Plugin {
   /// it would deallocate immediately and the callbacks would never
   /// fire.
   private var folderPickerDelegate: FolderPickerDelegate?
+
+  @objc public func list_directory_files(_ invoke: Invoke) {
+    struct Args: Decodable {
+      let uri: String
+      let extensions: [String]?
+      let maxDepth: Int?
+    }
+    guard let args = try? invoke.parseArgs(Args.self) else {
+      invoke.reject("Invalid directory arguments")
+      return
+    }
+    let root = args.uri.hasPrefix("/") ? URL(fileURLWithPath: args.uri) : URL(string: args.uri)
+    guard let root = root, root.isFileURL else {
+      invoke.reject("Expected a local directory")
+      return
+    }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let extensions = Set((args.extensions ?? []).map { $0.lowercased() })
+      let maxDepth = min(8, max(1, args.maxDepth ?? 4))
+      let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey]
+      var scanError: Error?
+      guard let entries = FileManager.default.enumerator(
+        at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles],
+        errorHandler: { _, error in
+          scanError = error
+          return false
+        }
+      ) else {
+        invoke.reject("Failed to open directory")
+        return
+      }
+      var files = [JSObject]()
+      do {
+        for case let url as URL in entries {
+          let values = try url.resourceValues(forKeys: keys)
+          if values.isDirectory == true {
+            if entries.level >= maxDepth { entries.skipDescendants() }
+            continue
+          }
+          guard values.isRegularFile == true,
+            extensions.isEmpty || extensions.contains(url.pathExtension.lowercased())
+          else { continue }
+          let relativeDir = url.pathComponents.suffix(entries.level).dropLast().joined(separator: "/")
+          files.append([
+            "uri": url.absoluteString, "name": url.lastPathComponent,
+            "relativeDir": relativeDir, "size": values.fileSize ?? 0,
+          ])
+        }
+        if let error = scanError { throw error }
+        invoke.resolve(["files": files])
+      } catch {
+        invoke.reject(error.localizedDescription)
+      }
+    }
+  }
 
   /// Bridge for the native-bridge `select_directory` command on iOS.
   /// Mirrors the Android implementation (ACTION_OPEN_DOCUMENT_TREE)

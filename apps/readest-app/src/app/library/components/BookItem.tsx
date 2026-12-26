@@ -1,6 +1,7 @@
+import { getActiveFileSyncBackends } from '@/services/sync/cloudSyncProvider';
 import clsx from 'clsx';
 import { useState } from 'react';
-import { MdCheckCircle, MdCheckCircleOutline, MdOutlineOfflinePin } from 'react-icons/md';
+import { MdCheckCircle, MdCheckCircleOutline } from 'react-icons/md';
 import {
   LiaCloudUploadAltSolid,
   LiaCloudDownloadAltSolid,
@@ -10,17 +11,12 @@ import {
 
 import { Book } from '@/types/book';
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
-import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { LibraryCoverFitType, LibraryViewModeType } from '@/types/settings';
-import { navigateToLogin } from '@/utils/nav';
-import { isReadestCloudStorageActive } from '@/services/sync/cloudSyncProvider';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
-import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
-import { isAbsEbook, isAudiobook } from '@/utils/audiobook';
+import { isAudiobook } from '@/utils/audiobook';
 import { formatAuthors, formatDescription, formatSeries } from '@/utils/book';
 import { splitDuration } from '@/utils/time';
 import { INDETERMINATE_PROGRESS } from '@/utils/transfer';
@@ -67,8 +63,6 @@ const BookItem: React.FC<BookItemProps> = ({
   pageCount,
 }) => {
   const _ = useTranslation();
-  const router = useRouter();
-  const { user } = useAuth();
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
   const showSpine = skeuomorphicCovers ?? settings.librarySkeuomorphicCovers;
@@ -110,24 +104,21 @@ const BookItem: React.FC<BookItemProps> = ({
   // for an ABS book: it streams from the server and never has
   // uploadedAt/downloadedAt set, so without this check the action would render
   // forever and Upload would always fail.
-  const isCloudOnly = isBookOrbitSyncedBook(book) || !!book.uploadedAt;
+  const isCloudOnly = !!book.uploadedAt;
   const hasCloudAction =
     !isTransferring &&
     !isFeedBook(book) &&
     !isAudiobook(book) &&
-    (isBookOrbitSyncedBook(book)
-      ? !book.downloadedAt
-      : (!book.uploadedAt && isReadestCloudStorageActive(settings)) ||
-        (!!book.uploadedAt && !book.downloadedAt));
+    ((!book.uploadedAt && getActiveFileSyncBackends(settings).length > 0) ||
+      (!!book.uploadedAt && !book.downloadedAt));
 
   // ABS books track progress in seconds, not pages, so the row shows a
   // duration/remaining-time label instead of ReadingProgress's page percent:
   // total length when unplayed, remaining time once started (mirrors the
   // scrubber's "-remaining" convention).
-  const isAbsBook = isAudiobook(book);
-  const isPodcastShow = book.absMediaType === 'podcast';
-  const absDuration = book.duration ?? 0;
-  const absCurrentTime = book.progress?.[0] ?? 0;
+  const audioOnly = isAudiobook(book);
+  const audioDuration = book.duration ?? 0;
+  const audioTime = book.progress?.[0] ?? 0;
   // Units rather than a bare clock: `formatCompactTime` renders 7h55m and
   // 7m55s both as "7:55", which reads fine as a live countdown in the mini
   // player but not on a shelf where a 10-hour book sits beside a 35-second
@@ -138,25 +129,18 @@ const BookItem: React.FC<BookItemProps> = ({
     if (minutes > 0) return _('{{minutes}}m', { minutes });
     return _('{{seconds}}s', { seconds: secs });
   };
-  const absTimeLabel =
-    absCurrentTime > 0
-      ? `-${formatLength(Math.max(absDuration - absCurrentTime, 0))}`
-      : formatLength(absDuration);
-  // A podcast show has no total duration or resume position of its own (those
-  // live per-episode, a later task), so the row badges its episode count
-  // instead of the duration/remaining-time label audiobooks get.
-  const episodeCountLabel = _('{{count}} episodes', { count: book.episodeCount ?? 0 });
+  const audioTimeLabel =
+    audioTime > 0
+      ? `-${formatLength(Math.max(audioDuration - audioTime, 0))}`
+      : formatLength(audioDuration);
 
   return (
     <div
       role='none'
       className={clsx(
         'book-item flex',
-        mode === 'grid' && 'h-full flex-col justify-end',
-        // On a phone a card's text takes one or two lines, with or without the
-        // row under it. Cards start at the top of their grid row, so covers stay
-        // level and a one-line title reserves no empty second line.
-        mode === 'grid' && 'max-sm:justify-start',
+        // Anchor covers to the row's top even when a neighboring title wraps.
+        mode === 'grid' && 'h-full flex-col justify-start',
         mode === 'list' && 'min-h-28 flex-row gap-4',
         mode === 'list' ? 'library-list-item' : 'library-grid-item',
         appService?.hasContextMenu ? 'cursor-pointer' : '',
@@ -211,28 +195,20 @@ const BookItem: React.FC<BookItemProps> = ({
               </span>
             </div>
           )}
-          {mode === 'grid' &&
-            !coverOnly &&
-            !isSelectMode &&
-            hasCloudAction &&
-            !isAbsEbook(book) && (
-              // On a phone the grid shows the cloud state as a badge on the cover
-              // instead of a button under the title. Upload and Download stay in
-              // Book Details and the select bar. An Audiobookshelf ebook streams
-              // from its server, so it is never only on this device.
-              <span
-                role='img'
-                aria-label={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
-                title={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
-                className='book-cloud-badge eink-bordered bg-base-100/90 text-base-content absolute bottom-1 end-1 flex size-5 items-center justify-center rounded-full shadow-sm sm:hidden'
-              >
-                {isCloudOnly ? (
-                  <LiaCloudDownloadAltSolid className='size-3.5' />
-                ) : (
-                  <LiaCloudUploadAltSolid className='size-3.5' />
-                )}
-              </span>
-            )}
+          {mode === 'grid' && !coverOnly && !isSelectMode && hasCloudAction && (
+            <span
+              role='img'
+              aria-label={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
+              title={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
+              className='book-cloud-badge eink-bordered bg-base-100/90 text-base-content absolute bottom-1 end-1 flex size-5 items-center justify-center rounded-full shadow-sm sm:hidden'
+            >
+              {isCloudOnly ? (
+                <LiaCloudDownloadAltSolid className='size-3.5' />
+              ) : (
+                <LiaCloudUploadAltSolid className='size-3.5' />
+              )}
+            </span>
+          )}
           {seriesIndex !== undefined && (
             <span className='eink-bordered bg-base-100/90 text-base-content absolute end-1 top-1 rounded-sm px-1 text-[10px] font-semibold leading-4 shadow-sm'>
               #{seriesIndex}
@@ -266,7 +242,7 @@ const BookItem: React.FC<BookItemProps> = ({
             {/* A title takes its own direction, so an English title in an RTL UI
                 (or an Arabic one in an LTR UI) is cut at its end, not its start.
                 match-parent keeps it aligned with the UI: Blink and WebKit take the
-                -webkit- keyword, Gecko the plain one. A phone grid gives the title
+                -webkit- keyword, Gecko the plain one. The grid gives the title
                 two lines; Blink clips the ellipsis of a clamped line set against its
                 own direction, so there the box shrinks to the title and sits at the
                 UI's start, and the text keeps its own start. */}
@@ -275,43 +251,37 @@ const BookItem: React.FC<BookItemProps> = ({
               dir='auto'
               className={clsx(
                 'overflow-hidden text-ellipsis font-semibold [text-align:-webkit-match-parent] [text-align:match-parent]',
-                mode === 'grid' && 'block whitespace-nowrap text-xs',
                 mode === 'grid' &&
-                  'max-sm:line-clamp-2 max-sm:w-fit max-sm:max-w-full max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere] max-sm:[text-align:start]',
+                  'line-clamp-2 w-fit max-w-full whitespace-normal text-[0.8125rem] leading-snug [overflow-wrap:anywhere] [text-align:start]',
                 mode === 'list' && 'text-base max-sm:[overflow-wrap:anywhere] sm:line-clamp-1',
               )}
             >
               {book.title}
             </h4>
             {mode === 'list' && (
-              <p className='text-neutral-content line-clamp-1 text-sm'>
+              <p className='text-base-content/70 line-clamp-1 text-sm'>
                 {formatAuthors(book.author, book.primaryLanguage) || ''}
               </p>
             )}
           </div>
           {mode === 'list' && seriesText && (
-            <p className='text-neutral-content line-clamp-1 text-sm'>{seriesText}</p>
+            <p className='text-base-content/70 line-clamp-1 text-sm'>{seriesText}</p>
           )}
           {mode === 'list' && (
-            <h4 className='text-neutral-content line-clamp-1 text-sm'>
+            <h4 className='text-base-content/70 line-clamp-1 text-sm'>
               {formatDescription(book.metadata?.description)}
             </h4>
           )}
           <div
             className={clsx(
               'flex items-center',
-              book.progress || book.readingStatus || isAbsBook || pageCount
+              book.progress || book.readingStatus || audioOnly || pageCount
                 ? 'justify-between'
                 : 'justify-end',
               // On a phone the grid row has no buttons, so it shows only when it
               // has something to say.
               mode === 'grid' &&
-                !(
-                  isAbsBook ||
-                  book.hasNarration ||
-                  book.absDownloadedAt ||
-                  showsReadingProgress(book, pageCount)
-                ) &&
+                !(audioOnly || book.hasNarration || showsReadingProgress(book, pageCount)) &&
                 'max-sm:hidden',
             )}
             style={{
@@ -319,14 +289,12 @@ const BookItem: React.FC<BookItemProps> = ({
               minHeight: `${iconSize15}px`,
             }}
           >
-            {isAbsBook && book.readingStatus !== 'finished' ? (
+            {audioOnly && book.readingStatus !== 'finished' ? (
               <div
                 className='text-neutral-content/70 flex min-w-0 justify-between text-xs'
                 role='status'
               >
-                <span className='truncate tabular-nums'>
-                  {isPodcastShow ? episodeCountLabel : absTimeLabel}
-                </span>
+                <span className='truncate tabular-nums'>{audioTimeLabel}</span>
               </div>
             ) : (
               (book.progress || book.readingStatus || pageCount) && (
@@ -386,22 +354,13 @@ const BookItem: React.FC<BookItemProps> = ({
                   </div>
                 </button>
               )}
-              {(book.hasNarration || isAbsBook) && (
+              {(book.hasNarration || audioOnly) && (
                 <div
                   className='pt-0.5 sm:pt-px'
-                  title={isAbsBook ? _('Audiobook') : _('Includes narration')}
-                  aria-label={isAbsBook ? _('Audiobook') : _('Includes narration')}
+                  title={audioOnly ? _('Audiobook') : _('Includes narration')}
+                  aria-label={audioOnly ? _('Audiobook') : _('Includes narration')}
                 >
                   <LiaHeadphonesSolid size={iconSize15} />
-                </div>
-              )}
-              {book.absDownloadedAt && (
-                <div
-                  className='pt-0.5 sm:pt-px'
-                  title={_('Available Offline')}
-                  aria-label={_('Available Offline')}
-                >
-                  <MdOutlineOfflinePin size={iconSize15} />
                 </div>
               )}
               {hasCloudAction && (
@@ -413,14 +372,6 @@ const BookItem: React.FC<BookItemProps> = ({
                   )}
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => {
-                    if (isBookOrbitSyncedBook(book)) {
-                      if (!book.downloadedAt) handleBookDownload(book, { queued: false });
-                      return;
-                    }
-                    if (!user) {
-                      navigateToLogin(router);
-                      return;
-                    }
                     if (!book.uploadedAt) {
                       handleBookUpload(book);
                     } else if (!book.downloadedAt) {

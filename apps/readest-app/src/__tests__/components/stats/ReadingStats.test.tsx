@@ -32,7 +32,6 @@ vi.mock('@/services/statistics/statisticsDb', () => ({ StatisticsDb: db }));
 const sync = vi.hoisted(() => ({ user: null as object | null, pullStats: vi.fn() }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: sync.user }) }));
 vi.mock('@/services/sync/syncCategories', () => ({ isSyncCategoryEnabled: () => true }));
-vi.mock('@/services/statistics/statsSync', () => ({ pullStats: sync.pullStats }));
 vi.mock('@/libs/sync', () => ({ SyncClient: class {} }));
 
 // A test that opens the Reading Statistics dialog takes up to a second alone
@@ -380,24 +379,6 @@ describe('ReadingStatsDialog', () => {
     await screen.findByRole('group', { name: 'Reading Calendar' });
     fireEvent.click(screen.getByRole('button', { name: 'Reading Statistics' }));
     expect(screen.getAllByText('600 characters/min')).toHaveLength(1);
-  });
-
-  it("pulls the account's stats from other devices, then shows them", async () => {
-    let pulled = false;
-    sync.user = { id: 'u' };
-    sync.pullStats.mockImplementation(async () => {
-      pulled = true;
-    });
-    db.open.mockResolvedValue({
-      ...emptySpeeds,
-      getQuarterHourDurations: async () => [],
-      getBookQuarterHourDurations: async () => [],
-      getReadingTotals: async () => ({ seconds: 0, books: pulled ? 40 : 3, pages: 0 }),
-    });
-    await openDialog();
-    expect(sync.pullStats).toHaveBeenCalled();
-    expect(await screen.findByText('40')).toBeTruthy();
-    sync.user = null;
   });
 
   it('says so when the statistics fail to load', async () => {

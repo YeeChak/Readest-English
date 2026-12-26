@@ -12,7 +12,6 @@ import { getAppVersion } from '@/utils/version';
 import { writeTextToClipboard } from '@/utils/clipboard';
 import { eventDispatcher } from '@/utils/event';
 import SupportLinks from './SupportLinks';
-import LegalLinks from './LegalLinks';
 import Dialog from './Dialog';
 import Link from './Link';
 
@@ -217,14 +216,17 @@ export const AboutWindow = () => {
               AGPL v3 license. Please see the license for more details.
             </p>
             <p className='text-neutral-content text-xs'>
-              Source code is available at{' '}
-              <Link href='https://github.com/readest/readest' className='text-blue-500 underline'>
-                GitHub
+              {process.env['NEXT_PUBLIC_SOURCE_URL']
+                ? 'Source code for this build'
+                : 'Upstream source code'}{' '}
+              <Link
+                href={process.env['NEXT_PUBLIC_SOURCE_URL'] || 'https://github.com/readest/readest'}
+                className='text-blue-500 underline'
+              >
+                View source
               </Link>
               .
             </p>
-
-            <LegalLinks />
           </div>
           <SupportLinks />
         </div>

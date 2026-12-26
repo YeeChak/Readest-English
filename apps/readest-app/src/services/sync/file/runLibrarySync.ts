@@ -8,7 +8,6 @@ import type { EnvConfigType } from '@/services/environment';
 import type { ProgressHandler } from '@/utils/transfer';
 import type { TranslationFunc } from '@/hooks/useTranslation';
 import type { SystemSettings } from '@/types/settings';
-import type { UserPlan } from '@/types/quota';
 import type { CustomFont } from '@/styles/fonts';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -16,7 +15,6 @@ import { useFileSyncStore } from '@/store/fileSyncStore';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { isWebAppPlatform } from '@/services/environment';
 import { hasValidWebDriveToken } from '@/services/sync/providers/gdrive/auth/webTokenStore';
-import { hasValidWebDropboxToken } from '@/services/sync/providers/dropbox/webAuthCodeFlow';
 import { hasValidWebOneDriveToken } from '@/services/sync/providers/onedrive/webAuthCodeFlow';
 import { isICloudSupportedPlatform } from '@/services/sync/providers/icloud/buildICloudProvider';
 import {
@@ -47,8 +45,7 @@ import { downloadFont, syncFonts } from '@/services/sync/file/fonts';
  */
 export const canBackendRun = (kind: FileSyncBackendKind): boolean => {
   if (kind === 'gdrive' && isWebAppPlatform() && !hasValidWebDriveToken()) return false;
-  // Web Dropbox and OneDrive keep their tokens in sessionStorage, so a new tab has none.
-  if (kind === 'dropbox' && isWebAppPlatform() && !hasValidWebDropboxToken()) return false;
+  // OneDrive keeps its token in sessionStorage, so a new tab has none.
   if (kind === 'onedrive' && isWebAppPlatform() && !hasValidWebOneDriveToken()) return false;
   if (kind === 'icloud' && !isICloudSupportedPlatform()) return false;
   return true;
@@ -63,9 +60,7 @@ export const canBackendRun = (kind: FileSyncBackendKind): boolean => {
  */
 export const getReadyFileSyncBackends = (
   settings: SystemSettings | null | undefined,
-  plan?: UserPlan,
-): FileSyncBackendKind[] =>
-  getActiveFileSyncBackends(settings, plan).filter((k) => canBackendRun(k));
+): FileSyncBackendKind[] => getActiveFileSyncBackends(settings).filter((k) => canBackendRun(k));
 
 /** Build one backend's engine, or null when it cannot run here. */
 const buildEngine = async (
@@ -188,8 +183,6 @@ export const runFileLibrarySyncPass = async (
   envConfig: EnvConfigType,
   _: TranslationFunc,
 ): Promise<SyncLibraryResult | null> => {
-  // Paused means paused (#4959): a downgraded account's still-enabled backends
-  // must not sync, and must not fall back to Readest Cloud either.
   const backends = getActiveFileSyncBackends(useSettingsStore.getState().settings);
   if (backends.length === 0) return null;
 
@@ -308,8 +301,7 @@ export const runFileBookDownload = async (
 
 /**
  * Download a synced custom font when the user picks it (#7793), from the first
- * enabled backend that holds it, then mount it as the Readest Cloud download
- * handler does. Backends with Sync Custom Fonts off are skipped (#7965), or,
+ * enabled backend that holds it, then mount it. Backends with Sync Custom Fonts off are skipped (#7965), or,
  * with `syncFontsOff`, are the only ones tried: the last resort for a font
  * listed before the switch was turned off.
  */

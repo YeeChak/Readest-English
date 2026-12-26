@@ -1,3 +1,6 @@
+import { setFeatureEnabled } from '@/services/features/registry';
+import { beforeEach as enableModuleBeforeEach } from 'vitest';
+enableModuleBeforeEach(() => setFeatureEnabled('xray', true));
 /**
  * Footnote popup "Jump to Location" (#5766).
  *

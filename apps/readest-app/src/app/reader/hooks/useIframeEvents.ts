@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { eventDispatcher } from '@/utils/event';
@@ -31,11 +32,21 @@ const WHEEL_PINCH_MAX_DELTA = 10;
 // are not drawn again in the middle of the zoom.
 const WHEEL_NOTCH_SETTLE_MS = 300;
 
+const useIframeReader = () =>
+  useReaderStore(
+    useShallow((s) => ({
+      hoveredBookKey: s.hoveredBookKey,
+      setHoveredBookKey: s.setHoveredBookKey,
+      getView: s.getView,
+      getViewSettings: s.getViewSettings,
+    })),
+  );
+
 export const useMouseEvent = (
   bookKey: string,
   handlePageFlip: (msg: MessageEvent | React.MouseEvent<HTMLDivElement, MouseEvent>) => void,
 ) => {
-  const { hoveredBookKey, getView, getViewSettings } = useReaderStore();
+  const { hoveredBookKey, getView, getViewSettings } = useIframeReader();
   const getBookData = useBookDataStore((state) => state.getBookData);
   const wheelPinch = useRef<{
     renderer: FoliateView['renderer'];
@@ -44,9 +55,8 @@ export const useMouseEvent = (
     point: { x: number; y: number };
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
-  // Keep the latest handlePageFlip in a ref so the wheel-driven flip path
-  // always invokes the most recent closure, independent of when listeners
-  // were registered.
+  // The window listener outlives individual renders. Clicks, history buttons
+  // and wheel turns must all use the current pagination handler.
   const handlePageFlipRef = useRef(handlePageFlip);
   useEffect(() => {
     handlePageFlipRef.current = handlePageFlip;
@@ -152,8 +162,12 @@ export const useMouseEvent = (
               );
             }
           }
-        } else {
-          handlePageFlip(msg);
+        } else if (
+          msg.data.type === 'iframe-single-click' ||
+          (msg.data.type === 'iframe-mouseup' && (msg.data.button === 3 || msg.data.button === 4))
+        ) {
+          // Touch, autoscroll and keyboard messages have their own listeners.
+          handlePageFlipRef.current(msg);
         }
       }
     } else if (msg.type !== 'wheel') {
@@ -170,7 +184,11 @@ export const useMouseEvent = (
   }, [bookKey, hoveredBookKey]);
 
   useEffect(() => {
-    return () => finishWheelPinch(false);
+    const detector = wheelDetectorRef.current;
+    return () => {
+      detector?.reset();
+      finishWheelPinch(false);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookKey]);
 
@@ -247,7 +265,7 @@ const TWO_FINGER_PAN_THRESHOLD = 12;
 
 export const useTouchEvent = (bookKey: string) => {
   const getBookData = useBookDataStore((s) => s.getBookData);
-  const { hoveredBookKey, setHoveredBookKey, getViewSettings, getView } = useReaderStore();
+  const { hoveredBookKey, setHoveredBookKey, getViewSettings, getView } = useIframeReader();
 
   const touchStartRef = useRef<IframeTouch | null>(null);
   const touchEndRef = useRef<IframeTouch | null>(null);

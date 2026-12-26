@@ -105,11 +105,4 @@ describe('inverted PDF text in dark mode (#8705)', () => {
     const { scanPaper } = await renderInvertedPage('PDF');
     expect(Math.abs(scanPaper - (255 - SCAN_PAPER))).toBeLessThanOrEqual(1);
   });
-
-  it('leaves inverted comic pages as a plain inversion', async () => {
-    const { paper, ink, edge } = await renderInvertedPage('CBZ');
-    expect(paper).toBe(0);
-    expect(ink).toBe(255);
-    expect(Math.abs(edge - (255 - EDGE))).toBeLessThanOrEqual(1);
-  });
 });

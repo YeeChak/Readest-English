@@ -1,14 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import { buildShareUrl, parseShareDeepLink } from '@/utils/share';
-
-describe('buildShareUrl', () => {
-  it('builds the canonical https URL for a token', () => {
-    expect(buildShareUrl('aBcDeFgHiJkLmNoPqRsTuV')).toBe(
-      'https://web.readest.com/s/aBcDeFgHiJkLmNoPqRsTuV',
-    );
-  });
-});
+import { parseShareDeepLink } from '@/utils/share';
 
 describe('parseShareDeepLink', () => {
   const VALID_TOKEN = 'aBcDeFgHiJkLmNoPqRsTuV';

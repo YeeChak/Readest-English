@@ -52,12 +52,6 @@ vi.mock('@/app/opds/utils/opdsUtils', () => ({
 vi.mock('@/services/sync/passphraseGate', () => ({ ensurePassphraseUnlocked: vi.fn() }));
 vi.mock('@/services/sync/syncCategories', () => ({ isCredentialsSyncEnabled: () => false }));
 
-// Replica publish fans out to the network — stub it so the store stays hermetic.
-vi.mock('@/services/sync/replicaPublish', () => ({
-  publishReplicaUpsert: vi.fn(),
-  publishReplicaDelete: vi.fn(),
-}));
-
 const makeCatalog = (overrides: Partial<OPDSCatalog>): OPDSCatalog => ({
   id: 'c1',
   contentId: 'c1',

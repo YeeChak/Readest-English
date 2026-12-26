@@ -3,7 +3,6 @@ import React, { useCallback, useEffect } from 'react';
 import { RiArrowLeftSLine, RiArrowRightSLine } from 'react-icons/ri';
 import { RiArrowGoBackLine, RiArrowGoForwardLine } from 'react-icons/ri';
 import { RiArrowLeftDoubleLine, RiArrowRightDoubleLine } from 'react-icons/ri';
-import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { NavigationHandlers } from './types';
@@ -37,7 +36,6 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
   insetStyle,
 }) => {
   const _ = useTranslation();
-  const { appService } = useEnv();
   const { getView, getProgress, getViewSettings } = useReaderStore();
   const view = getView(bookKey);
   const progress = getProgress(bookKey);
@@ -72,13 +70,13 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
   );
 
   const classes = clsx(
-    'footerbar-progress-mobile not-eink:bg-base-200 eink:bg-base-100 absolute flex w-full flex-col items-center gap-y-8 px-4 transition-all',
+    'footerbar-progress-mobile @container not-eink:bg-base-200 eink:bg-base-100 absolute flex w-full flex-col items-center gap-y-4 px-[16px] transition-all',
     'eink:border-base-content eink:border-t',
     !forceMobileLayout && 'sm:hidden',
     // Paddings stay constant in both states (the slide is transform-only) so
     // offsetHeight always reports the panel's settled height; the TTS mini
     // player measures it to stack above the expanded panel.
-    'pb-4 pt-8',
+    'pb-2 pt-4',
     actionTab === 'progress'
       ? 'pointer-events-auto translate-y-0 ease-out'
       : 'pointer-events-none invisible translate-y-full overflow-hidden ease-in',
@@ -88,21 +86,16 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
     <div
       dir={viewSettings?.rtl ? 'rtl' : 'ltr'}
       className={classes}
-      style={{
-        bottom: appService?.isAndroidApp
-          ? `calc(env(safe-area-inset-bottom) + 64px)`
-          : bottomOffset,
-        ...insetStyle,
-      }}
+      style={{ bottom: bottomOffset, ...insetStyle }}
     >
       <div className='flex w-full flex-col items-center gap-y-4'>
         {progressValid && (
-          <div className='eink-bordered bg-base-100 rounded-full px-2 py-1'>
+          <div className='eink-bordered bg-base-100 max-w-full rounded-full px-2'>
             <PageJumpInput
               bookKey={bookKey}
               showFraction
               previewFraction={previewFraction}
-              className='text-base'
+              className='h-[44px] min-w-[64px] max-w-full overflow-hidden text-base'
             />
           </div>
         )}
@@ -116,7 +109,8 @@ export const NavigationPanel: React.FC<NavigationPanelProps> = ({
           />
         </div>
       </div>
-      <div className='flex w-full items-center justify-between gap-x-6'>
+      {/* Six 48px targets fit a 320px phone. A narrower split pane gets two rows. */}
+      <div className='grid w-full grid-cols-3 justify-items-center @min-[264px]:grid-cols-6 [&>button]:h-[48px]! [&>button]:w-full! [&>button]:max-w-[64px]'>
         <Button
           icon={getNavigationIcon(
             viewSettings?.rtl,

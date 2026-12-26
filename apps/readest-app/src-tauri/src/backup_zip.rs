@@ -210,6 +210,11 @@ fn extract_entries<R: Read + Seek>(
     }
     let mut archive = ZipArchive::new(BufReader::new(archive)).map_err(|e| e.to_string())?;
     let total = entries.len();
+    if total == 0 {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let canonical_dir = dest_dir.canonicalize().map_err(|e| e.to_string())?;
     for (i, name) in entries.iter().enumerate() {
         on_progress(ZipProgress {
             current: i + 1,
@@ -224,7 +229,6 @@ fn extract_entries<R: Read + Seek>(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         // A symlink already under the destination must not lead the write
         // out of it: resolve the parent and require it to stay inside.
-        let canonical_dir = dest_dir.canonicalize().map_err(|e| e.to_string())?;
         let canonical_parent = parent.canonicalize().map_err(|e| e.to_string())?;
         if !canonical_parent.starts_with(&canonical_dir) {
             return Err(format!(
@@ -235,8 +239,7 @@ fn extract_entries<R: Read + Seek>(
         // Land the bytes next to the target and rename on success, so a
         // corrupt entry cannot truncate the book the user already has.
         // `create_new` refuses to follow a symlink left in the temp's place.
-        let tmp = PathBuf::from(format!("{}.part", dest.display()));
-        let _ = std::fs::remove_file(&tmp);
+        let tmp = canonical_parent.join(format!(".readest-restore-{}.part", uuid::Uuid::new_v4()));
         let mut out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -248,7 +251,10 @@ fn extract_entries<R: Read + Seek>(
             let _ = std::fs::remove_file(&tmp);
             return Err(err);
         }
-        std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        if let Err(err) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("{}: {err}", dest.display()));
+        }
     }
     Ok(())
 }
@@ -272,6 +278,49 @@ mod tests {
             name: name.into(),
             content: None,
         }
+    }
+
+    #[test]
+    fn restore_preserves_neighboring_files_and_cleans_up_failed_writes() {
+        let root = temp_dir("restore-neighbor");
+        let mut archive = Cursor::new(Vec::new());
+        let entries = [BackupEntry {
+            name: "book".into(),
+            content: Some("restored".into()),
+        }];
+        write_entries(&mut archive, &root, &entries, |_| {}).unwrap();
+        let neighbor = root.join("book.part");
+        std::fs::write(&neighbor, "unrelated").unwrap();
+        let names = [String::from("book")];
+        extract_entries(&mut archive, &root, &names, |_| {}).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&neighbor).as_deref().ok(),
+            Some("unrelated")
+        );
+        std::fs::remove_file(root.join("book")).unwrap();
+        std::fs::create_dir(root.join("book")).unwrap();
+        assert!(extract_entries(archive, &root, &names, |_| {}).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        assert_eq!(std::fs::read_to_string(neighbor).unwrap(), "unrelated");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extracts_into_a_missing_root_with_multiple_parents() {
+        let src = temp_dir("missing-root");
+        let dest = src.join("restored");
+        let mut archive = Cursor::new(Vec::new());
+        let names = ["a/one", "b/two"].map(String::from);
+        let entries = names.clone().map(|name| BackupEntry {
+            content: Some(name.clone()),
+            name,
+        });
+        write_entries(&mut archive, &src, &entries, |_| {}).unwrap();
+        extract_entries(archive, &dest, &names, |_| {}).unwrap();
+        for name in names {
+            assert_eq!(std::fs::read_to_string(dest.join(&name)).unwrap(), name);
+        }
+        std::fs::remove_dir_all(src).unwrap();
     }
 
     #[test]

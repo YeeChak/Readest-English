@@ -1,3 +1,6 @@
+import { azureEndpoint, azureRequest, azureVoices } from './azureSpeech';
+import { PrefetchPool } from './prefetchPool';
+import type { PrefetchOptions, TTSLane } from './types';
 // The user's own speech services (OpenAI, Kokoro-FastAPI, SiliconFlow,
 // LocalAI, Xiaomi MiMo, Fish Audio, ElevenLabs, ...) as one SpeechProvider.
 // OpenAI-compatible services use POST {baseUrl}/audio/speech; Xiaomi MiMo uses
@@ -47,7 +50,8 @@ const MIMO_VOICES: ListedVoice[] = [
 
 // MiMo serves speech only from chat completions, so any service on its host
 // (whatever the model) uses them; a proxy elsewhere keeps the OpenAI route.
-export const isMiMoService = (service: Pick<CustomTTSService, 'baseUrl'>): boolean => {
+export const isMiMoService = (service: Pick<CustomTTSService, 'baseUrl' | 'protocol'>): boolean => {
+  if (service.protocol && service.protocol !== 'auto') return service.protocol === 'mimo';
   try {
     return /(^|\.)xiaomimimo\.com$/.test(new URL(service.baseUrl).hostname);
   } catch {
@@ -67,7 +71,8 @@ const FISH_VOICES: ListedVoice[] = [
 
 // Fish's OpenAI route returns audio only; its own route also times each word,
 // so any service on its host uses that one.
-export const isFishService = (service: Pick<CustomTTSService, 'baseUrl'>): boolean => {
+export const isFishService = (service: Pick<CustomTTSService, 'baseUrl' | 'protocol'>): boolean => {
+  if (service.protocol && service.protocol !== 'auto') return service.protocol === 'fish';
   try {
     return /(^|\.)fish\.audio$/.test(new URL(service.baseUrl).hostname);
   } catch {
@@ -77,7 +82,10 @@ export const isFishService = (service: Pick<CustomTTSService, 'baseUrl'>): boole
 
 // ElevenLabs has no OpenAI route; its own one times every character, so any
 // service on its host (or a regional one) uses that.
-export const isElevenLabsService = (service: Pick<CustomTTSService, 'baseUrl'>): boolean => {
+export const isElevenLabsService = (
+  service: Pick<CustomTTSService, 'baseUrl' | 'protocol'>,
+): boolean => {
+  if (service.protocol && service.protocol !== 'auto') return service.protocol === 'elevenlabs';
   try {
     return /(^|\.)elevenlabs\.io$/.test(new URL(service.baseUrl).hostname);
   } catch {
@@ -96,29 +104,62 @@ export const customVoiceId = (serviceId: string, voice: string) => `${serviceId}
 const endpoint = (service: CustomTTSService, path: string) =>
   `${service.baseUrl.replace(/(\/audio\/(speech|voices))?\/*$/, '')}${path}`;
 
-// MiMo's, Fish's and ElevenLabs' endpoints are known, so the path typed into
-// their base URL is ignored. ElevenLabs names the voice in the path.
-export const speechEndpoint = (service: CustomTTSService, voice = '{voice_id}') => {
-  if (isMiMoService(service)) return new URL('/v1/chat/completions', service.baseUrl).href;
-  if (isFishService(service)) return new URL('/v1/tts/stream/with-timestamp', service.baseUrl).href;
-  if (isElevenLabsService(service)) {
-    return `${new URL(service.baseUrl).origin}/v1/text-to-speech/${voice}/with-timestamps`;
-  }
-  return endpoint(service, '/audio/speech');
+const nativeBase = (s: CustomTTSService) =>
+  s.protocol && s.protocol !== 'auto'
+    ? s.baseUrl.replace(/(?:\/v1)?\/*$/, '')
+    : new URL(s.baseUrl).origin;
+export const speechEndpoint = (s: CustomTTSService, voice = '{voice_id}') => {
+  if (s.protocol === 'azure') return azureEndpoint(s);
+  if (s.protocol === 'piper') return s.baseUrl;
+  if (isMiMoService(s)) return nativeBase(s) + '/v1/chat/completions';
+  if (isFishService(s)) return nativeBase(s) + '/v1/tts/stream/with-timestamp';
+  if (isElevenLabsService(s))
+    return nativeBase(s) + '/v1/text-to-speech/' + voice + '/with-timestamps';
+  return endpoint(s, '/audio/speech');
 };
+const voicesEndpoint = (s: CustomTTSService) =>
+  s.protocol === 'azure'
+    ? azureEndpoint(s, true)
+    : s.protocol === 'piper'
+      ? endpoint(s, '/voices')
+      : isElevenLabsService(s)
+        ? nativeBase(s) + '/v1/voices'
+        : endpoint(s, '/audio/voices');
 
-const voicesEndpoint = (service: CustomTTSService) =>
-  isElevenLabsService(service)
-    ? `${new URL(service.baseUrl).origin}/v1/voices`
-    : endpoint(service, '/audio/voices');
-
-// ElevenLabs refuses its key as a bearer token.
-const authHeaders = (service: CustomTTSService): Record<string, string> =>
-  !service.apiKey
-    ? {}
-    : isElevenLabsService(service)
-      ? { 'xi-api-key': service.apiKey }
-      : { Authorization: `Bearer ${service.apiKey}` };
+export function validEndpoint(url: string, localOnly = false) {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return (
+      /^https?:$/.test(protocol) &&
+      (!localOnly ||
+        /^(localhost|\[::1\]|(?:127|10)\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(
+          hostname,
+        ))
+    );
+  } catch {
+    return false;
+  }
+}
+const authHeaders = (s: CustomTTSService): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  if (s.apiKey) {
+    if (s.protocol === 'azure') headers['Ocp-Apim-Subscription-Key'] = s.apiKey;
+    else if (isElevenLabsService(s)) headers['xi-api-key'] = s.apiKey;
+    else headers['Authorization'] = 'Bearer ' + s.apiKey;
+  }
+  for (const [key, value] of Object.entries(s.headers ?? {})) {
+    if (
+      !/^[\w-]+$/.test(key) ||
+      /^(?:content-type|content-length|host|cookie|connection|__proto__)$/i.test(key) ||
+      /[\r\n]/.test(value)
+    )
+      continue;
+    const prev = Object.keys(headers).find((k) => k.toLowerCase() === key.toLowerCase());
+    if (prev) delete headers[prev];
+    headers[key] = value;
+  }
+  return headers;
+};
 
 interface ListedVoice {
   /** The voice sent to the service. */
@@ -159,9 +200,12 @@ const parseVoiceList = (body: unknown): ListedVoice[] => {
   const list = (body as { voices?: unknown } | null)?.voices;
   if (!Array.isArray(list)) return [];
   return list.flatMap((item: unknown) => {
+    if (typeof item === 'number') return [{ name: String(item) }];
     if (typeof item === 'string') return [{ name: item }];
     const { id, voice_id, name, lang, language } = (item ?? {}) as Record<string, unknown>;
-    const voice = [id, voice_id, name].find((v): v is string => typeof v === 'string');
+    const voice = [typeof id === 'number' ? String(id) : id, voice_id, name].find(
+      (v): v is string => typeof v === 'string',
+    );
     if (!voice) return [];
     const stated = typeof lang === 'string' ? lang : typeof language === 'string' ? language : '';
     const label = typeof name === 'string' && name.trim() ? name.trim() : undefined;
@@ -182,29 +226,60 @@ const ELEVENLABS_VOICES: ListedVoice[] = [
 ];
 
 const standardVoices = (service: CustomTTSService) =>
-  isElevenLabsService(service) ? ELEVENLABS_VOICES : STANDARD_VOICES;
+  service.protocol === 'azure'
+    ? azureVoices
+    : service.protocol === 'piper'
+      ? [{ name: '0' }]
+      : service.protocol === 'kokoro'
+        ? [{ name: 'af_heart' }, { name: 'zf_xiaobei' }]
+        : isElevenLabsService(service)
+          ? ELEVENLABS_VOICES
+          : STANDARD_VOICES;
 
 // GET {baseUrl}/audio/voices. OpenAI itself has no such endpoint, so a service
 // without one (404, 405) or that answers without a list gets its standard
 // voices. Null when the request failed (timed out, unreachable, busy, rate
 // limited, not JSON): the list is unknown.
-const requestVoiceList = async (service: CustomTTSService): Promise<ListedVoice[] | null> => {
+const requestVoiceList = async (
+  service: CustomTTSService,
+  signal?: AbortSignal,
+): Promise<ListedVoice[] | null> => {
   // A timer rather than AbortSignal.timeout: tauriFetch rejects unhandled when
   // a finished request is aborted.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), VOICE_LIST_TIMEOUT_MS);
+  const cancel = () => controller.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, VOICE_LIST_TIMEOUT_MS);
   try {
-    const res = await getAIFetch()(voicesEndpoint(service), {
+    const url = voicesEndpoint(service);
+    if (!validEndpoint(url, service.localOnly)) return null;
+    const res = await getAIFetch()(url, {
+      ...(service.localOnly && { redirect: 'error' }),
       headers: authHeaders(service),
       signal: controller.signal,
     });
     if (!res.ok) return res.status === 404 || res.status === 405 ? standardVoices(service) : null;
-    const voices = parseVoiceList(await res.json());
+    const data = await res.json();
+    const voices =
+      service.protocol === 'azure' && Array.isArray(data)
+        ? data.flatMap((v) =>
+            typeof v?.ShortName === 'string'
+              ? [
+                  {
+                    name: v.ShortName,
+                    lang: v.ShortName.includes('Multilingual') ? undefined : v.Locale,
+                  },
+                ]
+              : [],
+          )
+        : parseVoiceList(Array.isArray(data) ? { voices: data } : data);
     return voices.length ? voices : standardVoices(service);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
   }
 };
 
@@ -222,15 +297,19 @@ const readSavedVoices = (): SavedVoices => {
   }
 };
 
+const discoveryKey = (s: CustomTTSService) =>
+  !s.protocol || s.protocol === 'auto'
+    ? s.baseUrl
+    : JSON.stringify([s.protocol, s.baseUrl, s.region]);
 const savedVoices = (service: CustomTTSService): ListedVoice[] | null => {
   const saved = readSavedVoices()[service.id];
-  return saved?.baseUrl === service.baseUrl ? saved.voices : null;
+  return saved?.baseUrl === discoveryKey(service) ? saved.voices : null;
 };
 
 const saveVoices = (service: CustomTTSService, voices: ListedVoice[]) => {
   try {
     const saved = readSavedVoices();
-    saved[service.id] = { baseUrl: service.baseUrl, voices };
+    saved[service.id] = { baseUrl: discoveryKey(service), voices };
     localStorage.setItem(SAVED_VOICES_KEY, JSON.stringify(saved));
   } catch {
     // No storage here: the list just isn't remembered.
@@ -268,7 +347,9 @@ const decodeFishStream = async (res: Response, text: string): Promise<SpeechSynt
   const words = new Map<number, TTSWordBoundary[]>();
   for (const line of (await res.text()).split('\n')) {
     if (!line.startsWith('data:')) continue;
-    const event = JSON.parse(line.slice(5)) as FishEvent;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    const event = JSON.parse(payload) as FishEvent;
     if (event.audio_base64) binary += atob(event.audio_base64);
     const segments = event.alignment?.segments;
     if (!segments) continue;
@@ -378,14 +459,11 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
   readonly cacheable = true;
 
   // `getServices`: the enabled services, read on every call so edits apply
-  // without restarting Read Aloud. `isAllowed`: the premium gate.
-  constructor(
-    readonly getServices: () => CustomTTSService[],
-    private readonly isAllowed: () => Promise<boolean>,
-  ) {}
+  // without restarting Read Aloud.
+  constructor(readonly getServices: () => CustomTTSService[]) {}
 
   async init(): Promise<boolean> {
-    return this.getServices().length > 0 && (await this.isAllowed());
+    return this.getServices().length > 0;
   }
 
   // Each service's list once known in this session. A service whose request
@@ -395,15 +473,22 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
   #lists = new Map<string, ListedVoice[]>();
 
   // The voices a service offers: the names typed for it, else the list it gives.
-  async #serviceVoices(service: CustomTTSService): Promise<ListedVoice[]> {
+  async #serviceVoices(service: CustomTTSService, signal?: AbortSignal): Promise<ListedVoice[]> {
     const typed = service.voices?.split(',').flatMap((name) => name.trim() || []);
     if (typed?.length) return typed.map((name) => ({ name }));
     if (isMiMoService(service)) return MIMO_VOICES;
     if (isFishService(service)) return FISH_VOICES;
-    const key = `${service.id} ${service.baseUrl}`;
+    const key = JSON.stringify([
+      service.id,
+      service.baseUrl,
+      service.protocol,
+      service.region,
+      service.updatedAt,
+    ]);
     const known = this.#lists.get(key);
     if (known) return known;
-    const listed = await requestVoiceList(service);
+    const listed = await requestVoiceList(service, signal);
+    signal?.throwIfAborted();
     if (listed) saveVoices(service, listed);
     const voices = listed ?? savedVoices(service);
     if (!voices) return standardVoices(service);
@@ -411,10 +496,12 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     return voices;
   }
 
-  async getAllVoices(): Promise<TTSVoice[]> {
+  async getAllVoices(signal?: AbortSignal): Promise<TTSVoice[]> {
     if (!(await this.init())) return [];
     const services = this.getServices();
-    const lists = await Promise.all(services.map((service) => this.#serviceVoices(service)));
+    const lists = await Promise.all(
+      services.map((service) => this.#serviceVoices(service, signal)),
+    );
     return services.flatMap((service, i) =>
       lists[i]!.map((voice) => {
         const gender = voiceGender(voice);
@@ -446,18 +533,72 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
       service?.baseUrl,
       service?.model,
       service?.instructions,
+      ...(service?.protocol && service.protocol !== 'auto'
+        ? [service.protocol, service.region, service.defaultRate, service.defaultPitch]
+        : []),
+      ...((!service?.protocol || service.protocol === 'auto') && service?.defaultRate
+        ? [{ speed: service.defaultRate }]
+        : []),
       ...(format && format !== 'mp3' ? [format] : []),
     ]);
   }
 
-  async synthesize(
-    req: SpeechSynthesisRequest,
+  #pools = new Map<string, PrefetchPool<SpeechSynthesisResult>>();
+  #warm = new Map<string, SpeechSynthesisResult>();
+  #priorities = new WeakMap<SpeechSynthesisRequest, 'lookahead' | 'next-chapter' | 'current'>();
+  prefetch(
+    reqs: SpeechSynthesisRequest[],
+    lane: TTSLane,
     signal: AbortSignal,
-  ): Promise<SpeechSynthesisResult> {
+    options?: PrefetchOptions,
+  ) {
+    if (lane === 'download' || signal.aborted) return;
+    for (const [index, req] of reqs.entries()) {
+      this.#priorities.set(
+        req,
+        options?.background ? 'next-chapter' : index ? 'lookahead' : 'current',
+      );
+      void this.synthesize(req, signal, options)
+        .then((result) => {
+          if (!signal.aborted) options?.onDelivered?.(req, result);
+        })
+        .catch(() => {});
+    }
+  }
+  async synthesize(req: SpeechSynthesisRequest, signal: AbortSignal, options?: PrefetchOptions) {
+    if (signal.aborted) throw abortError();
+    const service = this.#resolve(req.voice)?.service;
+    if (!service) throw new SpeechSynthesisPermanentError('Unknown voice: ' + req.voice);
+    const limit = Math.min(
+      8,
+      Math.max(1, Math.floor(service.maxConcurrency ?? (service.localOnly ? 1 : 2))),
+    );
+    const id = service.id + ':' + limit;
+    let pool = this.#pools.get(id);
+    if (!pool) {
+      pool = new PrefetchPool(limit);
+      this.#pools.set(id, pool);
+    }
+    const key = JSON.stringify([this.cacheScope(req), req.lang, req.voice, req.pitch, req.text]);
+    const priority =
+      this.#priorities.get(req) ?? (options?.background ? 'next-chapter' : 'current');
+    const warm = this.#warm.get(key);
+    const result = warm ?? (await pool.request(key, priority, (s) => this.#fetch(req, s), signal));
+    if (this.#priorities.has(req)) {
+      this.#warm.set(key, result);
+      if (this.#warm.size > 16) this.#warm.delete(this.#warm.keys().next().value!);
+    }
+    return { ...result, audio: result.audio.slice(0) };
+  }
+
+  async #fetch(req: SpeechSynthesisRequest, signal: AbortSignal): Promise<SpeechSynthesisResult> {
     const resolved = this.#resolve(req.voice);
     if (!resolved) throw new SpeechSynthesisPermanentError(`Unknown voice: ${req.voice}`);
     if (signal.aborted) throw abortError();
     const { service, voice } = resolved;
+    if (!validEndpoint(speechEndpoint(service), service.localOnly))
+      throw new SpeechSynthesisFatalError('Invalid or non-local speech endpoint');
+    const azure = service.protocol === 'azure' ? azureRequest(service, req, voice) : null;
     const isMiMo = isMiMoService(service);
     const isFish = isFishService(service);
     const isElevenLabs = isElevenLabsService(service);
@@ -467,24 +608,36 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     const onAbort = () => controller.abort();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const body = isMiMo
-        ? {
-            model: service.model,
-            messages: [
-              ...(service.instructions ? [{ role: 'user', content: service.instructions }] : []),
-              { role: 'assistant', content: req.text },
-            ],
-            audio: { format: 'mp3', voice },
-          }
-        : {
-            model: service.model,
-            input: req.text,
-            voice,
-            ...(service.responseFormat !== 'none' && {
-              response_format: service.responseFormat ?? 'mp3',
-            }),
-            ...(service.instructions ? { instructions: service.instructions } : {}),
-          };
+      const body =
+        service.protocol === 'piper'
+          ? {
+              text: req.text,
+              speaker: /^\d+$/.test(voice) ? Number(voice) : voice,
+              length_scale: 1 / Math.max(0.5, Math.min(2.5, service.defaultRate ?? 1)),
+            }
+          : isMiMo
+            ? {
+                model: service.model,
+                messages: [
+                  ...(service.instructions
+                    ? [{ role: 'user', content: service.instructions }]
+                    : []),
+                  { role: 'assistant', content: req.text },
+                ],
+                audio: { format: 'mp3', voice },
+              }
+            : {
+                model: service.model,
+                input: req.text,
+                ...(service.defaultRate && {
+                  speed: Math.max(0.5, Math.min(2.5, service.defaultRate)),
+                }),
+                voice,
+                ...(service.responseFormat !== 'none' && {
+                  response_format: service.responseFormat ?? 'mp3',
+                }),
+                ...(service.instructions ? { instructions: service.instructions } : {}),
+              };
       // Fish and ElevenLabs take text in square brackets as a direction for the
       // voice (`[whispers]`) and a word or two in angle brackets as markup
       // (`<break/>`), but in a book it is text to read. Anything else between
@@ -497,29 +650,39 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
         );
       const res = await getAIFetch()(speechEndpoint(service, encodeURIComponent(voice)), {
         method: 'POST',
+        ...(service.localOnly && { redirect: 'error' }),
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders(service),
+          ...azure?.headers,
           // Fish's own route names its model without the `fish-audio/` prefix.
           ...(isFish && { model: service.model.replace(/^fish-audio\//, '') }),
         },
-        body: JSON.stringify(
-          isFish
-            ? { text, reference_id: voice, format: 'mp3' }
-            : isElevenLabs
-              ? { text, model_id: service.model }
-              : body,
-        ),
+        body:
+          azure?.body ??
+          JSON.stringify(
+            isFish
+              ? { text, reference_id: voice, format: 'mp3' }
+              : isElevenLabs
+                ? { text, model_id: service.model }
+                : body,
+          ),
         signal: controller.signal,
       });
       if (!res.ok) {
-        const detail = (await res.text().catch(() => '')).slice(0, 300);
+        // Some proxies echo request headers. Drop reflected values before
+        // truncation so a key spanning the display limit is not partially logged.
+        const body = await res.text().catch(() => '');
+        const credentials = [service.apiKey, ...Object.values(service.headers ?? {})];
+        const detail = credentials.some((value) => value && body.includes(value))
+          ? ''
+          : body.slice(0, 300);
         const message = `${service.name}: HTTP ${res.status}${detail ? ` ${detail}` : ''}`;
         if (FATAL_STATUSES.has(res.status)) throw new SpeechSynthesisFatalError(message);
         if (res.status < 500 && !TRANSIENT_STATUSES.has(res.status)) {
           throw new SpeechSynthesisPermanentError(message);
         }
-        throw new Error(message);
+        throw Object.assign(new Error(message), { status: res.status });
       }
       if (isFish) return await decodeFishStream(res, text);
       if (isElevenLabs) return await decodeElevenLabs(res, text);

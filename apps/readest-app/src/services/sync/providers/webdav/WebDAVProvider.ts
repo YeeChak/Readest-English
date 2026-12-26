@@ -20,6 +20,7 @@ import {
   headFile,
   listDirectory,
   normalizeRootPath,
+  putConditional,
   putFile,
   putFileBinary,
 } from './client';
@@ -90,6 +91,7 @@ export const createWebDAVProvider = (settings: WebDAVSettings): FileSyncProvider
     readBinary: (path) => wrap(() => getFileBinary(config, path)),
     head: (path): Promise<FileHead | null> => wrap(() => headFile(config, path)),
     list: (path): Promise<FileEntry[]> => wrap(() => listDirectory(config, path)),
+    put: (path, body, options) => wrap(() => putConditional(config, path, body, options)),
     writeText: (path, body, contentType) => wrap(() => putFile(config, path, body, contentType)),
     writeBinary: (path, body, contentType) =>
       wrap(() => putFileBinary(config, path, body, contentType)),

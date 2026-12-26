@@ -80,7 +80,7 @@ describe('a click in a section in quirks mode (#8982)', () => {
     const event = click(view, PAGE.width + 50, 100);
     handleMousedown('book-1', event);
     handleMouseup('book-1', event);
-    handleClick('book-1', { current: false }, false, false, event);
+    handleClick('book-1', { current: false }, false, event);
     vi.advanceTimersByTime(260);
 
     const message = postSpy.mock.calls

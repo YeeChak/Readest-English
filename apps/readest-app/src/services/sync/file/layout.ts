@@ -5,7 +5,7 @@ import { makeSafeFilename } from '@/utils/misc';
 /**
  * Layout convention for the "Readest" subtree under the user's configured
  * rootPath, shared by every file-based sync provider (WebDAV today; Google
- * Drive / Dropbox / FTP / SFTP in future). The whole sync feature is scoped
+ * Drive / FTP / SFTP in future). The whole sync feature is scoped
  * to this subtree so we never touch unrelated files in the user's storage.
  *
  * Tree:
@@ -143,3 +143,19 @@ export const ancestorsOf = (absolutePath: string): string[] => {
   }
   return out;
 };
+
+export const buildVocabularyPath = (root: string) => join(buildBasePath(root), 'vocabulary.json');
+export const buildAIConfigPath = (root: string) => join(buildBasePath(root), 'ai-config.json');
+export const buildSettingsPath = (root: string) => join(buildBasePath(root), 'settings.json');
+export const buildDictionariesPath = (root: string) =>
+  join(buildBasePath(root), 'dictionaries.json');
+export const buildBookshelvesPath = (root: string) => join(buildBasePath(root), 'bookshelves.json');
+export const buildSyncManifestPath = (root: string) =>
+  join(buildBasePath(root), 'sync-manifest.json');
+export function buildDictionaryFilePath(root: string, contentId: string, filename: string) {
+  for (const segment of [contentId, filename]) {
+    if (!segment || segment === '.' || segment === '..' || /[\\/%?#]/.test(segment))
+      throw new Error('Invalid dictionary path');
+  }
+  return join(buildBasePath(root), 'dictionaries', contentId, filename);
+}

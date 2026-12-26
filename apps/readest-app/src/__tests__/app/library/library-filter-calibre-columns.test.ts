@@ -2,6 +2,7 @@
 // Library search must match Calibre custom column values (readest#4811):
 // the reporter categorizes children's books with a #recommends column
 // ("TOD" = toddler) and wants to find them by typing the value.
+import { setFeatureEnabled } from '@/services/features/registry';
 import { describe, expect, it } from 'vitest';
 
 import { createBookFilter } from '@/app/library/utils/libraryUtils';
@@ -55,3 +56,5 @@ describe('createBookFilter with calibre custom columns', () => {
     expect(createBookFilter('tod')(book)).toBeFalsy();
   });
 });
+
+setFeatureEnabled('calibreMetadata', true);

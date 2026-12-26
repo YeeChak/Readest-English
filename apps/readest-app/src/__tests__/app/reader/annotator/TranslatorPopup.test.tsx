@@ -6,15 +6,30 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { TranslationProvider } from '@/services/translators/types';
+import { useAIUnifiedStore as ai, getUnifiedAIService } from '@/services/ai/unified';
+import { ProviderError } from '@/services/ai/unified/providerError';
 
 afterEach(cleanup);
 
 const mockTranslate = vi.fn();
 const mockSaveViewSettings = vi.fn();
 const mockSetSettings = vi.fn();
-let mockViewSettings: { translateSourceLang?: string } = {};
+let mockViewSettings: { translateSourceLang?: string; translationProvider?: string } = {};
+let mockGlobalProvider = 'azure';
+let mockTargetLang = 'zh';
+let mockLocale = 'zh-Hans';
+const mockTranslatorTarget = vi.fn();
+
+vi.mock('@/i18n/i18n', () => ({
+  default: {
+    get resolvedLanguage() {
+      return mockLocale;
+    },
+    language: 'en',
+  },
+}));
 
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ envConfig: {} }),
@@ -29,9 +44,6 @@ vi.mock('@/helpers/settings', () => ({
 }));
 let mockToken: string | null = 'readest-token';
 let mockTranslator: Partial<TranslationProvider> = { name: 'azure', label: 'Azure Translator' };
-// One array per test, not per render: the popup re-derives its provider list
-// in an effect keyed on `translators`, so a fresh array every render would
-// loop it.
 let mockTranslators: Partial<TranslationProvider>[] = [mockTranslator];
 
 vi.mock('@/hooks/useTranslation', () => ({
@@ -50,37 +62,45 @@ vi.mock('@/utils/access', async (importOriginal) => ({
 
 vi.mock('@/store/settingsStore', () => ({
   useSettingsStore: () => ({
-    settings: { globalReadSettings: { translateTargetLang: 'zh', translationProvider: 'azure' } },
+    settings: {
+      globalReadSettings: {
+        translateTargetLang: mockTargetLang,
+        translationProvider: mockGlobalProvider,
+      },
+    },
     setSettings: mockSetSettings,
   }),
 }));
 
 vi.mock('@/hooks/useTranslator', () => ({
-  useTranslator: () => ({
-    translate: mockTranslate,
-    translator: mockTranslator,
-    translators: mockTranslators,
-    loading: false,
-  }),
+  useTranslator: ({ provider, targetLang }: { provider: string; targetLang: string }) => {
+    mockTranslatorTarget(targetLang);
+    const selected = mockTranslators.find((t) => t.name === provider);
+    const [translator, setTranslator] = useState(selected);
+    // The hook resolves unknown names (including unified-ai) to a built-in after mount.
+    useEffect(() => setTranslator(selected ?? mockTranslators[0]), [selected]);
+    return { translate: mockTranslate, translator, translators: mockTranslators, loading: false };
+  },
 }));
 
 vi.mock('@/services/translators', () => ({
   getTranslators: () => mockTranslators,
   isTranslatorAvailable: () => true,
-  getTranslatorDisplayLabel: (t: TranslationProvider, _hasToken: boolean, hasPremium: boolean) =>
-    t.premiumRequired && !hasPremium ? `${t.label} (Premium)` : t.label,
+  getTranslatorDisplayLabel: (t: TranslationProvider) => t.label,
 }));
 
 vi.mock('@/components/Popup', () => ({
   default: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 
-const renderPopup = async () => {
+const renderPopup = async (initialTab?: 'translate' | 'syntax', selectionRange?: Range) => {
   const { default: TranslatorPopup } = await import(
     '@/app/reader/components/annotator/TranslatorPopup'
   );
   return render(
     <TranslatorPopup
+      initialTab={initialTab}
+      selectionRange={selectionRange}
       bookKey='book-1'
       text='cohort'
       position={{ point: { x: 0, y: 0 } }}
@@ -120,20 +140,6 @@ describe('TranslatorPopup error reporting', () => {
     ).toBeTruthy();
     expect(screen.queryByText(/Please log in first/)).toBeNull();
     expect(screen.getByText('bing translate failed with status 500')).toBeTruthy();
-  });
-
-  it('asks for a login only when the provider requires one', async () => {
-    mockToken = null;
-    mockTranslator = { name: 'deepl', label: 'DeepL', authRequired: true };
-    mockTranslators = [mockTranslator];
-    mockTranslate.mockRejectedValue(new Error('Authentication token is required'));
-    await renderPopup();
-
-    expect(
-      await screen.findByText(
-        'Unable to fetch the translation. Please log in first and try again.',
-      ),
-    ).toBeTruthy();
   });
 });
 
@@ -207,34 +213,332 @@ describe('TranslatorPopup source language', () => {
 });
 
 describe('TranslatorPopup provider list', () => {
+  afterEach(() => {
+    ai.setState(ai.getInitialState(), true);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    mockGlobalProvider = 'azure';
+    mockTargetLang = 'zh';
+    mockLocale = 'zh-Hans';
+    mockViewSettings = {};
+  });
+
   beforeEach(() => {
     mockTranslate.mockReset().mockResolvedValue(['译文']);
     mockTranslator = { name: 'azure', label: 'Azure Translator' };
     mockTranslators = [
+      { name: 'deepl', label: 'DeepL' },
       mockTranslator,
-      { name: 'custom:x', label: 'Ollama', premiumRequired: true },
+      { name: 'google', label: 'Google Translate' },
+      { name: 'custom:x', label: 'Ollama' },
+      { name: 'custom:deepl', label: 'My DeepL' },
     ];
   });
 
-  it('relabels custom translators when the session gains premium', async () => {
-    mockToken = 'readest-token';
-    const { rerender } = await renderPopup();
-    expect(await screen.findByRole('option', { name: 'Ollama (Premium)' })).toBeTruthy();
+  const routeSelection = () => {
+    ai.getState().upsertProfile({
+      id: 'ds',
+      name: 'DeepSeek',
+      kind: 'openai-compatible',
+      enabled: true,
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: '',
+      defaultModel: 'default',
+      updatedAt: 1,
+    });
+    ai.getState().setTaskRoute('translate_selection', {
+      primaryProfileId: 'ds',
+      primaryModel: 'deepseek-chat',
+      fallbackChain: [],
+    });
+    return vi.spyOn(getUnifiedAIService(), 'translateWithContext').mockResolvedValue('AI 译文');
+  };
 
-    mockToken = 'premium-token';
-    const { default: TranslatorPopup } = await import(
-      '@/app/reader/components/annotator/TranslatorPopup'
+  it.each([
+    [
+      new ProviderError('ChatGPT session expired. Please sign in again in AI Settings.', 401),
+      'ChatGPT session expired. Please sign in again in AI Settings.',
+    ],
+    [new ProviderError('Invalid API key', 401), 'Error: Invalid API key'],
+    [new Error('Network unreachable'), 'Error: Network unreachable'],
+  ])('shows the specific syntax error for %s', async (error, message) => {
+    routeSelection();
+    ai.getState().setTaskRoute('grammar_analysis', {
+      primaryProfileId: 'ds',
+      primaryModel: 'deepseek-chat',
+      fallbackChain: [],
+    });
+    vi.spyOn(getUnifiedAIService(), 'analyzeComplexSentence').mockRejectedValue(error);
+    await renderPopup('syntax');
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+  });
+
+  it('keeps only the selected paragraph for both tasks while native handles are hidden', async () => {
+    const translate = routeSelection();
+    ai.getState().setTaskRoute('grammar_analysis', {
+      primaryProfileId: 'ds',
+      primaryModel: 'deepseek-chat',
+      fallbackChain: [],
+    });
+    const analyze = vi
+      .spyOn(getUnifiedAIService(), 'analyzeComplexSentence')
+      .mockImplementation(() => new Promise(() => {}));
+    const page = render(
+      <article>
+        <p>Before</p>
+        <p>
+          A <em>cohort</em> of students.
+        </p>
+        <p>After</p>
+      </article>,
+    ).container;
+    const range = document.createRange();
+    range.selectNodeContents(page.querySelector('em')!);
+    await renderPopup('translate', range);
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    const context = expect.objectContaining({ surroundingContext: 'A cohort of students.' });
+    expect(translate).toHaveBeenCalledWith(context);
+    expect(analyze).toHaveBeenCalledWith(context);
+  });
+
+  it('bounds context to 400 characters on either side of the actual occurrence', async () => {
+    const translate = routeSelection();
+    const page = render(<p>{'cohort' + 'a'.repeat(500) + 'cohort' + 'b'.repeat(500)}</p>).container;
+    const node = page.querySelector('p')!.firstChild!;
+    const range = document.createRange();
+    range.setStart(node, 506);
+    range.setEnd(node, 512);
+    await renderPopup('translate', range);
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    expect(translate).toHaveBeenCalledWith(
+      expect.objectContaining({ surroundingContext: 'a'.repeat(400) + 'cohort' + 'b'.repeat(400) }),
     );
-    rerender(
-      <TranslatorPopup
-        bookKey='book-1'
-        text='cohort'
-        position={{ point: { x: 0, y: 0 } }}
-        trianglePosition={{ point: { x: 0, y: 0 }, dir: 'up' }}
-        popupWidth={300}
-        popupHeight={200}
-      />,
+  });
+
+  it.each([
+    ['', 'zh-Hans'],
+    ['EN', 'zh-CN'],
+    ['invalid', 'zh-CN'],
+  ])('treats saved target "%s" as System Language in %s', async (saved, locale) => {
+    mockTargetLang = saved;
+    mockLocale = locale;
+    const translate = routeSelection();
+    await renderPopup();
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    expect(screen.getAllByRole('combobox')[1]).toHaveProperty('value', '');
+    expect(translate).toHaveBeenCalledWith(expect.objectContaining({ targetLang: locale }));
+    expect(mockTranslatorTarget).toHaveBeenLastCalledWith(locale);
+  });
+
+  it.each([
+    'translate',
+    'syntax',
+  ] as const)('only runs the selected task on %s entry and reuses a completed translation', async (initialTab) => {
+    const translate = routeSelection();
+    ai.getState().setTaskRoute('grammar_analysis', {
+      primaryProfileId: 'ds',
+      primaryModel: 'deepseek-chat',
+      fallbackChain: [],
+    });
+    const analyze = vi
+      .spyOn(getUnifiedAIService(), 'analyzeComplexSentence')
+      .mockImplementation(() => new Promise(() => {}));
+    await renderPopup(initialTab);
+    expect(analyze).toHaveBeenCalledTimes(initialTab === 'syntax' ? 1 : 0);
+    expect(translate).toHaveBeenCalledTimes(initialTab === 'translate' ? 1 : 0);
+    expect(mockTranslate).not.toHaveBeenCalled();
+    if (initialTab === 'syntax') fireEvent.click(screen.getByTestId('translate-tab'));
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    expect(screen.queryByText('AI 译文')).toBeNull();
+    fireEvent.click(screen.getByTestId('translate-tab'));
+    expect(analyze.mock.calls.at(-1)![0].signal?.aborted).toBe(true);
+    expect(screen.getByText('AI 译文')).toBeTruthy();
+    expect(translate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a completed syntax panel and its scroll offset when returning from translation', async () => {
+    routeSelection();
+    ai.getState().setTaskRoute('grammar_analysis', {
+      primaryProfileId: 'ds',
+      primaryModel: 'deepseek-chat',
+      fallbackChain: [],
+    });
+    const analyze = vi.spyOn(getUnifiedAIService(), 'analyzeComplexSentence').mockResolvedValue({
+      naturalTranslation: '同一群体',
+      literalStructure: { subject: '', verb: '', object: '', coreMeaning: '' },
+      clauses: [],
+      grammarPoints: [],
+      idiomsAndCollocations: [],
+      keyVocabulary: [],
+    });
+    await renderPopup('translate');
+    expect(screen.queryByTestId('syntax-analysis')).toBeNull();
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    await screen.findByText('同一群体');
+    const panel = screen.getByTestId('syntax-analysis');
+    panel.scrollTop = 125;
+    fireEvent.click(screen.getByTestId('translate-tab'));
+    expect(panel.hidden).toBe(true);
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    expect(panel.hidden).toBe(false);
+    expect(screen.getByTestId('syntax-analysis').scrollTop).toBe(125);
+    expect(analyze).toHaveBeenCalledOnce();
+  });
+
+  it('discards an interrupted translation and fetches again on tab return', async () => {
+    const translate = routeSelection().mockImplementationOnce(() => new Promise(() => {}));
+    await renderPopup();
+    const signal = translate.mock.calls[0]![0].signal;
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    expect(signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByTestId('translate-tab'));
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    expect(translate).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows retry after an unsuccessful translation on tab return', async () => {
+    mockTranslate.mockRejectedValueOnce(new Error('offline'));
+    await renderPopup();
+    expect(await screen.findByText('offline')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    fireEvent.click(screen.getByTestId('translate-tab'));
+    expect(await screen.findByText('译文')).toBeTruthy();
+    expect(mockTranslate).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the model and thinking controls together when a cached translation arrives', async () => {
+    routeSelection().mockImplementation(async ({ onResult }) => {
+      onResult?.({
+        cached: true,
+        model: 'deepseek-chat',
+        providerId: 'ds',
+        usedFallback: false,
+        latencyMs: 1,
+        result: 'AI 译文',
+      });
+      return 'AI 译文';
+    });
+    await renderPopup();
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    const service = screen.getByRole('combobox', { name: 'Translation Service' });
+    const model = screen.getByText('deepseek-chat');
+    const footer = screen.getByTestId('translate-thinking-select').parentElement!;
+    expect(footer.contains(model)).toBe(true);
+    expect(model.closest('label')?.control).toBe(service);
+    expect(footer.contains(screen.getByText('Cache hit'))).toBe(false);
+    expect(screen.getByRole('combobox', { name: 'Original Text' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Translated Text' })).toBeTruthy();
+    fireEvent.change(service, { target: { value: 'google' } });
+    expect(await screen.findByText('译文')).toBeTruthy();
+    expect(screen.queryByText('Cache hit')).toBeNull();
+    expect(screen.queryByTestId('translate-thinking-select')).toBeNull();
+  });
+
+  it('retranslates with the selected thinking depth and can return to inheritance', async () => {
+    const translate = routeSelection().mockImplementation(
+      async () => ai.getState().routes.translate_selection?.thinking ?? 'inherited',
     );
-    expect(await screen.findByRole('option', { name: 'Ollama' })).toBeTruthy();
+    await renderPopup();
+    expect(await screen.findByText('inherited')).toBeTruthy();
+    const select = screen.getByTestId('translate-thinking-select');
+    expect(select.getAttribute('aria-label')).toBe('Thinking Depth');
+    fireEvent.change(select, { target: { value: 'high' } });
+    expect(await screen.findByText('high')).toBeTruthy();
+    expect(ai.getState().routes.translate_selection).toMatchObject({
+      thinking: 'high',
+      primaryModel: 'deepseek-chat',
+    });
+    fireEvent.change(select, { target: { value: '' } });
+    expect(await screen.findByText('inherited')).toBeTruthy();
+    expect(ai.getState().routes.translate_selection?.thinking).toBeUndefined();
+    expect(translate).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows live reasoning and collapses it when the translation arrives', async () => {
+    let finish!: (text: string) => void;
+    routeSelection().mockImplementation(({ onReasoning }) => {
+      onReasoning?.('thinking', 'thinking');
+      return new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+    });
+    await renderPopup();
+    const panel = (await screen.findByText('thinking')).closest('.rf-reveal')!;
+    expect(panel.getAttribute('aria-hidden')).toBe('false');
+    finish('AI 译文');
+    await screen.findByText('AI 译文');
+    expect(panel.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it.each(['en', 'zh', 'zh-CN', 'fr'])('preserves the saved target %s', async (saved) => {
+    mockTargetLang = saved;
+    const translate = routeSelection();
+    await renderPopup();
+    expect(await screen.findByText('AI 译文')).toBeTruthy();
+    expect(screen.getAllByRole('combobox')[1]).toHaveProperty('value', saved);
+    expect(translate).toHaveBeenCalledWith(expect.objectContaining({ targetLang: saved }));
+  });
+
+  it.each([
+    'azure',
+    'deepl',
+    'google',
+    'custom:x',
+  ])('prefers a routed model only over defaults (%s)', async (saved) => {
+    mockGlobalProvider = saved;
+    const translate = routeSelection();
+    await renderPopup();
+    expect(mockTranslatorTarget).toHaveBeenLastCalledWith('zh');
+    const auto = saved === 'azure' || saved === 'deepl';
+    expect(!!screen.queryByTestId('translate-thinking-select')).toBe(auto);
+    expect(screen.getAllByRole('combobox')[2]).toHaveProperty('value', auto ? 'unified-ai' : saved);
+    expect(
+      screen.getByRole('option', { name: /Unified AI.*DeepSeek.*deepseek-chat/ }),
+    ).toBeTruthy();
+    expect(await screen.findByText(auto ? 'AI 译文' : '译文')).toBeTruthy();
+    expect(translate).toHaveBeenCalledTimes(auto ? 1 : 0);
+  });
+
+  it('starts legacy Tauri lookups on Microsoft and lets an explicit DeepL failure retry there', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    mockGlobalProvider = 'deepl';
+    mockViewSettings = { translationProvider: 'deepl' };
+    await renderPopup();
+    const select = screen.getAllByRole('combobox')[2]!;
+    expect(select).toHaveProperty('value', 'azure');
+    expect(await screen.findByText('译文')).toBeTruthy();
+    mockTranslate.mockRejectedValueOnce(new Error('DeepL proxy unavailable'));
+    fireEvent.change(select, { target: { value: 'deepl' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch to Microsoft Translator' }));
+    expect(select).toHaveProperty('value', 'azure');
+    expect(await screen.findByText('译文')).toBeTruthy();
+  });
+
+  it.each([
+    ['tauri', 'custom:deepl'],
+    ['web', 'deepl'],
+  ])('keeps %s selections of %s', async (platform, provider) => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', platform);
+    mockGlobalProvider = provider;
+    await renderPopup();
+    expect(screen.getAllByRole('combobox')[2]).toHaveProperty('value', provider);
+  });
+
+  it('keeps a custom DeepL selection for the book over the legacy Tauri default', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    mockGlobalProvider = 'deepl';
+    mockViewSettings = { translationProvider: 'custom:deepl' };
+    await renderPopup();
+    expect(screen.getAllByRole('combobox')[2]).toHaveProperty('value', 'custom:deepl');
+  });
+
+  it('offers configured translators without login', async () => {
+    mockToken = null;
+    await renderPopup();
+    for (const name of ['Azure Translator', 'Google Translate', 'Ollama', 'Unified AI']) {
+      expect(screen.getByRole('option', { name })).toHaveProperty('disabled', false);
+    }
   });
 });

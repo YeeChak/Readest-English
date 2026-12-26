@@ -193,12 +193,8 @@ vi.mock('@/hooks/useFileSelector', () => ({
 }));
 
 vi.mock('@/app/reader/hooks/useNotesSync', () => ({ useNotesSync: () => {} }));
-vi.mock('@/app/reader/hooks/useBookOrbitNotesSync', () => ({ useBookOrbitNotesSync: () => {} }));
-vi.mock('@/app/reader/hooks/useGrimmoryNotesSync', () => ({ useGrimmoryNotesSync: () => {} }));
 vi.mock('@/app/reader/hooks/useReadwiseSync', () => ({ useReadwiseSync: () => {} }));
-vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => ({}) }));
 vi.mock('@/app/reader/hooks/usePageboundSync', () => ({ usePageboundSync: () => {} }));
-vi.mock('@/app/reader/hooks/useNeoDBSync', () => ({ useNeoDBSync: () => {} }));
 vi.mock('@/app/reader/hooks/useNotionSync', () => ({ useNotionSync: () => {} }));
 vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({
   useFoliateEvents: (_view: unknown, handlers: { onRelocate?: (event: Event) => void }) => {
@@ -275,7 +271,6 @@ vi.mock('@/app/reader/components/annotator/SelectionRangeEditor', () => ({ defau
 vi.mock('@/app/reader/components/annotator/DictionaryPopup', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/DictionarySheet', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/TranslatorPopup', () => ({ default: () => null }));
-vi.mock('@/app/reader/components/annotator/ProofreadPopup', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/ExportMarkdownDialog', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/annotator/ImportAnnotationsDialog', () => ({
   default: () => null,
@@ -648,7 +643,6 @@ describe('Annotate opens the note editor at the selection', () => {
   test.each([
     'onDictionarySelection',
     'onTranslateSelection',
-    'onProofreadSelection',
   ])('%s keeps the selection so its dismiss returns to the toolbar (#5213)', async (action) => {
     render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
     await selectText();

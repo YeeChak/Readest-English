@@ -71,7 +71,26 @@ describe('handleOpenArticle', () => {
   });
 });
 
-describe('openFeedArticle grouping', () => {
+describe('openFeedArticle', () => {
+  it('fetches thin feed entries over HTTP and propagates fetch failures', async () => {
+    const entry = item({});
+    const calls: string[] = [];
+    await expect(
+      openFeedArticle({
+        item: entry,
+        feed: { title: 'News' } as RssFeed,
+        books: [],
+        appService: { appPlatform: 'tauri' } as never,
+        settings: {} as never,
+        fetchPage: async (url) => {
+          calls.push(url);
+          throw new Error('HTTP 403');
+        },
+      }),
+    ).rejects.toThrow('HTTP 403');
+    expect(calls).toEqual([entry.link]);
+  });
+
   it('tags the imported article into the per-feed group (groupId + groupName)', async () => {
     const feed = {
       id: 'f',
@@ -94,8 +113,6 @@ describe('openFeedArticle grouping', () => {
       books: [],
       appService: {} as never,
       settings: {} as never,
-      isLoggedIn: false,
-      translate: (k: string) => k,
       convert: async () => ({ file: new File(['x'], 'a.epub'), title: 'T', author: '' }),
       ingest: (async (opts: { groupId?: string; groupName?: string }) => {
         captured = { groupId: opts.groupId, groupName: opts.groupName };

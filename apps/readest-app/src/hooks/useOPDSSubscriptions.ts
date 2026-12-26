@@ -1,25 +1,23 @@
+import { useFeatureEnabled, isFeatureEnabled } from '@/services/features/registry';
 import { useCallback, useEffect, useRef } from 'react';
 import type { Book } from '@/types/book';
-import { useAuth } from '@/context/AuthContext';
 import { useEnv } from '@/context/EnvContext';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import { syncSubscribedCatalogs } from '@/services/opds';
-import { queueOPDSBookUploads } from '@/services/opds/cloudUpload';
 import { AUTO_CHECK_INTERVAL_MS } from '@/services/opds/types';
 import { eventDispatcher } from '@/utils/event';
 
 export function useOPDSSubscriptions() {
+  const enabled = useFeatureEnabled('opds');
   const _ = useTranslation();
   const { appService } = useEnv();
-  const { user } = useAuth();
   const libraryLoaded = useLibraryStore((s) => s.libraryLoaded);
   const isSyncingRef = useRef(false);
 
   const checkOPDSSubscriptions = useCallback(
     async (verbose = false) => {
-      if (!appService || !libraryLoaded) return;
+      if (!isFeatureEnabled('opds') || !appService || !libraryLoaded) return;
       if (isSyncingRef.current) return;
 
       const { settings } = useSettingsStore.getState();
@@ -30,6 +28,8 @@ export function useOPDSSubscriptions() {
       console.log(`[OPDS] checking subscriptions`);
       try {
         isSyncingRef.current = true;
+        const { syncSubscribedCatalogs } = await import('@/services/opds');
+        if (!isFeatureEnabled('opds')) return;
         const librarySnapshot = [...useLibraryStore.getState().library];
         // importBook appends rows to the snapshot past this point.
         const snapshotSize = librarySnapshot.length;
@@ -74,16 +74,12 @@ export function useOPDSSubscriptions() {
           await appService.saveLibraryBooks(merged);
         };
 
-        const { newBooks, totalNewBooks, errors } = await syncSubscribedCatalogs(
+        const { totalNewBooks, errors } = await syncSubscribedCatalogs(
           catalogs,
           appService,
           librarySnapshot,
           persistImportedBooks,
         );
-
-        if (totalNewBooks > 0) {
-          queueOPDSBookUploads(!!user, useSettingsStore.getState().settings, newBooks);
-        }
 
         if (verbose && totalNewBooks > 0) {
           eventDispatcher.dispatch('toast', {
@@ -107,35 +103,36 @@ export function useOPDSSubscriptions() {
         eventDispatcher.dispatch('opds-sync-complete');
       }
     },
-    [_, appService, libraryLoaded, user],
+    [_, appService, libraryLoaded],
   );
 
   // Auto-trigger on startup after library is loaded
   useEffect(() => {
-    if (!libraryLoaded) return;
+    if (!enabled || !libraryLoaded) return;
     checkOPDSSubscriptions();
-  }, [libraryLoaded, checkOPDSSubscriptions]);
+  }, [enabled, libraryLoaded, checkOPDSSubscriptions]);
 
   // Listen for explicit re-check requests (e.g. user enables auto-download
   // on a catalog and we want to sync immediately rather than wait for the
   // next app launch).
   useEffect(() => {
+    if (!enabled) return;
     const handler = () => checkOPDSSubscriptions(true);
     eventDispatcher.on('check-opds-subscriptions', handler);
     return () => eventDispatcher.off('check-opds-subscriptions', handler);
-  }, [checkOPDSSubscriptions]);
+  }, [enabled, checkOPDSSubscriptions]);
 
   // Periodic background check. Silent (no toasts) so it doesn't surprise the
   // user with notifications every 5 minutes; new books just appear in the
   // library when they finish downloading. The function is a no-op when no
   // catalogs have autoDownload enabled, so the timer is cheap.
   useEffect(() => {
-    if (!libraryLoaded) return;
+    if (!enabled || !libraryLoaded) return;
     const intervalId = setInterval(() => {
       checkOPDSSubscriptions(false);
     }, AUTO_CHECK_INTERVAL_MS);
     return () => clearInterval(intervalId);
-  }, [libraryLoaded, checkOPDSSubscriptions]);
+  }, [enabled, libraryLoaded, checkOPDSSubscriptions]);
 
   return { checkOPDSSubscriptions };
 }

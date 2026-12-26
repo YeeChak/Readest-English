@@ -43,15 +43,11 @@ type CacheStatus = 'scanning' | 'idle' | 'confirming' | 'clearing' | 'done' | 'e
  * "Open in Readest" leaves already-imported book copies that otherwise linger
  * forever. On desktop neither root is Readest's alone (WebKit's cache on
  * macOS, the WebView2 profile on Windows, a system-wide Temp), so only the
- * cache dirs Readest writes and rebuilds are cleared: in-app browser
- * downloads, kept after import, and page thumbnails.
+ * page thumbnails are cleared.
  */
 export const getCacheSources = async (appService: AppService): Promise<CacheSource[]> => {
   if (!appService.isMobileApp) {
-    return [
-      { base: 'Cache', dir: 'browser-downloads' },
-      { base: 'Cache', dir: 'page-thumbnails' },
-    ];
+    return [{ base: 'Cache', dir: 'page-thumbnails' }];
   }
   const sources: CacheSource[] = [
     { base: 'Cache', dir: '' },

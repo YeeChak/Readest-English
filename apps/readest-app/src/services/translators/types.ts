@@ -3,10 +3,6 @@ import { TranslatorName } from './providers';
 export interface TranslationProvider {
   name: string;
   label: string;
-  authRequired?: boolean;
-  /** Needs a premium plan (custom translators). */
-  premiumRequired?: boolean;
-  quotaExceeded?: boolean;
   /**
    * The upstream API carries inline HTML through translation, repositioning
    * tags onto the semantically matching words in the target language. When set,
@@ -18,7 +14,7 @@ export interface TranslationProvider {
   preservesMarkup?: boolean;
   /**
    * Plain-text replies come back HTML-encoded (`c&#39;est` for `c'est`), so the
-   * reader decodes them before drawing. Readest's DeepL service answers this
+   * reader decodes them before drawing. The DeepL proxy answers this
    * way (#8721). Leave it unset for a provider that returns plain text: decoding
    * that would turn a literal `&not…` into `¬…`.
    */
@@ -79,6 +75,5 @@ export interface UseTranslatorOptions extends TranslationContext {
 export const ErrorCodes = {
   UNAUTHORIZED: 'Unauthorized',
   DEEPL_API_ERROR: 'DeepL API Error',
-  DAILY_QUOTA_EXCEEDED: 'Daily Quota Exceeded',
   INTERNAL_SERVER_ERROR: 'Internal Server Error',
 };

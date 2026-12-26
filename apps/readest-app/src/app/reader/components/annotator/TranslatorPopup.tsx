@@ -1,21 +1,31 @@
-import React, { useEffect, useState } from 'react';
-import Popup from '@/components/Popup';
-import { Insets } from '@/types/misc';
-import { Position } from '@/utils/sel';
+import { useVocabularyStore } from '@/store/vocabularyStore';
+import { vocabularyLang } from '@/services/vocabulary/entry';
+import SyntaxAnalysisView from './SyntaxAnalysisView';
+import ThinkingDisclosure from './ThinkingDisclosure';
+import {
+  getUnifiedAIService,
+  resolveEffectiveTargetLang,
+  resolveTaskProfile,
+  resolveThinkingLevel,
+  useAIUnifiedStore,
+} from '@/services/ai/unified';
+import React, { useEffect, useRef, useState } from 'react';
+import { MdExpandMore } from 'react-icons/md';
+import { useShallow } from 'zustand/react/shallow';
+import { TranslatorFrame, type TranslatorFrameProps } from './TranslatorFrame';
+import ThinkingSelect from '@/components/ThinkingSelect';
 import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { saveViewSettings } from '@/helpers/settings';
-import { useAuth } from '@/context/AuthContext';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useTranslator } from '@/hooks/useTranslator';
 import { TRANSLATOR_LANGS } from '@/services/constants';
-import { isCustomTranslatorAllowed } from '@/utils/access';
+import { isTauriAppPlatform } from '@/services/environment';
 import {
   UseTranslatorOptions,
   getTranslatorDisplayLabel,
-  getTranslators,
   isTranslatorAvailable,
 } from '@/services/translators';
 import Select from '@/components/Select';
@@ -31,45 +41,91 @@ const generateTranslatorLangs = () => {
 
 const translatorLangs = generateTranslatorLangs();
 
-interface TranslatorPopupProps {
+interface TranslatorPopupProps extends TranslatorFrameProps {
+  initialTab?: 'translate' | 'syntax';
+  cfi?: string;
+  selectionRange?: Range;
   bookKey: string;
   text: string;
-  position: Position;
-  trianglePosition: Position;
-  popupWidth: number;
-  popupHeight: number;
-  safeAreaInsets?: Insets;
-  onDismiss?: () => void;
 }
 
-interface TranslatorType {
-  name: string;
-  label: string;
-  disabled: boolean;
-}
+const paragraphOf = (node: Node) =>
+  (node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement)?.closest(
+    'p,li,blockquote,div',
+  );
+
+// Mobile temporarily clears the live selection to hide native handles.
+// Use the published range, including its offsets when a phrase occurs twice.
+const contextForRange = (range: Range | undefined, text: string) => {
+  if (!range?.startContainer?.isConnected || range.collapsed) return text;
+  const block = paragraphOf(range.startContainer);
+  if (!block || paragraphOf(range.endContainer) !== block) return text;
+  const before = range.cloneRange();
+  before.setStart(block, 0);
+  before.setEnd(range.startContainer, range.startOffset);
+  const after = range.cloneRange();
+  after.setEnd(block, block.childNodes.length);
+  after.setStart(range.endContainer, range.endOffset);
+  return before.toString().slice(-400) + text + after.toString().slice(0, 400);
+};
 
 const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
+  initialTab = 'translate',
+  cfi,
+  selectionRange,
   bookKey,
   text,
-  position,
-  trianglePosition,
-  popupWidth,
-  popupHeight,
-  safeAreaInsets,
-  onDismiss,
+  ...frameProps
 }) => {
   const _ = useTranslation();
-  const { token } = useAuth();
   const { envConfig } = useEnv();
   const { getViewSettings } = useReaderStore();
   const { settings, setSettings } = useSettingsStore();
-  const [providers, setProviders] = useState<TranslatorType[]>([]);
+  const [syntax, setSyntax] = useState(initialTab === 'syntax');
+  const [visitedSyntax, setVisitedSyntax] = useState(false);
+  useEffect(() => {
+    if (syntax) setVisitedSyntax(true);
+  }, [syntax]);
+  useEffect(() => {
+    setSyntax(initialTab === 'syntax');
+  }, [initialTab]);
+  const fetchedKeyRef = useRef<string | null>(null);
+  const surroundingContext = React.useMemo(
+    () => contextForRange(selectionRange, text),
+    [selectionRange, text],
+  );
   const [sourceLang, setSourceLang] = useState(
     getViewSettings(bookKey)?.translateSourceLang ?? 'AUTO',
   );
-  const [targetLang, setTargetLang] = useState(settings.globalReadSettings.translateTargetLang);
-  const [provider, setProvider] = useState(settings.globalReadSettings.translationProvider);
+  const [targetLang, setTargetLang] = useState(() => {
+    const saved = settings.globalReadSettings.translateTargetLang;
+    // Fall back to System Language for unsupported codes, including the legacy default 'EN'.
+    return Object.hasOwn(translatorLangs, saved) ? saved : '';
+  });
+  const effectiveTargetLang = resolveEffectiveTargetLang(targetLang);
+  const routed = useAIUnifiedStore(useShallow((s) => resolveTaskProfile(s, 'translate_selection')));
+  const selectionModel = routed && `${routed.profile.name} · ${routed.model}`;
+  const selectionReady = !!selectionModel;
+  const selectionRoute = useAIUnifiedStore((s) => s.routes.translate_selection);
+  const providerThinking = routed?.profile.thinking;
+  const effectiveSelectionThinking = resolveThinkingLevel(
+    providerThinking,
+    selectionRoute?.thinking,
+  );
+  const [provider, setProvider] = useState(() => {
+    const saved = settings.globalReadSettings.translationProvider;
+    if (saved !== 'azure' && saved !== 'deepl') return saved;
+    // Only the built-in proxy used the old default. Keep configured custom:<id> providers.
+    if (saved === 'deepl' && isTauriAppPlatform()) {
+      const bookProvider = getViewSettings(bookKey)?.translationProvider;
+      if (bookProvider && bookProvider !== 'deepl' && bookProvider !== 'azure') return bookProvider;
+      return selectionReady ? 'unified-ai' : 'azure';
+    }
+    return selectionReady ? 'unified-ai' : saved;
+  });
   const [translation, setTranslation] = useState<string | null>(null);
+  const [reasoning, setReasoning] = useState('');
+  const [cached, setCached] = useState(false);
   const [detectedSourceLang, setDetectedSourceLang] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
@@ -82,7 +138,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   const { translate, translator, translators } = useTranslator({
     provider,
     sourceLang,
-    targetLang,
+    targetLang: targetLang || effectiveTargetLang,
     promptId: getViewSettings(bookKey)?.translationPromptId,
     bookTitle: book?.title,
     bookAuthor: book?.author,
@@ -99,175 +155,325 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
     setTargetLang(event.target.value);
   };
 
-  const handleProviderChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
-    const requestedProvider = event.target.value;
-    const availableTranslators = getTranslators().filter((t) =>
-      isTranslatorAvailable(t, !!token, isCustomTranslatorAllowed(token)),
-    );
-    const selectedTranslator =
-      availableTranslators.find((t) => t.name === requestedProvider) || availableTranslators[0]!;
-    if (selectedTranslator) {
-      settings.globalReadSettings.translationProvider = selectedTranslator.name;
-      setSettings(settings);
-      setProvider(selectedTranslator.name);
-    }
+  const providers = [
+    ...translators.map((t) => ({
+      name: t.name,
+      label: getTranslatorDisplayLabel(
+        t.name.startsWith('custom:') ? t : { ...t, label: _(t.label) },
+        _,
+      ),
+      disabled: !isTranslatorAvailable(t),
+    })),
+    {
+      label: selectionModel ? `${_('Unified AI')} (${selectionModel})` : _('Unified AI'),
+      name: 'unified-ai',
+      disabled: false,
+    },
+  ];
+
+  const changeProvider = (requestedProvider: string) => {
+    if (!providers.some((p) => p.name === requestedProvider && !p.disabled)) return;
+    if (
+      requestedProvider === 'unified-ai' ||
+      getViewSettings(bookKey)?.translationProvider === 'unified-ai'
+    )
+      void saveViewSettings(
+        envConfig,
+        bookKey,
+        'translationProvider',
+        requestedProvider,
+        true,
+        false,
+      );
+    settings.globalReadSettings.translationProvider = requestedProvider;
+    setSettings(settings);
+    setProvider(requestedProvider);
   };
 
+  const translationKey = JSON.stringify([
+    text,
+    sourceLang,
+    targetLang,
+    effectiveTargetLang,
+    provider,
+    provider === 'unified-ai'
+      ? [routed?.profile.id, routed?.model, effectiveSelectionThinking]
+      : null,
+    surroundingContext,
+    book?.title,
+    book?.author,
+  ]);
   useEffect(() => {
-    const hasPremium = isCustomTranslatorAllowed(token);
-    const availableProviders = translators.map((t) => ({
-      name: t.name,
-      label: getTranslatorDisplayLabel(t, !!token, hasPremium, _),
-      disabled: !!t.disabled || (!!t.premiumRequired && !hasPremium),
-    }));
-    setProviders(availableProviders);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [translators, token]);
-
-  useEffect(() => {
+    if (syntax || fetchedKeyRef.current === translationKey) return;
+    // useTranslator updates its active translator in an effect after a switch.
+    if (
+      provider !== 'unified-ai' &&
+      translator?.name !== provider &&
+      translators.some((t) => t.name === provider && isTranslatorAvailable(t))
+    )
+      return;
+    fetchedKeyRef.current = null;
+    const c = new AbortController();
     setLoading(true);
     const fetchTranslation = async () => {
       setError(null);
       setErrorDetail(null);
       setTranslation(null);
+      setReasoning('');
+      setCached(false);
 
       try {
+        if (provider !== 'unified-ai' && translator?.name !== provider)
+          throw Error(_('No translation available.'));
+        if (provider === 'unified-ai' && !selectionReady)
+          throw Error(_('Configure Selection Translation in AI Settings.'));
         const input = text.replaceAll('\n', '').trim();
-        const result = await translate([input]);
+        const result =
+          provider === 'unified-ai'
+            ? [
+                await getUnifiedAIService().translateWithContext({
+                  mode: 'sentence',
+                  text,
+                  sourceLang,
+                  targetLang: effectiveTargetLang,
+                  bookTitle: book?.title,
+                  bookAuthor: book?.author,
+                  surroundingContext,
+                  signal: c.signal,
+                  stream: true,
+                  onResult: ({ cached }) => {
+                    if (!c.signal.aborted) setCached(cached);
+                  },
+                  onReasoning: (_delta, full) => {
+                    if (!c.signal.aborted) setReasoning(full);
+                  },
+                  onChunk: (delta) => {
+                    if (!c.signal.aborted) setTranslation((prev) => (prev ?? '') + delta);
+                  },
+                }),
+              ]
+            : await translate([input]);
+        if (c.signal.aborted) return;
         const translatedText = result[0];
         const detectedSource = null;
 
         if (!translatedText) {
-          throw new Error('No translation found');
+          throw new Error(_('No translation found'));
         }
 
         setTranslation(decodeTranslatedText(translatedText));
+        fetchedKeyRef.current = translationKey;
         if (sourceLang === 'AUTO' && detectedSource) {
           setDetectedSourceLang(detectedSource);
         }
       } catch (err) {
-        console.error(err);
-        // Only blame a missing login when this provider actually needs one;
-        // Azure/Google/Yandex run without a Readest account in the app.
-        if (translator?.authRequired && !token) {
-          setError(_('Unable to fetch the translation. Please log in first and try again.'));
-        } else {
-          setError(_('Unable to fetch the translation. Try again later.'));
-          setErrorDetail(err instanceof Error ? err.message : String(err));
-        }
+        if (c.signal.aborted) return;
+        setError(_('Unable to fetch the translation. Try again later.'));
+        setErrorDetail(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (!c.signal.aborted) setLoading(false);
       }
     };
 
     fetchTranslation();
+    return () => c.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, token, sourceLang, targetLang, provider, translate]);
+  }, [
+    translationKey,
+    provider === 'unified-ai' ? null : translator?.name,
+    provider === 'unified-ai' ? null : translate,
+    syntax,
+  ]);
+
+  const activeModel = provider === 'unified-ai' && routed?.model;
+  const providerSelect = (
+    <Select
+      ariaLabel={_('Translation Service')}
+      className={
+        activeModel
+          ? 'absolute! inset-0 h-full! w-full! max-w-none! cursor-pointer opacity-0'
+          : 'min-w-0'
+      }
+      value={provider}
+      onChange={(event) => changeProvider(event.target.value)}
+      options={providers.map(({ name: value, label, disabled }) => ({ value, label, disabled }))}
+    />
+  );
 
   return (
-    <div>
-      <Popup
-        trianglePosition={trianglePosition}
-        width={popupWidth}
-        minHeight={popupHeight}
-        safeAreaInsets={safeAreaInsets}
-        maxHeight={720}
-        position={position}
-        // Tracks are space-separated (`_` in a Tailwind arbitrary value).
-        // Commas here emitted `grid-template-rows:1fr,auto,1fr,auto`, which the
-        // browser discards, leaving four implicit auto rows that sized to their
-        // content and pushed the translated pane and the provider footer past
-        // the popup's own max height with nothing scrollable to reach them.
-        // `minmax(0,...)` rather than a bare `1fr`: a bare fr floors at
-        // min-content, so the rows would refuse to shrink inside the capped
-        // popup and overflow it again.
-        className='grid h-full select-text grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]'
-        onDismiss={onDismiss}
-      >
-        <div className='overflow-y-auto p-4 font-sans'>
-          <div className='mb-2 flex items-center justify-between'>
-            <h1 className='text-sm font-medium'>{_('Original Text')}</h1>
-            <Select
-              value={sourceLang}
-              onChange={handleSourceLangChange}
-              options={[
-                { value: 'AUTO', label: _('Auto Detect') },
-                ...Object.entries(translatorLangs)
-                  .sort((a, b) => a[1].localeCompare(b[1]))
-                  .map(([code, name]) => {
-                    const label =
-                      detectedSourceLang && sourceLang === 'AUTO' && code === 'AUTO'
-                        ? `${translatorLangs[detectedSourceLang] || detectedSourceLang} ` +
-                          _('(detected)')
-                        : name;
-                    return { value: code, label };
-                  }),
-              ]}
-            />
-          </div>
-          <p dir='auto' className='text-base'>
-            {text}
-          </p>
-        </div>
-
-        <div className='mx-4 shrink-0 border-t border-base-content/20'></div>
-
-        <div className='overflow-y-auto p-4 font-sans'>
-          <div className='mb-2 flex items-center justify-between'>
-            <h2 className='text-sm font-medium'>{_('Translated Text')}</h2>
-            <Select
-              value={targetLang}
-              onChange={handleTargetLangChange}
-              options={[
-                { value: '', label: _('System Language') },
-                ...Object.entries(translatorLangs)
-                  .sort((a, b) => a[1].localeCompare(b[1]))
-                  .map(([code, name]) => ({ value: code, label: name })),
-              ]}
-            />
-          </div>
-          {loading ? (
-            <p className='text-base-content/80 italic'>{_('Loading...')}</p>
-          ) : (
-            <div>
-              {error ? (
-                <div>
-                  <p className='text-base text-red-600'>{error}</p>
-                  {errorDetail && (
-                    <p className='mt-1 break-words text-xs text-base-content/60'>{errorDetail}</p>
-                  )}
-                </div>
-              ) : (
-                <p dir='auto' className='text-base'>
-                  {translation || _('No translation available.')}
-                </p>
-              )}
-            </div>
+    <TranslatorFrame
+      {...frameProps}
+      tabs={['Translate', 'Syntax & Grammar'].map((label, i) => (
+        <button
+          type='button'
+          key={label}
+          data-testid={i ? 'syntax-tab' : 'translate-tab'}
+          aria-pressed={syntax === !!i}
+          className='rf-tab-pill text-sm font-medium'
+          onClick={() => setSyntax(!!i)}
+        >
+          {_(label)}
+        </button>
+      ))}
+    >
+      {(syntax || visitedSyntax) && (
+        <SyntaxAnalysisView
+          visible={syntax}
+          cfi={cfi}
+          bookHash={book?.hash}
+          studyLang={vocabularyLang(
+            sourceLang === 'AUTO' ? detectedSourceLang || book?.primaryLanguage : sourceLang,
           )}
-        </div>
-        {/* No top border or tinted fill: the footer reads as part of the popup
-            surface, so its provider select can sit flush on the same color. */}
-        <div className='flex shrink-0 items-center justify-between gap-2 rounded-b-lg px-4 py-2'>
-          <div className='line-clamp-1 text-xs text-base-content/60'>
-            {provider &&
-              !loading &&
-              !error &&
-              _('Translated by {{provider}}.', {
-                provider: providers.find((p) => p.name === provider)?.label,
-              })}
+          key={text}
+          onSaveWord={({ word }) => {
+            const lang =
+              sourceLang === 'AUTO' ? detectedSourceLang || book?.primaryLanguage : sourceLang;
+            useVocabularyStore.getState().recordLookup({ word, lang: vocabularyLang(lang) });
+          }}
+          sentence={text}
+          sourceLang={sourceLang}
+          targetLang={effectiveTargetLang}
+          bookTitle={book?.title}
+          bookAuthor={book?.author}
+          surroundingContext={surroundingContext}
+        />
+      )}
+      {!syntax && (
+        <div className='@container grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]'>
+          <div className='overflow-y-auto overscroll-contain p-4 font-sans @max-[421px]:p-2 [@media(max-height:420px)]:py-1'>
+            <div className='mb-1 flex items-center justify-between gap-1'>
+              <h1 className='text-sm font-medium'>{_('Original Text')}</h1>
+              <Select
+                ariaLabel={_('Original Text')}
+                value={sourceLang}
+                onChange={handleSourceLangChange}
+                options={[
+                  { value: 'AUTO', label: _('Auto Detect') },
+                  ...Object.entries(translatorLangs)
+                    .sort((a, b) => a[1].localeCompare(b[1]))
+                    .map(([code, name]) => {
+                      const label =
+                        detectedSourceLang && sourceLang === 'AUTO' && code === 'AUTO'
+                          ? `${translatorLangs[detectedSourceLang] || detectedSourceLang} ` +
+                            _('(detected)')
+                          : name;
+                      return { value: code, label };
+                    }),
+                ]}
+              />
+            </div>
+            <p dir='auto' className='text-base'>
+              {text}
+            </p>
           </div>
-          <Select
-            value={provider}
-            onChange={handleProviderChange}
-            options={providers.map(({ name: value, label, disabled }) => ({
-              value,
-              label,
-              disabled,
-            }))}
-          />
+
+          <div className='mx-4 shrink-0 border-t border-base-content/20'></div>
+
+          <div className='overflow-y-auto overscroll-contain p-4 font-sans @max-[421px]:p-2 [@media(max-height:420px)]:py-1'>
+            <div className='mb-1 flex items-center justify-between gap-1'>
+              <div className='flex min-w-0 items-center gap-1'>
+                <h2 className='truncate text-sm font-medium'>{_('Translated Text')}</h2>
+                {provider === 'unified-ai' && cached && !loading && !error && (
+                  <span className='badge badge-sm shrink-0'>{_('Cache hit')}</span>
+                )}
+              </div>
+              <Select
+                ariaLabel={_('Translated Text')}
+                value={targetLang}
+                onChange={handleTargetLangChange}
+                options={[
+                  { value: '', label: _('System Language') },
+                  ...Object.entries(translatorLangs)
+                    .sort((a, b) => a[1].localeCompare(b[1]))
+                    .map(([code, name]) => ({ value: code, label: name })),
+                ]}
+              />
+            </div>
+            {provider === 'unified-ai' && (
+              <ThinkingDisclosure
+                reasoning={reasoning}
+                active={loading && !translation}
+                className='mb-2'
+              />
+            )}
+            {loading && !translation ? (
+              !reasoning.trim() && <p className='text-base-content/80 italic'>{_('Loading...')}</p>
+            ) : (
+              <div>
+                {error ? (
+                  <div>
+                    <p className='text-base text-red-600'>{error}</p>
+                    {errorDetail && (
+                      <p className='mt-1 break-words text-xs text-base-content/60'>{errorDetail}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p dir='auto' className='text-base'>
+                    {translation || _('No translation available.')}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+          {/* No top border or tinted fill: the footer reads as part of the popup
+            surface, so its provider select can sit flush on the same color. */}
+          <div
+            className={
+              activeModel
+                ? 'flex min-w-0 items-center gap-2 rounded-b-lg py-1 ps-3 pe-9 [&>select]:min-w-0 [&>select]:max-w-[48%]'
+                : 'flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-b-lg py-2 ps-4 pe-9'
+            }
+          >
+            {activeModel ? (
+              // The native picker keeps the full provider and profile names. Show the
+              // model first in the closed control, where a phone has room for two lines.
+              <label
+                className='relative flex min-h-9 min-w-0 flex-1 items-center gap-1 rounded-md focus-within:outline pointer-coarse:min-h-11'
+                title={selectionModel || undefined}
+              >
+                <span aria-hidden className='line-clamp-2 min-w-0 text-sm [overflow-wrap:anywhere]'>
+                  {activeModel}
+                </span>
+                <MdExpandMore aria-hidden className='shrink-0' />
+                {providerSelect}
+              </label>
+            ) : error && provider === 'deepl' ? (
+              <button
+                type='button'
+                className='btn btn-contrast btn-sm'
+                onClick={() => changeProvider('azure')}
+              >
+                {_('Switch to Microsoft Translator')}
+              </button>
+            ) : (
+              <div className='line-clamp-1 min-w-0 flex-1 text-xs text-base-content/60'>
+                {provider &&
+                  !loading &&
+                  !error &&
+                  _('Translated by {{provider}}.', {
+                    provider: providers.find((p) => p.name === provider)?.label,
+                  })}
+              </div>
+            )}
+            {!activeModel && providerSelect}
+            {provider === 'unified-ai' && selectionRoute && (
+              <ThinkingSelect
+                mode='compact'
+                testId='translate-thinking-select'
+                value={selectionRoute.thinking}
+                providerThinking={providerThinking}
+                onChange={(thinking) =>
+                  useAIUnifiedStore.getState().setTaskRoute('translate_selection', {
+                    ...selectionRoute,
+                    thinking,
+                  })
+                }
+              />
+            )}
+          </div>
         </div>
-      </Popup>
-    </div>
+      )}
+    </TranslatorFrame>
   );
 };
 

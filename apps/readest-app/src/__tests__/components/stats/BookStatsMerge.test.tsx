@@ -24,8 +24,6 @@ import BookStatsSection from '@/components/stats/BookStatsSection';
 const env = vi.hoisted(() => ({ appService: {}, envConfig: {} }));
 const db = vi.hoisted(() => ({ open: vi.fn() }));
 const sync = vi.hoisted(() => ({
-  user: null as object | null,
-  pullStats: vi.fn(),
   deleteBookStats: vi.fn(),
   mergeBookStats: vi.fn(),
 }));
@@ -35,14 +33,6 @@ vi.mock('@/hooks/useTranslation', () => ({
     p ? s.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String(p[k] ?? '')) : s,
 }));
 vi.mock('@/services/statistics/statisticsDb', () => ({ StatisticsDb: db }));
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: sync.user }) }));
-vi.mock('@/services/sync/syncCategories', () => ({ isSyncCategoryEnabled: () => true }));
-vi.mock('@/services/statistics/statsSync', () => ({
-  pullStats: sync.pullStats,
-  deleteBookStats: sync.deleteBookStats,
-  mergeBookStats: sync.mergeBookStats,
-}));
-vi.mock('@/libs/sync', () => ({ SyncClient: class SyncClient {} }));
 vi.mock('@/helpers/settings', () => ({ saveSysSettings: vi.fn() }));
 
 // Each test drives the whole Reading Statistics dialog: its charts, the list
@@ -63,18 +53,17 @@ const entry = (md5: string, title: string, seconds: number, lastRead: number): B
 // A fake StatisticsDb that mergeBookStats really merges.
 const fakeDb = (books: BookStats[]) => {
   let left = books;
-  sync.mergeBookStats.mockImplementation(
-    async (_db, _client, sources: StatBook[], target: StatBook) => {
-      const from = left.filter((b) => sources.some((s) => s.bookMd5 === b.md5));
-      const into = left.find((b) => b.md5 === target.bookMd5);
-      left = left.filter((b) => !from.includes(b) && b !== into);
-      left.unshift({
-        ...(into ?? entry(target.bookMd5, target.title, 0, from[0]!.lastRead)),
-        seconds: from.reduce((s, b) => s + b.seconds, into?.seconds ?? 0),
-      });
-    },
-  );
+  sync.mergeBookStats.mockImplementation(async (hash: string, target: StatBook) => {
+    const from = left.filter((b) => hash === b.md5);
+    const into = left.find((b) => b.md5 === target.bookMd5);
+    left = left.filter((b) => !from.includes(b) && b !== into);
+    left.unshift({
+      ...(into ?? entry(target.bookMd5, target.title, 0, from[0]!.lastRead)),
+      seconds: from.reduce((s, b) => s + b.seconds, into?.seconds ?? 0),
+    });
+  });
   const fake = {
+    mergeBook: sync.mergeBookStats,
     getQuarterHourDurations: async () => [],
     getBookQuarterHourDurations: async () => [],
     getReadingSpeedSamples: async () => [],
@@ -97,8 +86,6 @@ const LIBRARY = () => [
 ];
 
 beforeEach(() => {
-  sync.user = null;
-  sync.pullStats.mockReset().mockResolvedValue(undefined);
   sync.mergeBookStats.mockReset();
   useLibraryStore.setState({ library: [], libraryLoaded: false });
 });
@@ -131,7 +118,7 @@ describe('Statistics by Book: Merge', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Statistics by Book' }));
 
   it('merges entries into the one whose page it is opened from, same title first', async () => {
-    const fake = fakeDb(LIBRARY());
+    fakeDb(LIBRARY());
     setLibrary(['emma', 'new']);
     await openBooksPage();
     // the duplicate whose file is no longer in the library says so
@@ -158,12 +145,11 @@ describe('Statistics by Book: Merge', () => {
     // no second confirmation: the dialog was it
     expect(screen.queryByRole('alert')).toBeNull();
     expect(await screen.findByText('3h 30m')).toBeTruthy();
-    expect(sync.mergeBookStats).toHaveBeenCalledWith(
-      fake,
-      null,
-      [{ bookMd5: 'old', title: 'Dune', authors: 'Author' }],
-      { bookMd5: 'new', title: 'Dune', authors: 'Author' },
-    );
+    expect(sync.mergeBookStats).toHaveBeenCalledWith('old', {
+      bookMd5: 'new',
+      title: 'Dune',
+      authors: 'Author',
+    });
     expect(screen.queryByRole('dialog', { name: 'Merge Statistics' })).toBeNull();
     backToList();
     await waitFor(() => expect(screen.getAllByText('Dune')).toHaveLength(1));
@@ -171,7 +157,7 @@ describe('Statistics by Book: Merge', () => {
   });
 
   it('merges several selected entries into the one picked to keep (#7812)', async () => {
-    const fake = fakeDb([...LIBRARY(), entry('oldest', 'Dune', 300, 500)]);
+    fakeDb([...LIBRARY(), entry('oldest', 'Dune', 300, 500)]);
     setLibrary(['emma', 'old']);
     await openBooksPage();
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
@@ -194,16 +180,12 @@ describe('Statistics by Book: Merge', () => {
     fireEvent.click(mergeButton());
 
     await waitFor(() => expect(screen.getAllByText('Dune')).toHaveLength(1));
-    expect(sync.mergeBookStats).toHaveBeenCalledTimes(1);
-    expect(sync.mergeBookStats).toHaveBeenCalledWith(
-      fake,
-      null,
-      [
-        { bookMd5: 'old', title: 'Dune', authors: 'Author' },
-        { bookMd5: 'oldest', title: 'Dune', authors: 'Author' },
-      ],
-      { bookMd5: 'new', title: 'Dune', authors: 'Author' },
-    );
+    expect(sync.mergeBookStats.mock.calls.map(([hash]) => hash)).toEqual(['old', 'oldest']);
+    expect(sync.mergeBookStats).toHaveBeenCalledWith('oldest', {
+      bookMd5: 'new',
+      title: 'Dune',
+      authors: 'Author',
+    });
     expect(screen.getByText(/^3h 35m · /)).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
@@ -276,7 +258,6 @@ describe('Book Details: Merge', () => {
   };
 
   it('merges other entries into this book', async () => {
-    sync.user = { id: 'u' };
     await renderSection(LIBRARY());
     fireEvent.click(await screen.findByRole('button', { name: 'Merge Statistics' }));
 
@@ -288,14 +269,11 @@ describe('Book Details: Merge', () => {
         .map((c) => c.closest('label')!.textContent),
     ).toEqual([expect.stringMatching(/^Dune10m · /), expect.stringMatching(/^Emma1m · /)]);
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Dune/ }));
-    expect(within(dialog).getByText(/on all your devices/)).toBeTruthy();
     fireEvent.click(mergeButton());
 
     // on the book's page and in Book Details under it
     await waitFor(() => expect(screen.getAllByText('3h 30m')).toHaveLength(2));
-    const [, client, sources, target] = sync.mergeBookStats.mock.calls[0]!;
-    expect(client.constructor.name).toBe('SyncClient');
-    expect(sources).toEqual([{ bookMd5: 'old', title: 'Dune', authors: 'Author' }]);
+    const [, target] = sync.mergeBookStats.mock.calls[0]!;
     // the target keeps its statistics' title and authors
     expect(target).toEqual({ bookMd5: 'new', title: 'Dune', authors: 'Author' });
   });
@@ -310,7 +288,7 @@ describe('Book Details: Merge', () => {
     fireEvent.click(mergeButton());
 
     await waitFor(() => expect(screen.getAllByText('10m')).toHaveLength(2));
-    expect(sync.mergeBookStats.mock.calls[0]![3]).toEqual({
+    expect(sync.mergeBookStats.mock.calls[0]![1]).toEqual({
       bookMd5: 'reimported',
       title: 'Dune',
       authors: 'Frank Herbert',

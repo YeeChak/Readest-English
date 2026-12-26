@@ -1,3 +1,4 @@
+import { discardRetiredSettings } from './retiredSettings';
 import { mergeBookshelfStates } from '@/services/bookshelves/state';
 import type { Configuration, FileEntry, ZipWriter } from '@zip.js/zip.js';
 import { AppService, FileItem } from '@/types/system';
@@ -8,7 +9,6 @@ import { SystemSettings } from '@/types/settings';
 import type { PageStatEvent, StatBook } from '@/types/statistics';
 import { StatisticsDb } from '@/services/statistics/statisticsDb';
 import { getBookDirOfPath, getLibraryFilename, getLocalBookFilename } from '@/utils/book';
-import { getAbsOfflineDir } from '@/utils/audiobook';
 import { stampBookConfigSchema } from '@/utils/serializer';
 import { configureZip } from '@/utils/zip';
 import { mergeEntries } from '@/services/vocabulary/entry';
@@ -24,11 +24,6 @@ import { hasCustomHeaders } from '@/utils/customHeaders';
 
 /** Book file extensions for identifying book files in backup directories. */
 const BOOK_EXTS = new Set(Object.values(EXTS));
-
-const isAbsOfflineEntry = (entryName: string): boolean => {
-  const dir = getBookDirOfPath(entryName);
-  return !!dir && entryName.startsWith(`${getAbsOfflineDir(dir)}/`);
-};
 
 /** Root-level zip entry name for the backed-up global settings snapshot. */
 export const SETTINGS_BACKUP_FILENAME = 'settings.json';
@@ -59,6 +54,12 @@ export interface BackupOptions {
  * the current device's value for every path here — see issue #4098.
  */
 export const BACKUP_SETTINGS_BLACKLIST = [
+  // Older installs can still hold retired credentials. Never export or restore them.
+  'absServers',
+  'bookorbit',
+  'grimmory',
+  'kosync',
+  'hardcover',
   // Device filesystem paths — invalid on another device / OS.
   'localBooksDir',
   'customRootDir',
@@ -70,8 +71,6 @@ export const BACKUP_SETTINGS_BLACKLIST = [
   'obsidian',
   // Per-device identity — restoring causes sync identity / HLC collisions.
   'replicaDeviceId',
-  'kosync.deviceId',
-  'bookorbit.deviceId',
   'deviceAnchor',
   // Sync cursors — stale values make sync skip pulls or re-push everything.
   'lastSyncedAtBooks',
@@ -79,9 +78,7 @@ export const BACKUP_SETTINGS_BLACKLIST = [
   'lastSyncedAtNotes',
   'lastSyncedAtReplicas',
   'readwise.lastSyncedAt',
-  'hardcover.lastSyncedAt',
   'pagebound.lastSyncedAt',
-  'neodb.lastSyncedAt',
   'notion.lastSyncedAt',
   'googleDrive.deviceId',
   'googleDrive.lastSyncedAt',
@@ -98,18 +95,12 @@ export const BACKUP_SETTINGS_BLACKLIST = [
   'icloud.deviceId',
   'icloud.lastSyncedAt',
   'icloud.providerSelectedAt',
-  'dropbox.deviceId',
-  'dropbox.lastSyncedAt',
-  'dropbox.providerSelectedAt',
   // Sign-ins kept in this device's keychain (or the web tab), never in a
   // backup: restored on, the provider reads as connected and can't sync.
   'googleDrive.enabled',
   'googleDrive.accountLabel',
   'onedrive.enabled',
   'onedrive.accountLabel',
-  'dropbox.enabled',
-  'dropbox.accountLabel',
-  'readestCloud.disabledAt',
   // Transient runtime state — book keys may not exist post-restore; screen
   // brightness is live device state.
   'lastOpenBooks',
@@ -132,29 +123,8 @@ export const BACKUP_SETTINGS_BLACKLIST = [
  */
 const BACKUP_SETTINGS_SERVER_CREDENTIALS = [
   {
-    connection: ['kosync.enabled', 'kosync.serverUrl', 'kosync.customHeaders'],
-    credentials: ['kosync.username', 'kosync.userkey', 'kosync.password'],
-  },
-  {
-    connection: ['bookorbit.enabled', 'bookorbit.serverUrl', 'bookorbit.customHeaders'],
-    credentials: [
-      'bookorbit.username',
-      'bookorbit.userkey',
-      'bookorbit.password',
-      'bookorbit.apiKey',
-    ],
-  },
-  {
-    connection: ['grimmory.enabled', 'grimmory.serverUrl', 'grimmory.customHeaders'],
-    credentials: ['grimmory.username', 'grimmory.password'],
-  },
-  {
     connection: ['readwise.enabled', 'readwise.baseUrl'],
     credentials: ['readwise.accessToken'],
-  },
-  {
-    connection: ['hardcover.enabled'],
-    credentials: ['hardcover.accessToken', 'hardcover.oauth'],
   },
   {
     connection: ['pagebound.enabled', 'pagebound.email'],
@@ -180,17 +150,12 @@ const BACKUP_SETTINGS_SERVER_CREDENTIALS = [
     connection: ['aiSettings.openrouterBaseUrl'],
     credentials: ['aiSettings.openrouterApiKey'],
   },
-  // The app (client) is registered on the server, so it goes with the token.
-  {
-    connection: ['neodb.enabled', 'neodb.server', 'neodb.username'],
-    credentials: ['neodb.accessToken', 'neodb.client'],
-  },
 ] as const;
 
 /**
  * Credential dot-paths stripped from backups unless `includeCredentials`
- * is set. OPDS catalog, Audiobookshelf server, custom translator and custom
- * TTS credentials live inside the `opdsCatalogs` / `absServers` /
+ * is set. OPDS catalog, custom translator and custom
+ * TTS credentials live inside the `opdsCatalogs` /
  * `customTranslators` / `customTTSServices` arrays and are handled separately in
  * `sanitizeSettingsForBackup`.
  */
@@ -209,13 +174,12 @@ export const BACKUP_SETTINGS_CREDENTIAL_FIELDS = [
  */
 const BACKUP_SETTINGS_LIST_CREDENTIALS = [
   { list: 'opdsCatalogs', address: 'url', credentials: ['username', 'password', 'accessToken'] },
-  {
-    list: 'absServers',
-    address: 'url',
-    credentials: ['username', 'password', 'accessToken', 'refreshToken'],
-  },
   { list: 'customTranslators', address: 'baseUrl', credentials: ['apiKey'] },
-  { list: 'customTTSServices', address: 'baseUrl', credentials: ['apiKey'] },
+  {
+    list: 'customTTSServices',
+    address: 'baseUrl',
+    credentials: ['apiKey', 'headers', 'lastSeenCipher'],
+  },
 ] as const;
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -247,6 +211,7 @@ export function sanitizeSettingsForBackup(
   options: BackupOptions = {},
 ): SystemSettings {
   const clone = structuredClone(settings) as SystemSettings & Record<string, unknown>;
+  discardRetiredSettings(clone);
   if (clone.bookshelves) {
     clone.bookshelves = structuredClone(mergeBookshelfStates(clone.bookshelves));
     // A portable snapshot must not depend on this device's anonymous journal.
@@ -271,19 +236,6 @@ export function sanitizeSettingsForBackup(
         return rest;
       });
     }
-    if (Array.isArray(clone.absServers)) {
-      clone.absServers = clone.absServers.map((server) => {
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const {
-          username: _username,
-          password: _password,
-          accessToken: _accessToken,
-          refreshToken: _refreshToken,
-          ...rest
-        } = server;
-        return rest;
-      });
-    }
     if (Array.isArray(clone.customTranslators)) {
       clone.customTranslators = clone.customTranslators.map((translator) => {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -294,7 +246,7 @@ export function sanitizeSettingsForBackup(
     if (Array.isArray(clone.customTTSServices)) {
       clone.customTTSServices = clone.customTTSServices.map((service) => {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { apiKey: _apiKey, ...rest } = service;
+        const { apiKey: _apiKey, headers: _headers, lastSeenCipher: _cipher, ...rest } = service;
         return rest;
       });
     }
@@ -348,6 +300,8 @@ export function mergeRestoredSettings(
       const signedIn = own.filter(
         (o) =>
           o[address] === entry[address] &&
+          (list !== 'customTTSServices' ||
+            (o.id === entry.id && o.protocol === entry.protocol && o.region === entry.region)) &&
           (credentials.some((key) => o[key]) || hasCustomHeaders(o.customHeaders)),
       );
       const match =
@@ -359,6 +313,7 @@ export function mergeRestoredSettings(
   const merged = deepMerge(base, source) as unknown as SystemSettings;
   if (current.bookshelves || backup.bookshelves)
     merged.bookshelves = mergeBookshelfStates(current.bookshelves, backup.bookshelves);
+  discardRetiredSettings(merged);
   return merged;
 }
 
@@ -428,8 +383,7 @@ export interface RevivedBook {
  * tombstone in the next sync's last-writer-wins merge. A single uniform
  * offset is applied to every revived book, so their relative `updatedAt`
  * order — and thus the library's "Updated" sort — is preserved. A book whose
- * tombstone is newer than that (a delete that left `updatedAt` alone, such as
- * an Audiobookshelf server removal) is lifted just above it instead, as the
+ * tombstone is newer than that (a delete that left `updatedAt` alone) is lifted just above it, as the
  * library save keeps a tombstone over an older row (#8531); a larger shared
  * offset would future-date the other books.
  * `syncedAt` is cleared so the next push re-uploads them and corrects the
@@ -550,9 +504,8 @@ async function collectBackupEntries(
   const bookFiles = files
     .filter((file) => file.size > 0 && isExported(file.path))
     .map((file) => ({ file, entryName: file.path.replace(/\\/g, '/') }))
-    // Offline Audiobookshelf audio (#6256) is re-downloadable and can run to
-    // gigabytes, each file read into memory here.
-    .filter(({ entryName }) => !isAbsOfflineEntry(entryName))
+    // Skip archived server downloads left by previous installations.
+    .filter(({ entryName }) => !entryName.includes('/abs-offline/'))
     // A restore killed mid-file leaves its `.part` temp file behind.
     .filter(({ entryName }) => !entryName.endsWith('.part'));
   // A book's search index is rebuilt from its file on demand, so leave it out

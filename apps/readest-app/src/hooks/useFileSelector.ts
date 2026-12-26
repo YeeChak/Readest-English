@@ -24,6 +24,9 @@ export interface SelectedFile {
   path?: string;
   basePath?: string;
 
+  /** Relative parent folder for bundle imports. Omitted for individual picks. */
+  groupKey?: string;
+
   // Resolved display name (with extension). For Tauri `content://` / `file://`
   // URIs the `path` may not carry the filename/extension at all (opaque SAF
   // document ids on some Android devices), so the native content resolver is

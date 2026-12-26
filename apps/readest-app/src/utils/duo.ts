@@ -1,6 +1,6 @@
 import type { ViewSettings } from '@/types/book';
 import type { DuoFoldState } from '@/utils/bridge';
-import { expectsColumnSpread, getMaxInlineSize } from '@/utils/config';
+import { expectsColumnSpread, getMaxColumnCount, getMaxInlineSize } from '@/utils/config';
 
 /**
  * iPhone Duo poses that change how a book is laid out.
@@ -78,8 +78,8 @@ export interface RendererLayout {
 
 /**
  * The column count, max inline size, fixed-layout spread and centre gap to
- * hand the renderer. Off the book pose every value is the reader's own
- * setting, so no other device or pose changes.
+ * hand the renderer. A Duo uses its own pose rules instead of the general
+ * mobile minimum page width.
  */
 export const getRendererLayout = (
   viewSettings: ViewSettings,
@@ -88,7 +88,8 @@ export const getRendererLayout = (
   fold: DuoFoldState | null | undefined,
 ): RendererLayout => {
   const own: RendererLayout = {
-    maxColumnCount: viewSettings.maxColumnCount,
+    maxColumnCount:
+      pose === 'off' ? getMaxColumnCount(viewSettings, pageWidth) : viewSettings.maxColumnCount,
     maxInlineSize: getMaxInlineSize(viewSettings),
     spreadMode: viewSettings.spreadMode,
     columnGapPx: viewSettings.columnGapPx,

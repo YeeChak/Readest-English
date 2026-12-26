@@ -16,7 +16,6 @@ export const REL = {
     'http://opds-spec.org/thumbnail',
     'x-stanza-cover-image-thumbnail',
   ],
-  STREAM: 'http://vaemendis.net/opds-pse/stream',
 } as const;
 
 export const SYMBOL = FOLIATE_SYMBOL as { SUMMARY: symbol; CONTENT: symbol };

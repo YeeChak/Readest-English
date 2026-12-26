@@ -20,7 +20,6 @@ vi.mock('@/libs/document', () => ({
     MOBI: 'mobi',
     AZW: 'azw',
     AZW3: 'azw3',
-    CBZ: 'cbz',
     FB2: 'fb2',
     FBZ: 'fbz',
     TXT: 'txt',
@@ -478,10 +477,6 @@ describe('opdsUtils', () => {
 
     it('should find mobi extension in path', () => {
       expect(getFileExtFromPath('/books/mobi/my-book')).toBe('mobi');
-    });
-
-    it('should find cbz extension in path', () => {
-      expect(getFileExtFromPath('/comics/cbz/issue1')).toBe('cbz');
     });
 
     it('should find fb2 extension in path', () => {

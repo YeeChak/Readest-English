@@ -967,7 +967,8 @@ describe('mdictProvider', () => {
         signal: new AbortController().signal,
         container,
       });
-      expect(outcome.ok).toBe(true);
+      expect(outcome).toMatchObject({ ok: true, headword: 'question' });
+      expect(container.querySelector('h1')?.textContent).toBe('question');
       // Two lookups: original + redirect target.
       expect(lookupCalls).toEqual(['questions', 'question']);
       // The shadow body shows the resolved entry's content, not the raw
@@ -977,6 +978,44 @@ describe('mdictProvider', () => {
       expect(shadowText).toContain('a request for information');
     } finally {
       jsmdict.MDX.create = origMDXCreate;
+    }
+  });
+
+  it.each([
+    ['HKOUPLINK-opvd-Search-7843', 'wander'],
+    ['HKOUPLINK-olect-sc-2291', 'wander'],
+    ['entry_42#sense', 'wander'],
+    ['well-known', 'well-known'],
+    ['COVID-19', 'COVID-19'],
+  ])('displays the last readable headword after redirecting to %s', async (target, expected) => {
+    const { MDX } = await import('js-mdict');
+    const original = MDX.create;
+    const entries = new Map([
+      ['wandering', '@@@LINK=wander'],
+      ['wander', '@@@LINK=' + target],
+      [target, '<p>resolved entry</p>'],
+    ]);
+    MDX.create = async () =>
+      ({
+        meta: { encrypt: 0 },
+        header: {},
+        lookup: async (keyText: string) => ({ keyText, definition: entries.get(keyText) }),
+      }) as unknown as Awaited<ReturnType<typeof original>>;
+    try {
+      const dict = buildDict(false);
+      dict.name = 'Title (No HTML code allowed)';
+      dict.files.mdx = 'etymonline.mdx';
+      const provider = createMdictProvider({ dict, fs: { openFile: async () => readMdxFile() } });
+      const container = document.createElement('div');
+      const outcome = await provider.lookup('wandering', {
+        signal: new AbortController().signal,
+        container,
+      });
+      expect(outcome).toMatchObject({ ok: true, headword: expected, sourceLabel: 'etymonline' });
+      expect(container.querySelector('h1')?.textContent).toBe(expected);
+      expect(getMdictShadow(container).textContent).toContain('resolved entry');
+    } finally {
+      MDX.create = original;
     }
   });
 

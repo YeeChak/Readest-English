@@ -17,6 +17,10 @@ import { useSettingsStore } from '@/store/settingsStore';
  */
 
 const syncLibrary = vi.fn();
+const { syncEntities } = vi.hoisted(() => ({ syncEntities: vi.fn(async () => ({})) }));
+vi.mock('@/services/sync/file/entityBridge', () => ({
+  syncLocalFirstEntitiesWithStore: syncEntities,
+}));
 const { syncFonts } = vi.hoisted(() => ({ syncFonts: vi.fn(async () => {}) }));
 vi.mock('@/services/sync/file/fonts', () => ({ syncFonts }));
 
@@ -82,6 +86,24 @@ afterEach(() => {
 });
 
 describe('FileSyncForm — Sync now health reporting', () => {
+  test('passes the selected direction and reports entity failure without stamping success', async () => {
+    syncEntities.mockRejectedValueOnce(new Error('Local-first sync failed.'));
+    const persist = vi.fn(async () => {});
+    render(
+      <FileSyncForm kind='webdav' stored={{ ...stored, strategy: 'receive' }} persist={persist} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+    await waitFor(() => expect(syncEntities).toHaveBeenCalledOnce());
+    expect(syncEntities.mock.calls[0]).toEqual([
+      expect.anything(),
+      expect.anything(),
+      false,
+      'webdav',
+      'receive',
+    ]);
+    expect(useFileSyncStore.getState().lastErrorByKind.webdav).toBe('Local-first sync failed.');
+    expect(persist).not.toHaveBeenCalled();
+  });
   test('a completed run clears a stale lastError', async () => {
     useFileSyncStore.getState().setLastError('webdav', 'server unreachable');
     renderForm();

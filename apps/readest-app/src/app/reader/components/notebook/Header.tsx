@@ -9,7 +9,8 @@ import { useTrafficLightStore } from '@/store/trafficLightStore';
 import { NotebookTab } from '@/store/notebookStore';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { getNotebookTabs } from './notebookTabs';
-import XRayMenu from './XRayMenu';
+import dynamic from 'next/dynamic';
+const XRayMenu = dynamic(() => import('./XRayMenu'), { ssr: false });
 
 const NotebookHeader: React.FC<{
   bookKey: string;

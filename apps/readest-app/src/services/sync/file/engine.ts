@@ -2,7 +2,14 @@ import { Book, BookConfig, BookNote } from '@/types/book';
 import type { ProgressHandler } from '@/utils/transfer';
 import { isAudiobook } from '@/utils/audiobook';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
-import { FileHead, FileSyncError, FileSyncProvider } from './provider';
+import { decodePayload, encryptPayload } from './crypto';
+import {
+  SyncConflictError,
+  type SyncConflictRecord,
+  FileHead,
+  FileSyncError,
+  FileSyncProvider,
+} from './provider';
 import { LocalStore } from './localStore';
 import {
   ancestorsOf,
@@ -21,6 +28,7 @@ import {
   parseRemotePayload,
   parseRemoteLibraryIndex,
   stripDeviceLocalFields,
+  type RemoteBookConfig,
   RemoteLibraryIndex,
 } from './wire';
 import {
@@ -252,6 +260,10 @@ export class FileSyncEngine {
   constructor(
     private readonly provider: FileSyncProvider,
     private readonly store: LocalStore,
+    private readonly options: {
+      bookPassphrase?: string;
+      onConflict?: (record: SyncConflictRecord) => void;
+    } = {},
   ) {}
 
   /**
@@ -300,7 +312,10 @@ export class FileSyncEngine {
   /** Read the remote config without taking a snapshot of the local one. */
   async readBookConfig(book: Book) {
     const path = buildBookConfigPath(this.provider.rootPath, book.hash);
-    return parseRemotePayload(await this.provider.readText(path));
+    const raw = await this.provider.readText(path);
+    if (raw && raw.includes('readest-e2ee'))
+      return parseRemotePayload(await decodePayload(raw, this.options.bookPassphrase, path));
+    return parseRemotePayload(raw);
   }
 
   /**
@@ -333,6 +348,27 @@ export class FileSyncEngine {
     const path = buildBookConfigPath(this.provider.rootPath, book.hash);
     const dirs = [...ancestorsOf(`${dirPath}/.placeholder`), dirPath];
     await this.ensureDirs(dirs);
+    const pass = this.options.bookPassphrase;
+    if (this.provider.put || pass !== undefined) {
+      await putWithCasRetry<BookConfig, RemoteBookConfig>(
+        this.provider,
+        path,
+        config,
+        (local, remote) => mergeBookConfig(local, remote).config,
+        async (merged) => {
+          const json = JSON.stringify(buildRemotePayload(book, merged, deviceId));
+          return pass === undefined ? json : JSON.stringify(await encryptPayload(json, pass, path));
+        },
+        async (raw) => {
+          const payload = parseRemotePayload(await decodePayload(raw, pass, path));
+          if (!payload || payload.bookHash !== book.hash)
+            throw new Error('Invalid remote book config');
+          return payload;
+        },
+        { onConflict: this.options.onConflict },
+      );
+      return;
+    }
     const body = JSON.stringify(buildRemotePayload(book, config, deviceId));
     try {
       await this.provider.writeText(path, body);
@@ -1480,5 +1516,49 @@ export class FileSyncEngine {
 
     result.booksSynced = syncedHashes.size;
     return result;
+  }
+}
+
+export interface CasOptions {
+  onConflict?: (record: SyncConflictRecord) => void;
+  maxRetries?: number;
+}
+export async function putWithCasRetry<T, Remote = T>(
+  provider: FileSyncProvider,
+  path: string,
+  localData: T,
+  mergeFn: (local: T, remote: Remote) => T,
+  serializeFn: (value: T) => string | Promise<string>,
+  deserializeFn: (raw: string) => Remote | Promise<Remote>,
+  options: CasOptions = {},
+) {
+  const conflicts: SyncConflictRecord[] = [];
+  let data = localData;
+  for (let attempt = 1; ; attempt++) {
+    // HEAD must precede GET. A newer revision after HEAD will fail the conditional PUT.
+    const head = await provider.head(path);
+    const raw = await provider.readText(path);
+    if (raw !== null) data = mergeFn(data, await deserializeFn(raw));
+    const body = await serializeFn(data);
+    if (raw === body) return { data, etag: head?.etag, conflicts, written: false };
+    const condition = raw === null || !head ? { ifNoneMatch: '*' } : { ifMatch: head.etag };
+    try {
+      let etag: string | undefined;
+      if (provider.put) etag = (await provider.put(path, body, condition))?.etag;
+      else await provider.writeText(path, body);
+      return { data, etag, conflicts, written: true };
+    } catch (error) {
+      if (!(error instanceof SyncConflictError)) throw error;
+      const record = {
+        path,
+        expectedEtag: error.expectedEtag,
+        actualEtag: error.actualEtag,
+        attempt,
+        at: Date.now(),
+      };
+      conflicts.push(record);
+      options.onConflict?.(record);
+      if (attempt > (options.maxRetries ?? 3)) throw error;
+    }
   }
 }

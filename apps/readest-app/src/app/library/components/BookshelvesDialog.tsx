@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import {
   useCallback,
   useEffect,
@@ -41,7 +42,6 @@ import SettingsSwitchRow from '@/components/settings/primitives/SettingsSwitchRo
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryStore } from '@/store/libraryStore';
-import { isAbsBookOrphaned, useABSServerStore } from '@/store/absServerStore';
 import { useMedianPageDurationsSecs } from '@/hooks/useMedianPageDurationSecs';
 import { useBookshelfDate } from '@/hooks/useBookshelfDate';
 import { useEnsureSettingsLoaded } from '@/hooks/useEnsureSettingsLoaded';
@@ -265,7 +265,6 @@ export function BookshelvesEditor({
   );
   const uiLanguage = localStorage.getItem('i18nextLng') || '';
   const library = useLibraryStore((s) => s.library);
-  const servers = useABSServerStore((s) => s.servers);
   const [base] = useState(() => readBookshelves(settings));
   const [draft, setDraft] = useState(base);
   const [selectedId, setSelectedId] = useState(() => {
@@ -384,11 +383,12 @@ export function BookshelvesEditor({
   const selectedGroupBy = resolveBookshelfGroupBy(selected, globalGroupBy);
   const useGlobalSort = selected.useGlobalSort !== false;
   const selectedSort = resolveBookshelfSort(selected, globalSort);
-  const books = useMemo(
-    () => library.filter((b) => !b.deletedAt && !isAbsBookOrphaned(b)),
-    [library, servers, settings],
+  const books = useMemo(() => library.filter((b) => !b.deletedAt), [library]);
+  const calibreEnabled = useFeatureEnabled('calibreMetadata');
+  const fields = useMemo(
+    () => discoverBookshelfFields(books, calibreEnabled),
+    [books, calibreEnabled],
   );
-  const fields = useMemo(() => discoverBookshelfFields(books), [books]);
   const previewDefinitions = useMemo(
     () =>
       debounced.map((s) => ({
@@ -767,7 +767,7 @@ export function BookshelvesEditor({
                       })),
                       // Only shown while inherited: older versions hide a shelf
                       // whose saved groupBy they don't know.
-                      ...(isCalibreGroupBy(selectedGroupBy)
+                      ...(calibreEnabled && isCalibreGroupBy(selectedGroupBy)
                         ? [
                             {
                               value: selectedGroupBy,

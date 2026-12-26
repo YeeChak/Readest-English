@@ -85,15 +85,17 @@ describe('DictionaryPopup resize grip in real layout', () => {
   beforeAll(async () => {
     await page.viewport(CELL.w + 100, CELL.h + 100);
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    localStorage.removeItem('readest-dictionary-popup-size');
+  });
 
-  it('has a hit area of at least 32px that stays clear of the scroll area', () => {
+  it('has a hit area of at least 44px that stays clear of the scroll area', () => {
     const { popup, grip, scroll } = renderInCell();
     const g = grip.getBoundingClientRect();
     const s = scroll.getBoundingClientRect();
-    // DESIGN.md's minimum hit target, for a finger on a tablet.
-    expect(g.width).toBeGreaterThanOrEqual(32);
-    expect(g.height).toBeGreaterThanOrEqual(32);
+    expect(g.width).toBeGreaterThanOrEqual(44);
+    expect(g.height).toBeGreaterThanOrEqual(44);
     // Below the scroll area, so it never covers the scrollbar's down arrow.
     expect(g.top).toBeGreaterThanOrEqual(s.bottom);
     // The icon itself stays 16px, 4px in from the inner corner (past a 1px border).
@@ -102,7 +104,7 @@ describe('DictionaryPopup resize grip in real layout', () => {
     expect([icon.width, p.right - icon.right, p.bottom - icon.bottom]).toEqual([16, 5, 5]);
   });
 
-  it('resizes inside its cell and back to no less than the size it opened at', () => {
+  it('resizes inside its cell and reopens at the smaller size', () => {
     const { cell, popup, grip } = renderInCell();
     expect(boxIn(cell, popup)).toEqual({ x: 300, y: 100, w: 480, h: 360 });
 
@@ -115,6 +117,9 @@ describe('DictionaryPopup resize grip in real layout', () => {
     });
 
     drag(grip, -5000, -5000);
-    expect(boxIn(cell, popup)).toMatchObject({ w: 480, h: 360 });
+    expect(boxIn(cell, popup)).toMatchObject({ w: 280, h: 220 });
+    cleanup();
+    const next = renderInCell();
+    expect(boxIn(next.cell, next.popup)).toEqual({ x: 400, y: 240, w: 280, h: 220 });
   });
 });

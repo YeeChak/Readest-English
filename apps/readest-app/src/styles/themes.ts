@@ -62,6 +62,24 @@ const contentColorFor = (hexColor: string): string => {
   return tinycolor.mix(hexColor, towardWhite ? '#ffffff' : '#000000', 80).toHexString();
 };
 
+// Compute once per palette, never in a reading or scrolling event. A pastel
+// primary may be legible on paper but disappear on a tinted selected button.
+const selectionColors = (palette: Palette) => {
+  const paper = palette['base-100'];
+  const tint = tinycolor.mix(paper, palette.primary, 9).toHexString();
+  const ink = palette['base-content'];
+  const candidates = [36, 55, 80, 100].map((weight) =>
+    tinycolor.mix(palette.primary, ink, weight).toHexString(),
+  );
+  const accent = candidates.find((color) =>
+    [paper, tint].every((surface) => tinycolor.readability(color, surface) >= 4.5),
+  );
+  return {
+    '--ui-selected-ink': accent ?? tinycolor.mostReadable(tint, ['#000', '#fff']).toHexString(),
+    '--ui-selected-fill': tint,
+  };
+};
+
 // daisyUI 4's defaults for themes that leave the state colors unset, and the
 // content colors it derived from them.
 const STATE_COLORS = {
@@ -79,6 +97,7 @@ const STATE_COLORS = {
  * pill badges and toggles, and no faux-3D shading.
  */
 export const themeVariables = (palette: Palette, scheme: ColorScheme): Record<string, string> => ({
+  ...selectionColors(palette),
   'color-scheme': scheme,
   '--color-base-100': palette['base-100'],
   '--color-base-200': palette['base-200'],

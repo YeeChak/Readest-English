@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { IoPricetag } from 'react-icons/io5';
 import { MdArrowDropDown } from 'react-icons/md';
 import { Book } from '@/types/book';
-import { OPDSPublication, REL, SYMBOL, OPDSAcquisitionLink, OPDSStreamLink } from '@/types/opds';
+import { OPDSPublication, REL, SYMBOL, OPDSAcquisitionLink } from '@/types/opds';
 import { audioMimeType, pickAudioLinks } from '@/services/opds/audiobook';
 import { getOPDSLocalizedText } from '@/services/opds/metadata';
 import { isAudioLink } from '@/services/opds/formats';
@@ -48,7 +48,6 @@ interface PublicationViewProps {
     type?: string,
     onProgress?: (progress: { progress: number; total: number }) => void,
   ) => Promise<Book | null | undefined>;
-  onStream?: (href: string, count: number, title: string, author: string) => void;
   onPlayAudio?: (tracks: OpdsAudioTrackLink[], title: string, author: string) => void;
   onGenerateCachedImageUrl: (url: string, cacheVersion?: string) => Promise<string>;
 }
@@ -60,7 +59,6 @@ export function PublicationView({
   resolveURL,
   onNavigate,
   onDownload,
-  onStream,
   onPlayAudio,
   onGenerateCachedImageUrl,
 }: PublicationViewProps) {
@@ -142,10 +140,6 @@ export function PublicationView({
         .filter(({ links }) => links.length > 0),
     [allAcquisitionLinks],
   );
-
-  const streamLinks = useMemo(() => {
-    return (linksByRel.get(REL.STREAM) || []) as OPDSStreamLink[];
-  }, [linksByRel]);
 
   // Audio is streamed by the player, so it never belongs in the download
   // buttons -- an entry with both (an audiobook plus its ebook) keeps the
@@ -352,16 +346,11 @@ export function PublicationView({
             )}
           </div>
 
-          {!downloadedBook &&
-            acquisitionLinks.length === 0 &&
-            streamLinks.length === 0 &&
-            audioTracks.length === 0 && (
-              <p className='text-base-content/60 text-sm'>
-                {_('No downloadable format available')}
-              </p>
-            )}
+          {!downloadedBook && acquisitionLinks.length === 0 && audioTracks.length === 0 && (
+            <p className='text-base-content/60 text-sm'>{_('No downloadable format available')}</p>
+          )}
 
-          {(acquisitionLinks.length > 0 || streamLinks.length > 0 || audioTracks.length > 0) && (
+          {(acquisitionLinks.length > 0 || audioTracks.length > 0) && (
             <div className='flex flex-wrap items-center gap-2'>
               {acquisitionLinks.map(({ rel, links }) => {
                 const validLinks = links.filter((l) => l.href);
@@ -457,30 +446,6 @@ export function PublicationView({
                     )}
                   </div>
                 );
-              })}
-
-              {streamLinks.map((link, idx) => {
-                if (!link.href) return null;
-                const countRaw =
-                  link.properties?.['pse:count'] ?? link.properties?.numberOfItems ?? 0;
-                const count = Number(countRaw);
-
-                if (count > 0) {
-                  return (
-                    <button
-                      key={`stream-${idx}`}
-                      type='button'
-                      onClick={() =>
-                        onStream?.(link.href!, count, title || '', authorNames.join(' & '))
-                      }
-                      disabled={downloading || !!downloadedBook}
-                      className={clsx('btn btn-secondary min-w-20 rounded-3xl')}
-                    >
-                      {_('Read (Stream)')}
-                    </button>
-                  );
-                }
-                return null;
               })}
 
               {audioTracks.length > 0 && (

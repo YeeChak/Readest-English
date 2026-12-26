@@ -187,7 +187,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   ) => {
     if (!books?.length) return;
 
-    // Hardening: if a caller (e.g. /send, the inbox drainer) hits us before
+    // Hardening: if a caller (e.g. the inbox drainer) hits us before
     // `setLibrary` has populated the store, merging against the empty
     // in-memory array would persist `books` as the *entire* library and
     // clobber whatever is on disk. Load the real library first.

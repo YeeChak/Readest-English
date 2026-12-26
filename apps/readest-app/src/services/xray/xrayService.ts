@@ -1,23 +1,20 @@
+import { isFeatureEnabled } from '@/services/features/registry';
 import * as CFI from 'foliate-js/epubcfi.js';
 import { emit, listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
-import {
-  getAITranslator,
-  isAIAvailable,
-  isAICallsUsedUp,
-} from '@/services/dictionaries/providers/contextProvider';
+import { getAITranslator, isAIAvailable } from '@/services/dictionaries/providers/contextProvider';
 import { BUILTIN_PROVIDER_IDS } from '@/services/dictionaries/types';
 import environmentConfig, { isTauriAppPlatform } from '@/services/environment';
 import { prepareOnDevice } from '@/services/translators/custom/onDevice';
 import { resolveTargetLang } from '@/services/translators/utils';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
+import { useFeatureFlagsStore } from '@/store/featureFlagsStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { getBookProgress } from '@/store/readerProgressStore';
 import { useReaderStore } from '@/store/readerStore';
 import type { Book } from '@/types/book';
 import type { AppService } from '@/types/system';
-import type { CustomTranslator } from '@/types/translation';
 import { getSeriesIndex } from '@/utils/book';
 import { getTargetLang, stubTranslation as _ } from '@/utils/misc';
 import type { XRayPassage } from './bookText';
@@ -79,7 +76,8 @@ export const setXRayLookup = (word: string) =>
   useXRayStore.setState(({ lookup }) => ({ lookup: { word, id: (lookup?.id ?? 0) + 1 } }));
 
 /** The X-Ray asks the Context Dictionary's AI, on the same terms. */
-export const isXRayAvailable = isAIAvailable;
+export const isXRayAvailable: typeof isAIAvailable = (...args) =>
+  isFeatureEnabled('xray') && isAIAvailable(...args);
 
 const bookHashOf = (bookKey: string) => bookKey.split('-')[0]!;
 
@@ -374,11 +372,13 @@ export const updateXRay = async (
   const controller = new AbortController();
   const { signal } = controller;
   controllers.set(bookHash, controller);
+  const unsubscribe = useFeatureFlagsStore.subscribe(() => {
+    if (!isFeatureEnabled('xray')) controller.abort(STOPPED);
+  });
   const setUpdate = (update: XRayState['updates'][string]) =>
     useXRayStore.setState(({ updates }) => ({ updates: { ...updates, [bookHash]: update } }));
   let error: string | undefined;
   let behind: XRayBehind | undefined;
-  let asked: CustomTranslator | undefined;
   let unlock: (() => void) | undefined;
   let saves = 0;
   // Batches are saved in reading order, one after another.
@@ -386,8 +386,8 @@ export const updateXRay = async (
   try {
     // Asked once the update is registered: Clear can stop it while a session refreshes.
     const translator = await getAITranslator('xray');
-    if (!translator) throw new Error(_('Sign in to use it.'));
-    asked = translator;
+    if (!translator)
+      throw new Error(_('Add an OpenAI-compatible translator in Custom Translators to use it.'));
     signal.throwIfAborted();
     // After a sync of the book begun before, such as on opening it.
     unlock = await lock(bookHash);
@@ -440,6 +440,7 @@ export const updateXRay = async (
       batch = [];
       tokens = 0;
       if (inFlight.length === (onDevice ? 1 : IN_FLIGHT)) await inFlight.shift();
+      signal.throwIfAborted();
       const recent = [...known].slice(-KNOWN_NAMES);
       const extracted = extractXRay(
         translator,
@@ -519,16 +520,13 @@ export const updateXRay = async (
     if (saves) await checkpointXRay(appService);
   } catch (err) {
     if (signal.reason !== STOPPED) {
-      error = isAICallsUsedUp(asked, err)
-        ? _("You have used this week's AI credits.")
-        : err instanceof Error
-          ? err.message
-          : String(err);
+      error = err instanceof Error ? err.message : String(err);
     }
   } finally {
     // What was asked before a failure, such as a section that won't load, is
     // still saved: before a sync or Clear of the book can run.
     await saved.catch(() => {});
+    unsubscribe();
     unlock?.();
     controllers.delete(bookHash);
     setUpdate({ running: false, error, behind });

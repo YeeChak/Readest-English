@@ -24,10 +24,7 @@ describe('getCacheSources', () => {
   it('clears only Readest-owned cache dirs on desktop, never a cache or temp root', async () => {
     const sources = await getCacheSources(service({ isDesktopApp: true }));
 
-    expect(sources).toEqual([
-      { base: 'Cache', dir: 'browser-downloads' },
-      { base: 'Cache', dir: 'page-thumbnails' },
-    ]);
+    expect(sources).toEqual([{ base: 'Cache', dir: 'page-thumbnails' }]);
   });
 
   it('clears the sandboxed Cache and Temp roots on Android', async () => {

@@ -302,7 +302,7 @@ export class CapturedPageTurn {
 
   constructor(host: CapturedTurnHost, options: { duration?: number } = {}) {
     this.#host = host;
-    this.#duration = options.duration ?? 450;
+    this.#duration = options.duration ?? 300;
   }
 
   get active(): boolean {

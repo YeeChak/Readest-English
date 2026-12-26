@@ -18,9 +18,55 @@ import {
   writeVocabularyFile,
 } from '@/services/vocabulary/persistence';
 
+import {
+  migrateFsrsCard,
+  createEmptyFsrsCard,
+  reviewCard,
+  getDueQueue,
+  type FsrsRating,
+  type DueLimits,
+} from '@/services/vocabulary/fsrs';
+import type { MasteryLevel } from '@/services/vocabulary/types';
+import {
+  getMasteryLevel,
+  learningStats,
+  masteryAfterReview,
+  readingEvent,
+  stateToMastery,
+  withMastery,
+} from '@/services/vocabulary/mastery';
 const PERSIST_DELAY_MS = 500;
 
 interface VocabularyStore {
+  recordReview(
+    id: string,
+    rating: FsrsRating,
+    now?: number,
+    answer?: string,
+    feedback?: string,
+  ): void;
+  saveStudyItem(
+    input: Pick<
+      VocabularyEntry,
+      | 'word'
+      | 'lang'
+      | 'kind'
+      | 'context'
+      | 'meaning'
+      | 'source'
+      | 'collocations'
+      | 'prompt'
+      | 'tags'
+      | 'suspended'
+    >,
+    occurrence?: VocabularyOccurrence,
+  ): void;
+  replaceStudyEntries(entries: Record<string, VocabularyEntry>): void;
+  setMasteryLevel(id: string, level: MasteryLevel): void;
+  incrementLookup(id: string): void;
+  recordExposure(id: string): void;
+  getDueForReview(now?: number, limits?: DueLimits): VocabularyEntry[];
+  getLearningStats(now?: number): ReturnType<typeof learningStats>;
   entries: Record<string, VocabularyEntry>;
   loaded: boolean;
   /**
@@ -94,6 +140,16 @@ const keepUnreadableCopy = async (appService: AppService) => {
   }
 };
 
+function revive(
+  entry: VocabularyEntry | undefined,
+  word: string,
+  lang: string,
+  key: string,
+  now: number,
+) {
+  if (!entry || (entry.deletedAt && !entry.readFrogItemId)) return freshEntry(word, lang, key, now);
+  return entry.deletedAt ? { ...entry, deletedAt: null, modifiedAt: now } : entry;
+}
 const freshEntry = (word: string, lang: string, key: string, now: number): VocabularyEntry => ({
   id: entryId(lang, key),
   lang,
@@ -106,18 +162,44 @@ const freshEntry = (word: string, lang: string, key: string, now: number): Vocab
   deletedAt: null,
 });
 
+function normalizeLearning(entry: VocabularyEntry): VocabularyEntry {
+  const reviewLogs = entry.reviewLogs;
+  if (entry.fsrs && entry.fsrs.shortTermStability === undefined)
+    entry = { ...entry, fsrs: migrateFsrsCard(entry.fsrs, entry.reviewHistory ?? reviewLogs) };
+  if (entry.masteryLevel && (!reviewLogs || reviewLogs.length <= 30)) return entry;
+  return {
+    ...entry,
+    masteryLevel: getMasteryLevel(entry),
+    ...(reviewLogs ? { reviewLogs: reviewLogs.slice(-30) } : {}),
+  };
+}
+
+// Zustand notifies synchronously. Expose the rows touched by this write to
+// subscribers without adding bookkeeping to the store or retaining old decks.
+type Entries = VocabularyStore['entries'];
+const writes = new WeakMap<Entries, { previous: Entries; rows: readonly VocabularyEntry[] }>();
+export function getVocabularyEdits(previous: Entries, current: Entries) {
+  const write = writes.get(current);
+  return write?.previous === previous ? write.rows : undefined;
+}
+
 export const useVocabularyStore = create<VocabularyStore>((set, get) => {
   const put = (next: VocabularyEntry[]) => {
-    set((s) => {
-      const entries = { ...s.entries };
-      for (const e of next) entries[e.id] = e;
-      return { entries, version: s.version + 1 };
-    });
+    const { entries: previous, version } = get();
+    const entries = { ...previous };
+    for (const e of next) entries[e.id] = normalizeLearning(e);
+    writes.set(entries, { previous, rows: next });
+    try {
+      set({ entries, version: version + 1 });
+    } finally {
+      writes.delete(entries);
+    }
     schedulePersist();
   };
   const update = (id: string, patch: (e: VocabularyEntry) => VocabularyEntry) => {
     const current = get().entries[id];
-    if (current) put([{ ...patch(current), modifiedAt: Date.now(), dirty: true }]);
+    if (current && !current.deletedAt)
+      put([{ ...patch(current), modifiedAt: Date.now(), dirty: true }]);
   };
 
   return {
@@ -147,6 +229,7 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
           if (!cur) entries[e.id] = e;
           else if (e.dirty || cur.dirty) entries[e.id] = { ...mergeEntries(e, cur), dirty: true };
           else entries[e.id] = mergeEntries(e, cur);
+          entries[e.id] = normalizeLearning(entries[e.id]!);
         }
         return { entries, loaded: true, loadedCount: list.length, version: s.version + 1 };
       });
@@ -158,8 +241,14 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
       if (!key) return;
       const now = Date.now();
       const current = get().entries[entryId(lang, key)];
-      const base = current && !current.deletedAt ? current : freshEntry(word, lang, key, now);
-      put([{ ...(occurrence ? addOccurrence(base, occurrence) : base), dirty: true }]);
+      const base = revive(current, word, lang, key, now);
+      put([
+        {
+          ...(occurrence ? addOccurrence(base, occurrence) : base),
+          lookupCount: (base.lookupCount ?? 0) + 1,
+          dirty: true,
+        },
+      ]);
     },
 
     isMarked: (word, lang) => {
@@ -173,24 +262,57 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
       const id = entryId(lang, key);
       const current = get().entries[id];
       if (!current || current.deletedAt) {
-        put([{ ...freshEntry(word, lang, key, Date.now()), dirty: true }]);
+        put([{ ...revive(current, word, lang, key, Date.now()), dirty: true }]);
       }
       return id;
     },
 
-    setState: (id, state) => update(id, (e) => ({ ...e, state })),
+    setState: (id, state) => update(id, (e) => withMastery(e, stateToMastery(state))),
+    setMasteryLevel: (id, level) => update(id, (e) => withMastery(e, level)),
+    replaceStudyEntries: (entries) => {
+      set((s) => ({ entries, version: s.version + 1 }));
+      schedulePersist();
+    },
+    saveStudyItem: (input, occurrence) => {
+      const id = get().ensureEntry(input.word, input.lang);
+      update(id, (e) => ({
+        ...(occurrence ? addOccurrence(e, occurrence) : e),
+        ...input,
+        ...(input.meaning !== undefined ? { hint: input.meaning } : {}),
+      }));
+    },
+    recordReview: (id, rating, now = Date.now(), answer = '', feedback = '') =>
+      update(id, (e) => {
+        const { card, log } = reviewCard(e.fsrs ?? createEmptyFsrsCard(now), rating, now);
+        const reviewHistory = [
+          ...(e.reviewHistory ?? e.reviewLogs ?? []),
+          { ...log, id: crypto.randomUUID(), answer, feedback },
+        ];
+        return withMastery(
+          { ...e, fsrs: card, reviewHistory, reviewLogs: reviewHistory.slice(-30) },
+          masteryAfterReview(getMasteryLevel(e), card, rating),
+        );
+      }),
+    incrementLookup: (id) => update(id, (e) => readingEvent(e, 'lookup')),
+    recordExposure: (id) => update(id, (e) => readingEvent(e, 'exposure')),
+    getDueForReview: (now, limits) => getDueQueue(Object.values(get().entries), now, limits),
+    getLearningStats: (now) => learningStats(Object.values(get().entries), now),
 
     setHint: (id, hint) =>
       update(id, (e) => {
         const trimmed = hint.trim();
         const { hint: _old, ...rest } = e;
+        if (e.readFrogItemId || e.meaning !== undefined) rest.meaning = trimmed;
         return trimmed ? { ...rest, hint: trimmed } : rest;
       }),
 
     remove: (id) =>
       update(id, (e) => {
-        const { hint: _hint, ...rest } = e;
-        return { ...rest, state: 'none', occurrences: [], deletedAt: Date.now() };
+        return {
+          ...(e.readFrogItemId ? e : freshEntry(e.word, e.lang, e.key, e.createdAt)),
+          id: e.id,
+          deletedAt: Date.now(),
+        };
       }),
 
     importWords: (items) => {
@@ -200,14 +322,15 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
         const key = normalizeWordKey(word);
         if (!key) continue;
         const current = get().entries[entryId(lang, key)];
-        const base = current && !current.deletedAt ? current : freshEntry(word, lang, key, now);
+        const base = revive(current, word, lang, key, now);
         // Imports only move a word up: a plan made before the word moved up
         // (Sync and an import running together) must not undo it.
         const raise = state && STATE_RANK[state] > STATE_RANK[base.state];
         next.push({
           ...base,
-          ...(raise ? { state } : {}),
+          ...(raise ? { state, masteryLevel: stateToMastery(state) } : {}),
           ...(hint ? { hint } : {}),
+          ...(hint && (base.readFrogItemId || base.meaning !== undefined) ? { meaning: hint } : {}),
           modifiedAt: now,
           dirty: true,
         });
@@ -217,11 +340,54 @@ export const useVocabularyStore = create<VocabularyStore>((set, get) => {
 
     applyRemote: (remote) => {
       const { entries } = get();
+      const linked = new Map(
+        Object.values(entries)
+          .filter((e) => e.readFrogItemId)
+          .map((e) => [e.readFrogItemId, e]),
+      );
       put(
         remote.map((r) => {
-          const local = entries[r.id];
+          let local = entries[r.id];
+          if (
+            r.readFrogItemId &&
+            (!local || (local.readFrogItemId && local.readFrogItemId !== r.readFrogItemId))
+          ) {
+            const prior = linked.get(r.readFrogItemId);
+            local = prior ? { ...prior, id: r.id } : undefined;
+          }
           if (!local) return r;
-          const merged = mergeEntries(local, r);
+          // Legacy replicas don't carry scheduling data. Preserve local progress
+          // when a newer state or hint arrives, except across deletion.
+          // A merged file can include additional offline attempts without
+          // changing the edit timestamp, state, hint or display word.
+          const merged = mergeEntries(r, local);
+          if (!local.deletedAt && !r.deletedAt) {
+            merged.fsrs ??= local.fsrs;
+            merged.reviewHistory ??= local.reviewHistory;
+            merged.readFrogEvents ??= local.readFrogEvents;
+            merged.readFrogHeadIds ??= local.readFrogHeadIds;
+            merged.readFrogItemId ??= local.readFrogItemId;
+            if (local.readFrogItemId && !r.readFrogItemId) {
+              for (const k of [
+                'kind',
+                'source',
+                'prompt',
+                'collocations',
+                'context',
+                'suspended',
+                'tags',
+                'meaning',
+              ] as const) {
+                if (merged[k] === undefined && local[k] !== undefined)
+                  Object.assign(merged, { [k]: local[k] });
+              }
+            }
+            merged.reviewLogs ??= local.reviewLogs;
+            merged.lookupCount ??= local.lookupCount;
+            merged.exposureCount ??= local.exposureCount;
+            if (!merged.masteryLevel && merged.state === local.state)
+              merged.masteryLevel = local.masteryLevel;
+          }
           // Local changes the server hasn't seen yet still need a push.
           return local.dirty ? { ...merged, dirty: true } : merged;
         }),

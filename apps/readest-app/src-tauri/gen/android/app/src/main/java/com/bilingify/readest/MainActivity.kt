@@ -62,6 +62,7 @@ internal class ConsumedKeyTracker {
 
 class MainActivity : TauriActivity(), KeyDownInterceptor {
     private var wv: WebView? = null
+    private val webViewLoc = IntArray(2)
     private val consumedVolumeKeys = ConsumedKeyTracker()
     private val barrelEraser = StylusBarrelEraser()
     private val pinchRestart by lazy {
@@ -193,7 +194,7 @@ class MainActivity : TauriActivity(), KeyDownInterceptor {
         // touchmove fires continuously; throttle its dispatch to ~10/s (each one
         // is an evaluateJavascript round-trip). down/up/cancel always go through.
         val throttledMove = action == "touchmove" &&
-            event.eventTime - lastTouchMoveTime < touchMoveThrottleMs
+            (event.eventTime - lastTouchMoveTime < touchMoveThrottleMs || NativeBridgePlugin.isNativePaperDragging())
         if (action == "touchmove" && !throttledMove) {
             lastTouchMoveTime = event.eventTime
         }
@@ -201,28 +202,13 @@ class MainActivity : TauriActivity(), KeyDownInterceptor {
         action?.takeIf { !throttledMove }?.let { eventType ->
             val pointerIndex = event.actionIndex
             val pointerId = event.getPointerId(pointerIndex)
-            val x = event.getX(pointerIndex)
-            val y = event.getY(pointerIndex)
+            wv?.getLocationInWindow(webViewLoc)
+            val x = event.getX(pointerIndex) - webViewLoc[0]
+            val y = event.getY(pointerIndex) - webViewLoc[1]
             val pressure = event.getPressure(pointerIndex)
 
             wv?.evaluateJavascript(
-                """
-                try {
-                    if (window.onNativeTouch) {
-                        window.onNativeTouch({
-                            type: "$eventType",
-                            pointerId: $pointerId,
-                            x: $x,
-                            y: $y,
-                            pressure: $pressure,
-                            pointerCount: ${event.pointerCount},
-                            timestamp: ${event.eventTime}
-                        });
-                    }
-                } catch (err) {
-                    console.error('Native touch error:', err);
-                }
-                """.trimIndent(),
+                "if(window.onNativeTouch)try{window.onNativeTouch({type:\"$eventType\",pointerId:$pointerId,x:$x,y:$y,pressure:$pressure,pointerCount:${event.pointerCount},timestamp:${event.eventTime}})}catch(e){}",
                 null
             )
         }
@@ -427,15 +413,7 @@ class MainActivity : TauriActivity(), KeyDownInterceptor {
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 if (intent.type != null) {
-                    // Browsers share article URLs as ACTION_SEND with
-                    // type "text/plain" and the URL in EXTRA_TEXT. File
-                    // shares (epub, pdf, etc.) put a content:// URI in
-                    // EXTRA_STREAM. Try text first; on a miss fall back
-                    // to the file path so the existing behaviour is
-                    // preserved.
-                    if (!handleSharedText(intent)) {
-                        handleSingleFile(intent)
-                    }
+                    handleSingleFile(intent)
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -444,30 +422,6 @@ class MainActivity : TauriActivity(), KeyDownInterceptor {
                 }
             }
         }
-    }
-
-    /**
-     * Read the first http(s) URL out of `EXTRA_TEXT` and emit it on the
-     * existing `shared-intent` event so the JS layer can clip it through
-     * the same path that handles file shares.
-     *
-     * Returns true when a URL was found and dispatched; false when there
-     * was no usable URL so the caller can try the file-share path.
-     */
-    private fun handleSharedText(intent: Intent): Boolean {
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return false
-        // Browsers usually share just the URL, but some prepend a page
-        // title or a tracker preamble. Pick the first http(s) token.
-        val url = text.split(Regex("\\s+"))
-            .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
-            ?: return false
-        val payload = JSObject().apply {
-            val urls = JSArray()
-            urls.put(url)
-            put("urls", urls)
-        }
-        NativeBridgePlugin.getInstance()?.triggerEvent("shared-intent", payload)
-        return true
     }
 
     private fun handleSingleFile(intent: Intent) {

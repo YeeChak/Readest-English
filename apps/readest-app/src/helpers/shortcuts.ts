@@ -98,11 +98,6 @@ const DEFAULT_SHORTCUTS = {
     description: _('Toggle Auto Scroll'),
     section: 'General',
   },
-  onStartRSVP: {
-    keys: ['shift+v'],
-    description: _('Speed Reading Mode'),
-    section: 'General',
-  },
   onToggleEmbeddedTranslation: {
     keys: ['shift+t'],
     description: _('Show / Hide Embedded Translation'),
@@ -161,13 +156,6 @@ const DEFAULT_SHORTCUTS = {
   onReadAloudSelection: {
     keys: ['ctrl+r', 'cmd+r'],
     description: _('Read Aloud Selection'),
-    section: 'Selection',
-  },
-  onProofreadSelection: {
-    // alt+p is a print-free alternative on Windows/Linux, where ctrl+p is
-    // intercepted by the browser's print dialog (#4717).
-    keys: ['ctrl+p', 'cmd+p', 'alt+p'],
-    description: _('Proofread Selection'),
     section: 'Selection',
   },
   onAdjustTextSelection: {

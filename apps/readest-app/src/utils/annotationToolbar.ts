@@ -1,14 +1,4 @@
 import type { AnnotationToolbarItem, AnnotationToolType } from '@/types/annotator';
-import { BookFormat, FIXED_LAYOUT_FORMATS } from '@/types/book';
-
-// Proofread rewrites the rendered text through the content transformers, which
-// every reflowable format runs (Markdown wires the same pipeline in utils/md.ts
-// without an EPUB conversion). Only the fixed-layout formats are out: they
-// render pages, not text. The toolbar button used to require EPUB, the sole
-// format the feature shipped for (#2725).
-export const supportsProofread = (format: BookFormat | undefined): boolean =>
-  !!format && !FIXED_LAYOUT_FORMATS.has(format);
-
 // Canonical order of every annotation tool. Kept in sync with
 // `annotationToolButtons` in AnnotationTools.tsx (asserted by a unit test).
 export const ALL_ANNOTATION_TOOL_TYPES: AnnotationToolType[] = [
@@ -23,14 +13,12 @@ export const ALL_ANNOTATION_TOOL_TYPES: AnnotationToolType[] = [
   'systemdictionary',
   'vocabulary',
   'translate',
+  'syntax',
   'tts',
-  'proofread',
   'share',
-  'shareqr',
-  'quotecard',
 ];
 
-// Default toolbar: the eight pre-existing tools in their original order.
+// Default toolbar: keep translation and sentence analysis adjacent.
 // 'share' starts hidden in the Available tray per the #4014 design, and
 // 'copylink' is opt-in the same way (#5452) — a niche action most readers
 // never need, reachable by adding it in Customize Toolbar. So is
@@ -45,9 +33,28 @@ export const DEFAULT_ANNOTATION_TOOLBAR_ITEMS: AnnotationToolType[] = [
   'search',
   'dictionary',
   'translate',
+  'syntax',
   'tts',
-  'proofread',
 ];
+
+// Adapt only the default layout. An explicitly arranged toolbar stays intact.
+export const readingToolbarItems = (
+  items: AnnotationToolbarItem[] | undefined,
+  text: string,
+  hasContextDictionary: boolean,
+) => {
+  const defaults = DEFAULT_ANNOTATION_TOOLBAR_ITEMS;
+  if (
+    !text ||
+    (items && (items.length !== defaults.length || items.some((item, i) => defaults[i] !== item)))
+  )
+    return items;
+  if (hasContextDictionary && /^\p{Script=Latin}+[’'\-\p{Script=Latin}\p{M}]*$/u.test(text))
+    return defaults.filter((item) => item !== 'translate');
+  if (/[。！？.!?][”’"')\]]*$/u.test(text) || /\n/u.test(text) || text.split(/\s+/u, 7).length >= 7)
+    return defaults.filter((item) => item !== 'dictionary');
+  return items;
+};
 
 const isTool = (item: AnnotationToolbarItem): item is AnnotationToolType => item !== 'separator';
 

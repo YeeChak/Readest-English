@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import { useEffect, useRef } from 'react';
 import { markXRayNames } from '@/app/reader/utils/xrayNames';
 import {
@@ -21,7 +22,8 @@ export const useXRayNames = (
   location: string | undefined,
   contentEpoch: number,
 ) => {
-  const enabled = useCustomDictionaryStore((s) => s.settings.xrayInline) === true;
+  const moduleEnabled = useFeatureEnabled('xray');
+  const enabled = useCustomDictionaryStore((s) => s.settings.xrayInline) === true && moduleEnabled;
   const revision = useXRayStore((s) => s.revision);
   const spoilerFree = useXRaySpoilerFree(bookKey);
   // The names underlined, null when none are, and what they were marked for.
@@ -29,7 +31,15 @@ export const useXRayNames = (
   const marked = useRef<{ view?: FoliateView; key: string }>({ key: '' });
   useEffect(() => {
     // Off, the page is left alone unless names were underlined to clear.
-    if (!view || (!enabled && !names.current)) return;
+    if (!view) return;
+    if (!enabled) {
+      if (names.current) {
+        names.current = null;
+        marked.current = { key: '' };
+        for (const { doc } of view.renderer.getContents()) if (doc) markXRayNames(doc, []);
+      }
+      return;
+    }
     let live = true;
     const onLoad = (event: Event) => {
       const doc = (event as CustomEvent<{ doc?: Document }>).detail?.doc;

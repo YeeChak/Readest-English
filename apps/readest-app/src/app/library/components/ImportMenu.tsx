@@ -1,5 +1,6 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
-import { MdContentPaste, MdLanguage, MdMenuBook, MdRssFeed } from 'react-icons/md';
+import { MdContentPaste, MdMenuBook, MdRssFeed } from 'react-icons/md';
 import { LuLibrary } from 'react-icons/lu';
 import { IoFileTray } from 'react-icons/io5';
 import { useEnv } from '@/context/EnvContext';
@@ -13,7 +14,6 @@ export interface ImportMenuProps {
   onImportBooksFromFiles: () => void;
   onImportPastedText?: () => void;
   onImportBooksFromDirectory?: () => void;
-  onImportFromWebBrowser?: () => void;
   onImportBookFromNovelUrl?: () => void;
   onOpenCatalogManager: () => void;
   onOpenFeeds: () => void;
@@ -25,12 +25,12 @@ const ImportMenu: React.FC<ImportMenuProps> = ({
   onImportBooksFromFiles,
   onImportPastedText,
   onImportBooksFromDirectory,
-  onImportFromWebBrowser,
   onImportBookFromNovelUrl,
   onOpenCatalogManager,
   onOpenFeeds,
 }) => {
   const _ = useTranslation();
+  const opdsEnabled = useFeatureEnabled('opds');
   const { appService } = useEnv();
 
   const handleImportFromFiles = () => {
@@ -45,11 +45,6 @@ const ImportMenu: React.FC<ImportMenuProps> = ({
 
   const handleImportFromDirectory = () => {
     onImportBooksFromDirectory?.();
-    setIsDropdownOpen?.(false);
-  };
-
-  const handleImportFromWebBrowser = () => {
-    onImportFromWebBrowser?.();
     setIsDropdownOpen?.(false);
   };
 
@@ -96,13 +91,6 @@ const ImportMenu: React.FC<ImportMenuProps> = ({
         />
       )}
       <hr aria-hidden='true' className='border-base-200 my-1' />
-      {onImportFromWebBrowser && (
-        <MenuItem
-          label={_('From Web Browser')}
-          Icon={<MdLanguage className='h-5 w-5' />}
-          onClick={handleImportFromWebBrowser}
-        />
-      )}
       {onImportBookFromNovelUrl && (
         <MenuItem
           label={_('From Web Novel')}
@@ -115,11 +103,13 @@ const ImportMenu: React.FC<ImportMenuProps> = ({
         Icon={<MdRssFeed className='h-5 w-5' />}
         onClick={handleOpenFeeds}
       />
-      <MenuItem
-        label={appService?.isOnlineCatalogsAccessible ? _('Online Library') : _('OPDS Catalogs')}
-        Icon={<LuLibrary className='h-5 w-5' />}
-        onClick={handleOpenCatalogManager}
-      />
+      {opdsEnabled && (
+        <MenuItem
+          label={appService?.isOnlineCatalogsAccessible ? _('Online Library') : _('OPDS Catalogs')}
+          Icon={<LuLibrary className='h-5 w-5' />}
+          onClick={handleOpenCatalogManager}
+        />
+      )}
     </Menu>
   );
 };

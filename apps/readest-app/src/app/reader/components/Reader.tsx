@@ -17,7 +17,6 @@ import { useDeviceControlStore } from '@/store/deviceStore';
 import { useScreenWakeLock } from '@/hooks/useScreenWakeLock';
 import { useScreenBrightness } from '@/app/reader/hooks/useScreenBrightness';
 import { useTransferManager } from '@/hooks/useTransferQueue';
-import { useReplicaPull } from '@/hooks/useReplicaPull';
 import { eventDispatcher } from '@/utils/event';
 import { interceptWindowOpen } from '@/utils/open';
 import { mountAdditionalFonts } from '@/styles/fonts';
@@ -28,7 +27,6 @@ import ReadingStatsDialog from '@/components/stats/ReadingStatsDialog';
 import { VocabularyDialog } from '@/components/vocabulary/VocabularyDialog';
 import { KeyboardShortcutsHelp } from '@/components/KeyboardShortcutsHelp';
 import { UpdaterWindow } from '@/components/UpdaterWindow';
-import { ProofreadRulesManager } from './ProofreadRules';
 import { Toast } from '@/components/Toast';
 import { getLocale } from '@/utils/misc';
 import { initDayjs } from '@/utils/time';
@@ -40,7 +38,7 @@ Z-Index Layering Guide:
 99 – Window Border (Linux only)
      • Ensures the border stays on top of all UI elements.
 50 – Loading Progress / Toast Notifications / Dialogs / Popups
-     • Includes Settings, About, Updater, KOSync dialogs and Annotation popups.
+     • Includes Settings, About, Updater and Annotation popups.
 45 – Sidebar / Notebook (Unpinned)
      • Floats above the content but below global dialogs.
 40 – TTS Bar
@@ -58,16 +56,22 @@ Z-Index Layering Guide:
 const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
   const router = useRouter();
   const { appService } = useEnv();
-  const { settings } = useSettingsStore();
+  const settings = useSettingsStore((s) => s.settings);
   const { libraryLoaded } = useLibrary();
-  const { hoveredBookKey } = useReaderStore();
-  const { showSystemUI, dismissSystemUI } = useThemeStore();
-  const { acquireBackKeyInterception, releaseBackKeyInterception } = useDeviceControlStore();
-  const { isSideBarPinned } = useSidebarStore();
-  const { getIsSideBarVisible, setSideBarVisible } = useSidebarStore();
-  const { isNotebookPinned } = useNotebookStore();
-  const { getIsNotebookVisible, setNotebookVisible } = useNotebookStore();
-  const { isDarkMode, systemUIAlwaysHidden, isRoundedWindow } = useThemeStore();
+  const hoveredBookKey = useReaderStore((s) => s.hoveredBookKey);
+  const showSystemUI = useThemeStore((s) => s.showSystemUI);
+  const dismissSystemUI = useThemeStore((s) => s.dismissSystemUI);
+  const acquireBackKeyInterception = useDeviceControlStore((s) => s.acquireBackKeyInterception);
+  const releaseBackKeyInterception = useDeviceControlStore((s) => s.releaseBackKeyInterception);
+  const isSideBarPinned = useSidebarStore((s) => s.isSideBarPinned);
+  const getIsSideBarVisible = useSidebarStore((s) => s.getIsSideBarVisible);
+  const setSideBarVisible = useSidebarStore((s) => s.setSideBarVisible);
+  const isNotebookPinned = useNotebookStore((s) => s.isNotebookPinned);
+  const getIsNotebookVisible = useNotebookStore((s) => s.getIsNotebookVisible);
+  const setNotebookVisible = useNotebookStore((s) => s.setNotebookVisible);
+  const isDarkMode = useThemeStore((s) => s.isDarkMode);
+  const systemUIAlwaysHidden = useThemeStore((s) => s.systemUIAlwaysHidden);
+  const isRoundedWindow = useThemeStore((s) => s.isRoundedWindow);
 
   const { onUpdateInsets } = useTheme({
     systemUIVisible: settings.alwaysShowStatusBar,
@@ -82,7 +86,6 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
   // router page wrapper) so the web pages-router entry at
   // `pages/reader/[ids].tsx` also gets the pull. Module-scoped dedup
   // means navigating between library and reader doesn't re-pull.
-  useReplicaPull({ kinds: ['dictionary', 'font', 'texture'] });
 
   useEffect(() => {
     mountAdditionalFonts(document);
@@ -173,7 +176,6 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
         <VocabularyDialog />
         <KeyboardShortcutsHelp />
         <UpdaterWindow />
-        <ProofreadRulesManager />
         <Toast />
       </Suspense>
     </div>

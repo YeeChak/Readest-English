@@ -135,6 +135,37 @@ describe('useAutoPageTurn corner-dwell page turn (decoupled from DOM selection)'
     expect(h.view.next).toHaveBeenCalledTimes(2);
   });
 
+  test('a jump to the opposite corner restarts the full dwell there', async () => {
+    const { result } = setup();
+    result.current.noteAutoTurnPoint({ x: 970, y: 970 });
+    await vi.advanceTimersByTimeAsync(400);
+    result.current.noteAutoTurnPoint({ x: 30, y: 30 });
+    await vi.advanceTimersByTimeAsync(DWELL_MS - 1);
+    expect(h.view.next).not.toHaveBeenCalled();
+    expect(h.view.prev).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.view.prev).toHaveBeenCalledOnce();
+  });
+
+  test('a failed turn releases the gesture without publishing a new page', async () => {
+    const { result } = setup();
+    const settled = vi.fn();
+    result.current.onAfterTurn(settled);
+    h.view.next.mockRejectedValueOnce(new Error('section unavailable'));
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      result.current.noteAutoTurnPoint({ x: 970, y: 970 });
+      await advance();
+      expect(settled).not.toHaveBeenCalled();
+      expect(result.current.isAutoTurning.current).toBe(false);
+      result.current.noteAutoTurnPoint({ x: 970, y: 970 });
+      await advance();
+      expect(settled).toHaveBeenCalledOnce();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   test('null disengages the corner', async () => {
     const { result } = setup();
     result.current.noteAutoTurnPoint({ x: 970, y: 970 });
@@ -193,8 +224,7 @@ describe('useAutoPageTurn corner-dwell page turn (decoupled from DOM selection)'
     await advance();
     expect(h.view.next).not.toHaveBeenCalled();
 
-    // The signal leaves the corner (disengage), then returns while live.
-    result.current.noteCorner(null, () => false);
+    // The liveness check already observed the exit. The next signal can be a re-entry.
     live = true;
     result.current.noteCorner('br', () => live);
     await advance();

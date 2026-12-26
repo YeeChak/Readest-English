@@ -8,7 +8,7 @@ import {
 import type { CapturedTurnHost } from '@/app/reader/utils/capturedTurn';
 import type { Renderer } from '@/types/view';
 
-const fixture = (columns?: number, flip?: () => boolean) => {
+const fixture = (columns?: number, flip?: () => boolean, canPipelineCapture = true) => {
   let page = 1;
   let allowed = true;
   let previewAllowed = true;
@@ -45,7 +45,7 @@ const fixture = (columns?: number, flip?: () => boolean) => {
     events.push(args.op);
     return {
       touchTracked: true,
-      ...(args.op === 'start' ? { canPipelineCapture: true } : {}),
+      ...(args.op === 'start' ? { canPipelineCapture } : {}),
       ...(args.op === 'finish' && args.keepCover ? { coverHeld: true } : {}),
     };
   });
@@ -72,6 +72,92 @@ const fixture = (columns?: number, flip?: () => boolean) => {
 };
 
 describe('Android native page-turn pipeline', () => {
+  it.each([
+    'boundary',
+    'throw',
+    'invalidate',
+  ])('releases a handed-off warm cover before scene creation on %s', async (reason) => {
+    const f = fixture();
+    const base = f.call.getMockImplementation()!;
+    let drag!: Promise<boolean>;
+    f.call.mockImplementation(async (args) => {
+      if (args.op === 'capture' && args.key === '2') {
+        drag = f.controller.beginDrag(true, false);
+        Object.defineProperty(f.renderer, 'atEnd', {
+          get() {
+            document.body.dataset['nativeTurnFrozen'] = 'true';
+            if (reason === 'throw') throw new Error('lost renderer');
+            if (reason === 'invalidate') f.controller.invalidatePreparedCapture();
+            return true;
+          },
+        });
+      }
+      return base(args);
+    });
+    try {
+      await f.controller.prepareCapture('curl');
+      const ending = f.controller.endDrag(false);
+      if (reason === 'throw') await expect(drag).rejects.toThrow('lost renderer');
+      else expect(await drag).toBe(false);
+      await ending;
+      expect(f.events.filter((op) => op === 'idle')).toHaveLength(1);
+      expect(document.body.hasAttribute('data-native-turn-frozen')).toBe(false);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('thaws a superseded start but leaves its cover for the queued drag', async () => {
+    const f = fixture();
+    const base = f.call.getMockImplementation()!;
+    let first!: Promise<boolean>;
+    let next!: Promise<boolean>;
+    let checked = false;
+    f.call.mockImplementation(async (args) => {
+      if (args.op === 'capture' && args.key === '2') {
+        first = f.controller.beginDrag(true, false);
+        next = f.controller.beginDrag(true, false);
+        Object.defineProperty(f.renderer, 'atEnd', {
+          get() {
+            if (!checked) {
+              checked = true;
+              document.body.dataset['nativeTurnFrozen'] = 'true';
+              return true;
+            }
+            expect(document.body.hasAttribute('data-native-turn-frozen')).toBe(false);
+            return false;
+          },
+        });
+      }
+      return base(args);
+    });
+    try {
+      await f.controller.prepareCapture('curl');
+      expect(await first).toBe(false);
+      expect(await next).toBe(true);
+      expect(f.events).not.toContain('idle');
+      expect(document.body.dataset['nativeTurnFrozen']).toBe('true');
+      await f.controller.endDrag(false);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('thaws an orphaned host on invalidation without disturbing a live scene', async () => {
+    const f = fixture();
+    try {
+      document.body.dataset['nativeTurnFrozen'] = 'true';
+      f.controller.invalidatePreparedCapture();
+      expect(document.body.hasAttribute('data-native-turn-frozen')).toBe(false);
+      expect(await f.controller.beginDrag(true, false)).toBe(true);
+      f.controller.invalidatePreparedCapture();
+      expect(document.body.dataset['nativeTurnFrozen']).toBe('true');
+      await f.controller.endDrag(false);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
   // The native scene outlives a page reload (WebContent crash, reopen). A
   // reloaded reader must not reuse the previous page's owner, or the native
   // side keeps that page's generation and rejects every capture.
@@ -110,8 +196,6 @@ describe('Android native page-turn pipeline', () => {
     }
   });
 
-  // Android picks its paper surface (RuntimeShader for one column, GL for a
-  // spread) when the first page of a layout is captured, before any start.
   it('tells every capture how many columns the spread shows', async () => {
     for (const columns of [1, 2]) {
       const f = fixture(columns);
@@ -209,7 +293,7 @@ describe('Android native page-turn pipeline', () => {
   it('retakes the current page once its pixels change after a turn', async () => {
     const f = fixture();
     const { controller } = f;
-    // The native bank keeps three sheets, never evicting the one on screen.
+    // A low-RAM bank keeps three sheets, never evicting the one on screen.
     const bank: string[] = [];
     let shown = '';
     const call = f.call.getMockImplementation()!;
@@ -241,6 +325,28 @@ describe('Android native page-turn pipeline', () => {
       ).toContain('2');
     } finally {
       controller.dispose();
+    }
+  });
+
+  it.each([5, 3])('reuses only the %i resident pages when reversing direction', async (limit) => {
+    const f = fixture(2);
+    delete (f.renderer as { previewPage?: unknown }).previewPage;
+    const call = f.call.getMockImplementation()!;
+    const bank: string[] = [];
+    f.call.mockImplementation(async (args) => {
+      const result = await call(args);
+      if (args.op !== 'capture' || limit === 5) return result;
+      bank.push(args.key!);
+      return { ...result, keys: bank.slice(-limit) };
+    });
+    try {
+      for (let i = 0; i < 4; i++) expect(await f.controller.turn(true, false)).toBe(true);
+      f.call.mockClear();
+      for (let i = 0; i < 4; i++) expect(await f.controller.turn(false, false)).toBe(true);
+      const captures = f.call.mock.calls.filter(([args]) => args.op === 'capture');
+      expect(captures.map(([args]) => args.key)).toEqual(limit === 5 ? [] : ['2', '1']);
+    } finally {
+      f.controller.dispose();
     }
   });
 
@@ -566,7 +672,7 @@ describe('Android native page-turn pipeline', () => {
       f.controller.dispose();
     }
   });
-  it('keeps page pixels native and commits only after native animation finishes', async () => {
+  it('keeps page pixels native and starts the animation before navigating', async () => {
     const f = fixture();
     try {
       expect(await f.controller.prepareCapture('curl')).toBe(true);
@@ -648,9 +754,8 @@ describe('Android native page-turn pipeline', () => {
     let frozenAtNavigate: string | undefined;
     const baseCall = f.call.getMockImplementation()!;
     f.call.mockImplementation(async (args) => {
-      const res = await baseCall(args);
       frozenAtOp[args.op] = document.body.dataset['nativeTurnFrozen'];
-      return res;
+      return baseCall(args);
     });
     const baseNavigate = f.navigate.getMockImplementation()!;
     f.navigate.mockImplementation(async (forward) => {
@@ -769,6 +874,8 @@ describe('Android native page-turn pipeline', () => {
 
   it('reconciles resident keys when an aborted capture still returns native keys', async () => {
     const f = fixture();
+    // Leave page 2 to the idle warm-up rather than the preceding settle.
+    f.blockPreview();
     let resolveAdjacent!: (result: NativePaperResult) => void;
     let adjacentCaptures = 0;
     const baseCall = f.call.getMockImplementation()!;
@@ -1039,10 +1146,10 @@ describe('Android native page-turn pipeline', () => {
     return { second, settles };
   };
   const settleCapture = (f: ReturnType<typeof fixture>) =>
-    f.call.mock.calls.find(([args]) => args.op === 'capture' && args.allowActive)?.[0];
+    f.call.mock.calls.findLast(([args]) => args.op === 'capture' && args.allowActive)?.[0];
 
-  it('captures the page after next from the thawed cell while a burst turn settles', async () => {
-    const f = fixture();
+  it.each([1, 2])('captures ahead during a %i-column RuntimeShader burst turn', async (columns) => {
+    const f = fixture(columns);
     let frozenAtCapture: string | undefined = 'not captured';
     const base = f.call.getMockImplementation()!;
     f.call.mockImplementation(async (args) => {
@@ -1087,7 +1194,12 @@ describe('Android native page-turn pipeline', () => {
       expect(await first).toBe(true);
       await vi.waitFor(() => expect(settles).toHaveLength(2));
       // The queued turn starts from resident sheets, under the held cover.
-      expect(f.call.mock.calls.map(([args]) => args.op)).toEqual(['finish', 'start', 'animate']);
+      expect(f.call.mock.calls.slice(0, 3).map(([args]) => args.op)).toEqual([
+        'finish',
+        'start',
+        'animate',
+      ]);
+      await vi.waitFor(() => expect(settleCapture(f)?.key).toBe('4'));
       settles[1]!({});
       expect(await second).toBe(true);
       expect(f.navigate).toHaveBeenCalledTimes(2);
@@ -1096,17 +1208,15 @@ describe('Android native page-turn pipeline', () => {
     }
   });
 
-  it('leaves the page after next to the warm-up when a turn is not part of a burst', async () => {
+  it('navigates once and captures the page after next while a single turn settles', async () => {
     const f = fixture();
     const settles = holdSettles(f);
     try {
       const turn = f.controller.turn(true, false);
       await vi.waitFor(() => expect(settles).toHaveLength(1));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      // The sheet plays over a frozen cell that moves no page under it.
-      expect(document.body.dataset['nativeTurnFrozen']).toBe('true');
-      expect(f.navigate).not.toHaveBeenCalled();
-      expect(settleCapture(f)).toBeUndefined();
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      expect(f.navigate).toHaveBeenCalledExactlyOnceWith(true);
+      await vi.waitFor(() => expect(settleCapture(f)?.key).toBe('3'));
       settles[0]!({});
       expect(await turn).toBe(true);
       expect(f.navigate).toHaveBeenCalledTimes(1);
@@ -1115,21 +1225,151 @@ describe('Android native page-turn pipeline', () => {
     }
   });
 
-  it('captures nothing during a settle that native does not offer it for (iOS, the GL surface)', async () => {
+  it('aborts an in-flight preview and rolls back a cancelled single swipe before finish', async () => {
     const f = fixture();
+    const settles = holdSettles(f);
+    const base = f.call.getMockImplementation()!;
+    let release: () => void;
+    f.call.mockImplementation(async (args) => {
+      if (args.op === 'capture' && args.allowActive) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      if (args.op === 'abortCapture') release();
+      return base(args);
+    });
+    try {
+      await f.controller.beginDrag(false, false);
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settleCapture(f)?.key).toBe('-1'));
+      settles[0]!({ cancelled: true });
+      await turn;
+      expect(f.navigate.mock.calls).toEqual([[false], [true]]);
+      expect(f.renderer.getPageTurnKey?.()).toBe('1');
+      expect(f.events.indexOf('abortCapture')).toBeGreaterThan(f.events.indexOf('animate'));
+      expect(f.events.lastIndexOf('navigate')).toBeLessThan(f.events.indexOf('finish'));
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  const deferredFixture = () => {
+    const f = fixture(2, undefined, false);
     const base = f.call.getMockImplementation()!;
     f.call.mockImplementation(async (args) => {
       const result = await base(args);
-      return args.op === 'start' ? { ...result, canPipelineCapture: false } : result;
+      return args.op === 'start' ? { ...result, deferNavigation: true } : result;
     });
+    return f;
+  };
+
+  it('keeps the WebView frozen through a deferred settle and finishes only after navigation', async () => {
+    const f = deferredFixture();
+    const settles = holdSettles(f);
+    let release!: () => void;
+    const navigation = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.navigate.mockImplementationOnce(() => navigation);
+    try {
+      await f.controller.beginDrag(false, false);
+      const preview = vi.spyOn(f.renderer, 'previewPage');
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settles).toHaveLength(1));
+      expect(document.body.dataset['nativeTurnFrozen']).toBe('true');
+      expect(f.navigate).not.toHaveBeenCalled();
+      settles[0]!({});
+      await vi.waitFor(() => expect(f.navigate).toHaveBeenCalledExactlyOnceWith(false));
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      expect(f.events).not.toContain('finish');
+      release();
+      await turn;
+      expect(f.events.at(-1)).toBe('finish');
+      expect(preview).not.toHaveBeenCalled();
+      expect(settleCapture(f)).toBeUndefined();
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it.each(['rollback', 'cancel', 'dispose'])('skips deferred navigation on %s', async (reason) => {
+    const f = deferredFixture();
+    const settles = holdSettles(f);
+    try {
+      await f.controller.beginDrag(true, false);
+      const turn = f.controller.endDrag(reason !== 'rollback');
+      await vi.waitFor(() => expect(settles).toHaveLength(1));
+      if (reason === 'dispose') f.controller.dispose();
+      settles[0]!({ cancelled: reason === 'cancel' });
+      await turn;
+      expect(f.navigate).not.toHaveBeenCalled();
+      expect(f.renderer.getPageTurnKey?.()).toBe('1');
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      expect(f.events).toContain(reason === 'dispose' ? 'dispose' : 'finish');
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('holds the cover between queued deferred turns and navigates once after each settle', async () => {
+    const f = deferredFixture();
     try {
       const { second, settles } = await burst(f);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(f.navigate).toHaveBeenCalledTimes(1);
+      const finishes = () => f.call.mock.calls.filter(([args]) => args.op === 'finish');
+      expect(finishes()[0]?.[0].keepCover).toBe(true);
+      expect(f.events.slice(f.events.indexOf('finish'))).not.toContain('cover');
+      expect(f.navigate).toHaveBeenCalledExactlyOnceWith(true);
+      // The held sheet covers the live page without a hide/show repaint.
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      settles[1]!({});
+      expect(await second).toBe(true);
+      expect(f.navigate.mock.calls).toEqual([[true], [true]]);
+      expect(f.renderer.getPageTurnKey?.()).toBe('3');
+      expect(finishes()).toHaveLength(2);
+      expect(finishes()[1]?.[0].keepCover).toBeUndefined();
+      expect(settleCapture(f)).toBeUndefined();
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('navigates both queued GL turns during their settles without capturing ahead', async () => {
+    const f = fixture(2, undefined, false);
+    try {
+      const { second, settles } = await burst(f);
+      expect(f.navigate).toHaveBeenCalledTimes(2);
       expect(settleCapture(f)).toBeUndefined();
       settles[1]!({});
       expect(await second).toBe(true);
       expect(f.navigate).toHaveBeenCalledTimes(2);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it.each([
+    false,
+    true,
+  ])('navigates under the GL cover without preview (cancelled=%s)', async (cancelled) => {
+    const f = fixture(2, undefined, false);
+    try {
+      const settles = holdSettles(f);
+      await f.controller.beginDrag(true, false);
+      const preview = vi.spyOn(f.renderer, 'previewPage');
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settles).toHaveLength(1));
+      expect(f.navigate).toHaveBeenCalledExactlyOnceWith(true);
+      expect(f.events.indexOf('animate')).toBeLessThan(f.events.indexOf('navigate'));
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      expect(preview).not.toHaveBeenCalled();
+      expect(settleCapture(f)).toBeUndefined();
+      settles[0]!({ cancelled });
+      await turn;
+      expect(f.navigate.mock.calls).toEqual(cancelled ? [[true], [false]] : [[true]]);
+      expect(f.renderer.getPageTurnKey?.()).toBe(cancelled ? '1' : '2');
+      expect(f.events.lastIndexOf('navigate')).toBeLessThan(f.events.indexOf('finish'));
     } finally {
       f.controller.dispose();
     }
@@ -1140,8 +1380,8 @@ describe('Android native page-turn pipeline', () => {
     f.blockPreview();
     try {
       const { second, settles } = await burst(f);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(f.navigate).toHaveBeenCalledTimes(1);
+      expect(f.navigate).toHaveBeenCalledTimes(2);
+      expect(f.renderer.getPageTurnKey?.()).toBe('3');
       expect(settleCapture(f)).toBeUndefined();
       settles[1]!({});
       expect(await second).toBe(true);

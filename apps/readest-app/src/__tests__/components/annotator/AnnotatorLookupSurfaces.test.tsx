@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 /**
- * When a lookup surface (dictionary / translator / proofread) may open, and when
+ * When a lookup surface (dictionary / translator) may open, and when
  * it must stay shut.
  *
  * #6018 — the dictionary flashed open and vanished on Android.
  *
- * `handleDictionary` (and its translator / proofread siblings) calls
+ * `handleDictionary` (and its translator siblings) calls
  * `suppressNativeSelectionHandles`, which takes the platform's selection
  * grabbers away by emptying the selection for a frame, re-adding the range,
  * and republishing the selection with `handlesSuppressed` set. That last step
@@ -14,6 +14,7 @@
  * surface on the frame it opened.
  */
 
+import { setFeatureEnabled } from '@/services/features/registry';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { eventDispatcher } from '@/utils/event';
@@ -71,11 +72,11 @@ const h = vi.hoisted(() => ({
   // Whether the looked-up word is marked Learning or Mastered.
   wordMarked: false,
   contextTranslator: { id: 'llm' } as { id: string } | undefined,
-  // An unsigned JWT on the pro plan; null is a signed-out, free reader.
-  token: 'eyJhbGciOiJub25lIn0.eyJwbGFuIjoicHJvIn0.sig' as string | null,
   isTextSelected: { current: true },
   appService: {} as { isIOSApp?: boolean; isAndroidApp?: boolean },
   onNativeTouch: null as null | ((ev: { type: string; x: number; y: number }) => void),
+  setNativeTouchPoint: vi.fn(),
+  handlePointerUp: vi.fn(),
   // Whether a selectionchange waits for the finger to lift (#8220).
   handleSelectionchange: vi.fn(() => false),
   handleSelectionHandleDrag: vi.fn(),
@@ -211,13 +212,10 @@ vi.mock('@/store/customDictionaryStore', () => ({
   ),
 }));
 
-vi.mock('@/context/AuthContext', () => ({
-  useAuth: () => ({ token: h.token, user: null }),
-}));
-
 vi.mock('@/services/dictionaries/providers/contextProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/dictionaries/providers/contextProvider')>()),
   getContextTranslator: () => h.contextTranslator,
+  isAIAvailable: () => !!h.contextTranslator,
 }));
 
 vi.mock('@/services/dictionaries/systemDictionary', async (importOriginal) => ({
@@ -240,13 +238,11 @@ vi.mock('@/hooks/useFileSelector', () => ({
   useFileSelector: () => ({ selectFiles: vi.fn() }),
 }));
 
-vi.mock('@/app/reader/hooks/useNotesSync', () => ({ useNotesSync: () => {} }));
 vi.mock('@/app/reader/hooks/useBookOrbitNotesSync', () => ({ useBookOrbitNotesSync: () => {} }));
 vi.mock('@/app/reader/hooks/useGrimmoryNotesSync', () => ({ useGrimmoryNotesSync: () => {} }));
 vi.mock('@/app/reader/hooks/useReadwiseSync', () => ({ useReadwiseSync: () => {} }));
 vi.mock('@/app/reader/hooks/useHardcoverSync', () => ({ useHardcoverSync: () => ({}) }));
 vi.mock('@/app/reader/hooks/usePageboundSync', () => ({ usePageboundSync: () => {} }));
-vi.mock('@/app/reader/hooks/useNeoDBSync', () => ({ useNeoDBSync: () => {} }));
 vi.mock('@/app/reader/hooks/useNotionSync', () => ({ useNotionSync: () => {} }));
 vi.mock('@/app/reader/hooks/useFoliateEvents', () => ({
   useFoliateEvents: (_view: unknown, handlers: Record<string, (event: Event) => void>) => {
@@ -281,7 +277,8 @@ vi.mock('@/app/reader/hooks/useTextSelector', () => ({
       handlePointerMove: vi.fn(),
       handleNativeTouchMove: vi.fn(),
       handlePointerCancel: vi.fn(),
-      handlePointerUp: vi.fn(),
+      setNativeTouchPoint: h.setNativeTouchPoint,
+      handlePointerUp: h.handlePointerUp,
       handleDoubleClick: vi.fn(),
       handleSelectionchange: h.handleSelectionchange,
       handleSelectionHandleDrag: h.handleSelectionHandleDrag,
@@ -427,12 +424,9 @@ vi.mock('@/app/reader/components/annotator/DictionarySheet', () => ({
   ),
 }));
 vi.mock('@/app/reader/components/annotator/TranslatorPopup', () => ({
-  default: ({ text }: { text: string }) => (
-    <div data-testid='translator-surface' data-text={text.trim()} />
+  default: ({ text, initialTab }: { text: string; initialTab: string }) => (
+    <div data-testid='translator-surface' data-text={text.trim()} data-tab={initialTab} />
   ),
-}));
-vi.mock('@/app/reader/components/annotator/ProofreadPopup', () => ({
-  default: () => <div data-testid='proofread-surface' />,
 }));
 
 import Annotator from '@/app/reader/components/annotator/Annotator';
@@ -483,7 +477,6 @@ beforeEach(() => {
   h.viewSettings.annotationToolbarItems = ['copy'];
   h.viewSettings.translateTargetLang = '';
   h.contextTranslator = { id: 'llm' };
-  h.token = 'eyJhbGciOiJub25lIn0.eyJwbGFuIjoicHJvIn0.sig';
   h.setSelection = null;
   h.viewSettings.enableAnnotationQuickActions = false;
   h.viewSettings.annotationQuickAction = '';
@@ -494,6 +487,7 @@ beforeEach(() => {
   h.sidebar.isSideBarPinned = false;
   h.viewSettings.keepSelectionAfterLookup = false;
   useDictionaryDockStore.setState({ lookup: null, isDocked: false });
+  setFeatureEnabled('xray', true);
   useXRayStore.setState({ lookup: null, isDocked: false });
   vi.clearAllMocks();
 });
@@ -556,6 +550,41 @@ test('system dictionary rechecks the mark once the lookup launches', async () =>
 
 // #7691: the footnote popup reports a Word Lens hint tap as a popup selection
 // over the hinted word; it opens the dictionary like a hint tap in the book.
+test('a tablet pen lookup routed through footnote-selection leaves the edge word visible', async () => {
+  const grid = document.createElement('div');
+  grid.id = 'gridcell-book-1';
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, 1180, 740);
+  grid.textContent = 'wonderfully';
+  document.body.prepend(grid);
+  const range = document.createRange();
+  range.selectNodeContents(grid);
+  const word = new DOMRect(990, 340, 130, 25);
+  Object.defineProperties(range, {
+    getClientRects: { value: () => [word] },
+    getBoundingClientRect: { value: () => word },
+  });
+  h.isTextSelected.current = false;
+  h.realPopupGeometry = true;
+  try {
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await act(async () => {
+      await eventDispatcher.dispatch('footnote-selection', {
+        key: 'book-1',
+        range,
+        index: 3,
+        wordLens: true,
+      });
+    });
+    const popup = screen.getByTestId('dictionary-surface');
+    expect(Number(popup.dataset['triangleX'])).toBeLessThan(word.left);
+    expect(Number(popup.dataset['triangleY'])).toBeCloseTo(352.5);
+    fireEvent.click(screen.getByTestId('dictionary-dismiss'));
+  } finally {
+    h.realPopupGeometry = false;
+    grid.remove();
+  }
+});
+
 test('a Word Lens hint tapped in the footnote popup opens the dictionary', async () => {
   h.isTextSelected.current = false;
   render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
@@ -567,6 +596,7 @@ test('a Word Lens hint tapped in the footnote popup opens the dictionary', async
   document.body.append(paragraph);
   const range = document.createRange();
   range.selectNodeContents(paragraph);
+  Object.defineProperty(range, 'getClientRects', { value: () => [new DOMRect(10, 10, 40, 18)] });
 
   await act(async () => {
     await eventDispatcher.dispatch('footnote-selection', {
@@ -579,6 +609,20 @@ test('a Word Lens hint tapped in the footnote popup opens the dictionary', async
 
   expect(screen.getByTestId('dictionary-surface').dataset['word']).toBe('spice');
   expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+  expect(document.querySelector('[data-rd-tap-highlight-overlay]')).not.toBeNull();
+  fireEvent.click(screen.getByTestId('dictionary-dismiss'));
+  expect(document.querySelector('[data-rd-tap-highlight-overlay]')).toBeNull();
+});
+
+test.each([
+  ['Translate', 'translate'],
+  ['Syntax & Grammar', 'syntax'],
+])('opens %s directly from the toolbar', async (name, tab) => {
+  h.viewSettings.annotationToolbarItems = ['translate', 'syntax'];
+  render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+  await selectText();
+  fireEvent.click(screen.getByRole('button', { name }));
+  expect(screen.getByTestId('translator-surface').dataset['tab']).toBe(tab);
 });
 
 describe('the Context Dictionary tool (#7497)', () => {
@@ -601,10 +645,9 @@ describe('the Context Dictionary tool (#7497)', () => {
     expect(screen.getByTestId('dictionary-surface').dataset['contextOnly']).toBe('false');
   });
 
-  // Without an AI translator of their own, a signed-in reader asks Readest Cloud's.
   test.each([
-    ['signed in without an AI translator', false, () => (h.contextTranslator = undefined)],
-    ['signed out', true, () => (h.token = null)],
+    ['without an AI translator', true, () => (h.contextTranslator = undefined)],
+    ['configured locally', false, () => {}],
   ])('is %s: disabled %s', async (_name, disabled, withhold) => {
     withhold();
     h.viewSettings.annotationToolbarItems = ['contextdictionary'];
@@ -692,10 +735,9 @@ describe('the X-Ray tool', () => {
     expect(h.notebook.setNotebookActiveTab).toHaveBeenCalledWith('xray');
   });
 
-  // Without an AI translator of their own, a signed-in reader asks Readest Cloud's.
   test.each([
-    ['signed in without an AI translator', false, () => (h.contextTranslator = undefined)],
-    ['signed out', true, () => (h.token = null)],
+    ['without an AI translator', true, () => (h.contextTranslator = undefined)],
+    ['configured locally', false, () => {}],
   ])('is %s: disabled %s', async (_name, disabled, withhold) => {
     withhold();
     h.viewSettings.annotationToolbarItems = ['xray'];
@@ -709,6 +751,19 @@ describe('the X-Ray tool', () => {
 
 // #8015: names the X-Ray knows are underlined in the page; a tap on one opens
 // what the X-Ray knows, with no toolbar in between.
+test('Android forwards the release point before finalizing the selection', () => {
+  h.appService = { isAndroidApp: true };
+  h.renderer = {
+    getContents: () => [{ doc: document, index: 0 }],
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+  act(() => h.onNativeTouch?.({ type: 'touchend', x: 420, y: 180 }));
+  expect(h.setNativeTouchPoint).toHaveBeenCalledExactlyOnceWith(420, 180);
+  expect(h.setNativeTouchPoint).toHaveBeenCalledBefore(h.handlePointerUp);
+});
+
 describe('a tap on a name the X-Ray underlines (#8015)', () => {
   // `overlay`: what foliate's overlayer draws under the tap. Foliate reports
   // it at the tap, and the X-Ray name comes after the double-click delay.
@@ -939,7 +994,6 @@ describe('a lookup surface survives the selection it is anchored to being republ
   test.each([
     ['onDictionarySelection', 'dictionary-surface'],
     ['onTranslateSelection', 'translator-surface'],
-    ['onProofreadSelection', 'proofread-surface'],
   ])('%s stays open when the native handles are suppressed', async (action, testId) => {
     render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
     await selectText();
@@ -969,7 +1023,6 @@ describe('a lookup surface closes when its selection is cleared', () => {
   test.each([
     ['onDictionarySelection', 'dictionary-surface'],
     ['onTranslateSelection', 'translator-surface'],
-    ['onProofreadSelection', 'proofread-surface'],
   ])('%s closes instead of rendering without text', async (action, testId) => {
     render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
     await selectText();
@@ -1144,6 +1197,7 @@ describe('the instant dictionary hands the selection back when it closes', () =>
       await selectWord();
       const popup = screen.getByTestId('dictionary-surface');
       expect(popup.dataset['kind']).toBe('popup');
+      expect(popup.dataset['height']).toBe('460');
 
       setViewport(1180, 420);
       act(() => {
@@ -1152,6 +1206,7 @@ describe('the instant dictionary hands the selection back when it closes', () =>
 
       // The same popup, not a remount, so its hint field keeps the focus.
       expect(screen.getByTestId('dictionary-surface')).toBe(popup);
+      expect(popup.dataset['height']).toBe('400');
       const top = Number(popup.dataset['top']);
       const bottom = top + Number(popup.dataset['height']);
       expect(top, 'popup top edge').toBeGreaterThanOrEqual(0);
@@ -1365,6 +1420,13 @@ describe('quick actions run on a selection made in the footnote popup', () => {
     h.isTextSelected.current = false;
     h.viewSettings.enableAnnotationQuickActions = true;
     h.viewSettings.annotationQuickAction = 'dictionary';
+  });
+
+  test.each(['translate', 'syntax'])('opens %s directly as a quick action', async (tab) => {
+    h.viewSettings.annotationQuickAction = tab;
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await selectInPopup({ quickAction: true });
+    expect(screen.getByTestId('translator-surface').dataset['tab']).toBe(tab);
   });
 
   test('a settled popup selection runs the quick action', async () => {
@@ -1748,6 +1810,7 @@ describe('the dictionary docked in the Notebook', () => {
     document.body.append(paragraph);
     const range = document.createRange();
     range.selectNodeContents(paragraph);
+    Object.defineProperty(range, 'getClientRects', { value: () => [new DOMRect(10, 10, 40, 18)] });
 
     await act(async () => {
       await eventDispatcher.dispatch('footnote-selection', {
@@ -1761,6 +1824,9 @@ describe('the dictionary docked in the Notebook', () => {
     expect(docked()).toMatchObject({ word: 'spice' });
     expect(screen.queryByTestId('dictionary-surface')).toBeNull();
     expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+    expect(document.querySelector('[data-rd-tap-highlight-overlay]')).not.toBeNull();
+    act(() => useDictionaryDockStore.getState().setDocked(false));
+    expect(document.querySelector('[data-rd-tap-highlight-overlay]')).toBeNull();
   });
 });
 

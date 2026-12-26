@@ -8,7 +8,7 @@ import { Overlayer } from 'foliate-js/overlayer.js';
 // rect by 2px so the corner radius clears the glyphs. With the page margins
 // and gap at zero (the mobile margin slider at its minimum) the pages touch,
 // and a highlight that ends on a column-wide image paints that 2px onto the
-// next page as a stripe the height of the image.
+// next page as a band the height of the image.
 const IMAGE_EPUB_URL = new URL('../fixtures/data/repro-6128-image-highlight.epub', import.meta.url)
   .href;
 const VERTICAL_EPUB_URL = new URL('../fixtures/data/sample-vertical-rl.epub', import.meta.url).href;
@@ -148,7 +148,7 @@ describe('Overlayer highlight page bounds (browser)', () => {
     const { doc, overlayer } = await open(verticalBook, 0);
     // The heading is the first line: in vertical-rl its first glyph sits at
     // the very top of the page, so the leading cap would land on the page
-    // above (a stripe along the bottom edge of the previous page).
+    // above (a band along the bottom edge of the previous page).
     const text = doc.querySelector('h1')!.firstChild as Text;
     const range = doc.createRange();
     range.setStart(text, 0);

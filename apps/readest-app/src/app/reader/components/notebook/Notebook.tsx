@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import dynamic from 'next/dynamic';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -27,6 +28,7 @@ import {
   flushNotebookDocument,
   useNotebookDocumentCoordinator,
 } from '../../hooks/useNotebookDocumentCoordinator';
+import { ChapterTools } from './ChapterTools';
 import AIAssistant from './AIAssistant';
 import DictionaryView from './DictionaryView';
 import NotebookHeader from './Header';
@@ -50,7 +52,7 @@ const Notebook: React.FC = () => {
     notebookWidth,
     isNotebookVisible,
     isNotebookPinned,
-    notebookActiveTab,
+    notebookActiveTab: savedTab,
     getNotebookWidth,
     setNotebookWidth,
     setNotebookVisible,
@@ -58,6 +60,8 @@ const Notebook: React.FC = () => {
     toggleNotebookPin,
     setNotebookActiveTab,
   } = useNotebookStore();
+  const xrayEnabled = useFeatureEnabled('xray');
+  const notebookActiveTab = savedTab === 'xray' && !xrayEnabled ? 'notes' : savedTab;
   const getConfig = useBookDataStore((s) => s.getConfig);
   const setConfig = useBookDataStore((s) => s.setConfig);
   const updateBooknotes = useBookDataStore((s) => s.updateBooknotes);
@@ -327,7 +331,13 @@ const Notebook: React.FC = () => {
         </div>
         {notebookActiveTab === 'ai' ? (
           <div className='flex min-h-0 flex-1 flex-col'>
-            <AIAssistant key={activeConversationId ?? 'new'} bookKey={sideBarBookKey} />
+            <ChapterTools
+              key={activeConversationId ?? 'new'}
+              bookKey={sideBarBookKey}
+              history={!!activeConversationId}
+            >
+              <AIAssistant bookKey={sideBarBookKey} />
+            </ChapterTools>
           </div>
         ) : notebookActiveTab === 'dictionary' ? (
           <DictionaryView dir={panelDir} />

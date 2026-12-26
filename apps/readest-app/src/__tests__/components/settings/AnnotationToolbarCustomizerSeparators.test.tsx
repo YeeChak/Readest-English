@@ -53,6 +53,33 @@ beforeEach(() => h.saveViewSettings.mockClear());
 afterEach(cleanup);
 
 describe('AnnotationToolbarCustomizer separators', () => {
+  it('saves each button move, individual separator removal and reset in display order', () => {
+    h.items = ['copy', 'separator', 'highlight', 'separator', 'search'];
+    const { getByRole } = renderCustomizer();
+    const button = (name: string) => getByRole('button', { name }) as HTMLButtonElement;
+    expect(button('Move up Copy').disabled).toBe(true);
+    expect(button('Move down Search').disabled).toBe(true);
+    fireEvent.click(button('Move up Highlight'));
+    expect(lastSaved()).toEqual(['copy', 'highlight', 'separator', 'separator', 'search']);
+    fireEvent.click(button('Move down Separator 4'));
+    expect(lastSaved()).toEqual(['copy', 'highlight', 'separator', 'search', 'separator']);
+    fireEvent.click(button('Remove Separator 3'));
+    expect(lastSaved()).toEqual(['copy', 'highlight', 'search', 'separator']);
+    fireEvent.click(button('Remove Highlight'));
+    expect(lastSaved()).toEqual(['copy', 'search', 'separator']);
+    fireEvent.click(button('Reset default'));
+    expect(lastSaved()).toEqual([
+      'copy',
+      'highlight',
+      'annotate',
+      'search',
+      'dictionary',
+      'translate',
+      'syntax',
+      'tts',
+    ]);
+  });
+
   it('offers a separator in the tray that a tap appends, again and again', () => {
     h.items = ['copy', 'highlight'];
     const { getAllByRole, toolbar } = renderCustomizer();

@@ -258,15 +258,6 @@ describe('BooknoteView — OverlayScrollbars init does not rewind the list to th
     expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
   });
 
-  it('offers no checkbox on an ink drawing, which stays a link to its page', () => {
-    renderRowItems = true;
-    mockBooknotes.push({ ...makeNote('epubcfi(/6/28!/4/2:0)'), id: 'ink1', type: 'ink' });
-    render(<BooknoteView type='annotation' bookKey='book1' toc={[]} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Select Annotations' }));
-    expect(screen.getByRole('checkbox', { name: mockBooknotes[0]!.id })).toBeTruthy();
-    expect(screen.queryByRole('checkbox', { name: 'ink1' })).toBeNull();
-  });
-
   it('leaves selection mode when the sidebar switches to another book', () => {
     const { rerender } = render(<BooknoteView type='annotation' bookKey='book1' toc={[]} />);
     fireEvent.click(screen.getByRole('button', { name: 'Select Annotations' }));

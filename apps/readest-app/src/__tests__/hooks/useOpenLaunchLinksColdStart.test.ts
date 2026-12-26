@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled, isFeatureEnabled } from '@/services/features/registry';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cleanup, renderHook } from '@testing-library/react';
 
@@ -336,9 +337,15 @@ describe('useOpenLaunchLinks — widget links', () => {
   });
 
   it('opens a group of a Calibre column grouping (#8706)', async () => {
-    coldStartUrls = ['readest://widget-group/calibre:shelf/a1b2'];
-    await mountWidget();
-    expect(routerPushMock).toHaveBeenCalledWith('/library?groupBy=calibre%3Ashelf&group=a1b2');
+    const wasEnabled = isFeatureEnabled('calibreMetadata');
+    setFeatureEnabled('calibreMetadata', true);
+    try {
+      coldStartUrls = ['readest://widget-group/calibre:shelf/a1b2'];
+      await mountWidget();
+      expect(routerPushMock).toHaveBeenCalledWith('/library?groupBy=calibre%3Ashelf&group=a1b2');
+    } finally {
+      setFeatureEnabled('calibreMetadata', wasEnabled);
+    }
   });
 
   it('opens a tapped group by its id, without waiting for the library', async () => {

@@ -1,3 +1,5 @@
+import type { FsrsCard, FsrsReviewLog } from './fsrs';
+
 // Vocabulary builder (#789) and the per-word Word Lens marks (#6613).
 // See docs/superpowers/specs/2026-11-03-vocabulary-builder-design.md
 
@@ -18,7 +20,29 @@ export interface VocabularyOccurrence {
   at: number;
 }
 
+export type MasteryLevel = 'new' | 'learning' | 'familiar' | 'mastered';
+export type CefrLevel = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
 export interface VocabularyEntry {
+  readFrogEvents?: import('./readFrogBridge').ReadFrogChange[];
+  kind?: 'word' | 'expression' | 'note';
+  readFrogItemId?: string;
+  readFrogHeadIds?: string[];
+  collocations?: string;
+  prompt?: string;
+  source?: string;
+  context?: string;
+  suspended?: boolean;
+  reviewHistory?: FsrsReviewLog[];
+  masteryLevel?: MasteryLevel;
+  lookupCount?: number;
+  exposureCount?: number;
+  fsrs?: FsrsCard;
+  reviewLogs?: FsrsReviewLog[];
+  cefr?: CefrLevel;
+  tags?: string[];
+  phonetic?: string;
+  meaning?: string;
+  contextTranslation?: string;
   /** `${lang}:${key}`, the same on every device. */
   id: string;
   /** Book source language as a base code (`en`), or `und` when unknown. */

@@ -1,6 +1,6 @@
+import { useShallow } from 'zustand/react/shallow';
 import clsx from 'clsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { PiScribbleLoop } from 'react-icons/pi';
 import { VscLibrary } from 'react-icons/vsc';
 import { MdOutlineMenu } from 'react-icons/md';
 
@@ -8,7 +8,7 @@ import { Insets } from '@/types/misc';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useReaderStore } from '@/store/readerStore';
-import { useBookData, useBookDataStore } from '@/store/bookDataStore';
+import { useBookData } from '@/store/bookDataStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useNotebookStore } from '@/store/notebookStore';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -25,11 +25,9 @@ import { AnnotationToolType } from '@/types/annotator';
 import { saveViewSettings } from '@/helpers/settings';
 import { getHeaderTriggerHeight, getHorizontalInsetStyle } from '@/utils/insets';
 import { getBookDataAttributes } from '@/utils/book';
-import { eventDispatcher } from '@/utils/event';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { isForcedMobileLayout } from '../utils/mobileLayout';
 import { HighlighterIcon } from '@/components/HighlighterIcon';
-import Button from '@/components/Button';
 import Dropdown from '@/components/Dropdown';
 import ModalPortal from '@/components/ModalPortal';
 import WindowButtons from '@/components/WindowButtons';
@@ -67,42 +65,62 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
 }) => {
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
-  const { settings } = useSettingsStore();
+  const { settings } = useSettingsStore(useShallow(({ settings }) => ({ settings })));
   const headerRef = useRef<HTMLDivElement>(null);
   const { isTrafficLightVisible } = useTrafficLight(headerRef);
-  const { trafficLightInFullscreen, setTrafficLightVisibility } = useTrafficLightStore();
-  const { bookKeys, hoveredBookKey } = useReaderStore();
-  const { isDarkMode, systemUIVisible, statusBarHeight, isIPhoneDuo } = useThemeStore();
-  const { isSideBarVisible, getIsSideBarVisible } = useSidebarStore();
-  const { isNotebookVisible, getIsNotebookVisible } = useNotebookStore();
+  const { trafficLightInFullscreen, setTrafficLightVisibility } = useTrafficLightStore(
+    useShallow(({ trafficLightInFullscreen, setTrafficLightVisibility }) => ({
+      trafficLightInFullscreen,
+      setTrafficLightVisibility,
+    })),
+  );
+  const {
+    bookKeys,
+    hoveredBookKey,
+    setHoveredBookKey,
+    getView,
+    getViewSettings,
+    view = getView(bookKey),
+    viewSettings = getViewSettings(bookKey),
+  } = useReaderStore(
+    useShallow(({ bookKeys, hoveredBookKey, setHoveredBookKey, getView, getViewSettings }) => ({
+      bookKeys,
+      hoveredBookKey,
+      setHoveredBookKey,
+      getView,
+      getViewSettings,
+      view: getView(bookKey),
+      viewSettings: getViewSettings(bookKey),
+    })),
+  );
+  const { isDarkMode, systemUIVisible, statusBarHeight, isIPhoneDuo } = useThemeStore(
+    useShallow(({ isDarkMode, systemUIVisible, statusBarHeight, isIPhoneDuo }) => ({
+      isDarkMode,
+      systemUIVisible,
+      statusBarHeight,
+      isIPhoneDuo,
+    })),
+  );
+  const { isSideBarVisible, getIsSideBarVisible } = useSidebarStore(
+    useShallow(({ isSideBarVisible, getIsSideBarVisible }) => ({
+      isSideBarVisible,
+      getIsSideBarVisible,
+    })),
+  );
+  const { isNotebookVisible, getIsNotebookVisible } = useNotebookStore(
+    useShallow(({ isNotebookVisible, getIsNotebookVisible }) => ({
+      isNotebookVisible,
+      getIsNotebookVisible,
+    })),
+  );
   // macOS draws the traffic lights at the window's top left, over the panel
   // on that edge: the sidebar, or the notebook in an RTL UI.
   const uiRtl = getDirFromUILanguage() === 'rtl';
   const isTopLeftPanelVisible = uiRtl ? isNotebookVisible : isSideBarVisible;
-  const { getView, getViewSettings, setHoveredBookKey } = useReaderStore();
-  const viewSettings = getViewSettings(bookKey);
   const bookData = useBookData(bookKey);
-  // Readest Cloud's per-book stamps. Includes the PUSH stamps so this agrees
-  // with the View menu's sync row, which has always counted them — otherwise
-  // the row could read "Synced 2 minutes ago" while this dialog said "Never
-  // synced" for the same book. Selected as one number: the config itself
-  // changes on every progress save (updatedAt), which the header doesn't show.
-  const nativeLastSyncedAt = useBookDataStore((s) => {
-    const bookConfig = s.getConfig(bookKey);
-    return (
-      Math.max(
-        bookConfig?.lastSyncedAtConfig || 0,
-        bookConfig?.lastSyncedAtNotes || 0,
-        bookConfig?.lastPushedAtConfig || 0,
-        bookConfig?.lastPushedAtNotes || 0,
-      ) || undefined
-    );
-  });
-
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isMetaHashDialogOpen, setIsMetaHashDialogOpen] = useState(false);
   const [headerWidth, setHeaderWidth] = useState(0);
-  const view = getView(bookKey);
   const iconSize18 = useResponsiveSize(18);
 
   const annotationHovered = useAnnotationHovered(view);
@@ -313,17 +331,6 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             </button>
             <BookmarkToggler bookKey={bookKey} />
             <DuoBookModeToggler bookKey={bookKey} />
-            {/* Last in the scroller, so it sits beside the Quick Action
-                button: the two instant tools stay together (#8044). */}
-            {viewSettings?.showInstantDrawButton && (
-              <Button
-                icon={<PiScribbleLoop size={iconSize18} />}
-                label={_('Instant {{action}}', { action: _('Draw') })}
-                onClick={() =>
-                  eventDispatcher.dispatch('handwriting', { action: 'toggle', bookKey })
-                }
-              />
-            )}
           </div>
           {enableAnnotationQuickActions && (
             <Dropdown
@@ -404,10 +411,8 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             <ModalPortal showOverlay={false}>
               <SyncInfoDialog
                 isOpen={isMetaHashDialogOpen}
-                bookKey={bookKey}
                 metadata={bookData?.bookDoc?.metadata ?? bookData?.book?.metadata}
                 storedMetaHash={bookData?.book?.metaHash}
-                nativeLastSyncedAt={nativeLastSyncedAt}
                 onClose={() => setIsMetaHashDialogOpen(false)}
               />
             </ModalPortal>

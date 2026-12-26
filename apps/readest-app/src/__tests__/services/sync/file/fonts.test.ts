@@ -1,22 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-/**
- * #7793: custom fonts sync through the file-based providers. A font pass keeps
- * `Readest/fonts.json` and `Readest/fonts/<contentId>/<file>` in step with this
- * device's fonts; fonts from other devices are listed here and download only
- * when the user picks them.
- */
-
-vi.mock('@/services/sync/replicaPublish', () => ({
-  publishReplicaDelete: vi.fn(),
-  publishReplicaUpsert: vi.fn(),
-}));
-vi.mock('@/services/sync/replicaBinaryUpload', () => ({
-  queueReplicaBinaryUpload: vi.fn(),
-  queueReplicaBinaryDelete: vi.fn(),
-}));
-
 import type { EnvConfigType } from '@/services/environment';
 import type { FileSyncProvider } from '@/services/sync/file/provider';
 import { downloadFont, syncFonts, type RemoteFontIndex } from '@/services/sync/file/fonts';

@@ -31,11 +31,16 @@ const readPageWidth = () => {
 
 /**
  * The renderer layout for the current iPhone Duo pose, read at call time for
- * imperative callers. Off the Duo it is the reader's own settings.
+ * imperative callers. In split view, use the book's actual width for mobile
+ * column fitting. A Duo's hinge geometry still belongs to the entire screen.
  */
-export const getCurrentRendererLayout = (viewSettings: ViewSettings): RendererLayout => {
+export const getCurrentRendererLayout = (
+  viewSettings: ViewSettings,
+  paneWidth?: number,
+): RendererLayout => {
   const { isIPhoneDuo, duoFold } = useThemeStore.getState();
-  return getRendererLayout(viewSettings, readPose(isIPhoneDuo), readPageWidth(), duoFold);
+  const width = !isIPhoneDuo && paneWidth ? paneWidth : readPageWidth();
+  return getRendererLayout(viewSettings, readPose(isIPhoneDuo), width, duoFold);
 };
 
 /**

@@ -61,7 +61,12 @@ it('selects only the word that starts a line of a rendered PDF page', async () =
     for (const { x, y } of words) {
       selection.removeAllRanges();
       await userEvent.dblClick(iframe, { position: { x, y }, force: true });
-      selected.push(selection.toString());
+      // Chromium on Windows includes one following space on double-click.
+      // Keep every line break and leading character for the line-start regression.
+      const text = selection.toString();
+      const windowsChromium =
+        /Windows/.test(navigator.userAgent) && /Chrome\//.test(navigator.userAgent);
+      selected.push(windowsChromium && text.endsWith(' ') ? text.slice(0, -1) : text);
     }
     expect(selected).toEqual(words.map(({ word }) => word));
   } finally {

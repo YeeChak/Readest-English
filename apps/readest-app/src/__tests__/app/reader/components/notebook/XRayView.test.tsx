@@ -94,7 +94,7 @@ const renderHeader = async () => {
       />
     </DropdownProvider>,
   );
-  await act(async () => {});
+  if (h.xray) await screen.findByRole('button', { name: 'More actions' });
 };
 /** Picks `item` in the header's More actions menu. */
 const pick = (item: string) => {
@@ -322,9 +322,8 @@ describe('XRayView', () => {
     expect(screen.getByText('X-Ray reads the whole book, spoilers included.')).toBeTruthy();
   });
 
-  // Readest Cloud's AI asks for a session; a self-hosted server has none.
   it.each([
-    [false, 'Sign in to use it.'],
+    [false, 'Add an OpenAI-compatible translator in Custom Translators to use it.'],
     [true, 'Add an OpenAI-compatible translator in Custom Translators to use it.'],
   ])('says what X-Ray needs when it has no AI (self-hosted: %s)', async (selfHosted, hint) => {
     h.xray = null;

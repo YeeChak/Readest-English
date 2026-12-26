@@ -1,3 +1,4 @@
+import ModulesPanel from './ModulesPanel';
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState } from 'react';
 
@@ -198,6 +199,7 @@ const MiscPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
         inputFocusInAndroid && 'h-[50%] overflow-y-auto pb-[200px]',
       )}
     >
+      <ModulesPanel />
       {renderCSSEditor(
         'book',
         _('Custom Content CSS'),

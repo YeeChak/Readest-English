@@ -1,10 +1,10 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React, { useState } from 'react';
 import {
   MdOutlineCloudDownload,
   MdOutlineCloudUpload,
   MdOutlineDelete,
-  MdOutlineDownloadForOffline,
   MdOutlineEdit,
   MdMenu,
   MdExpandMore,
@@ -49,7 +49,6 @@ interface BookDetailViewProps {
   book: Book;
   metadata: BookMetadata | null;
   fileSize: number | null;
-  shareEnabled?: boolean;
   onEdit?: () => void;
   onRefreshMetadata?: () => void;
   onRefreshCover?: () => void;
@@ -58,12 +57,7 @@ interface BookDetailViewProps {
   onDeleteLocalCopy?: () => void;
   onDownload?: () => void;
   onUpload?: () => void;
-  onShare?: () => void;
   onExport?: () => void;
-  /** Download an Audiobookshelf book for offline use (#6256). */
-  onDownloadOffline?: () => void;
-  /** Set when the offline download needs an upgrade; shown as a badge. */
-  offlinePremiumLabel?: string;
   onMetadataValueClick?: (type: MetadataValueType, value: string) => void;
 }
 
@@ -71,7 +65,6 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
   book,
   metadata,
   fileSize,
-  shareEnabled,
   onEdit,
   onRefreshMetadata,
   onRefreshCover,
@@ -80,13 +73,11 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
   onDeleteLocalCopy,
   onDownload,
   onUpload,
-  onShare,
   onExport,
-  onDownloadOffline,
-  offlinePremiumLabel,
   onMetadataValueClick,
 }) => {
   const _ = useTranslation();
+  const calibreEnabled = useFeatureEnabled('calibreMetadata');
   const { envConfig } = useEnv();
   const { settings } = useSettingsStore();
   const { skeuomorphicCovers } = useDefaultBookshelfCovers();
@@ -218,7 +209,7 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
                 <MdOutlineEdit className='hover:fill-blue-500' />
               </button>
             )}
-            {(book.uploadedAt || isBookOrbitSyncedBook(book)) && onDownload && (
+            {book.uploadedAt && onDownload && (
               <button onClick={onDownload} title={_('Download from Cloud')}>
                 <MdOutlineCloudDownload className='fill-base-content' />
               </button>
@@ -227,19 +218,6 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
             {book.downloadedAt && !isFeedBook(book) && !isBookOrbitSyncedBook(book) && onUpload && (
               <button onClick={onUpload} title={_('Upload to Cloud')}>
                 <MdOutlineCloudUpload className='fill-base-content' />
-              </button>
-            )}
-            {onDownloadOffline && !book.absDownloadedAt && (
-              <button
-                onClick={onDownloadOffline}
-                title={_('Download for Offline')}
-                aria-label={_('Download for Offline')}
-                className='flex items-center gap-1'
-              >
-                <MdOutlineDownloadForOffline className='fill-base-content' />
-                {offlinePremiumLabel && (
-                  <span className='badge badge-sm badge-ghost'>{offlinePremiumLabel}</span>
-                )}
               </button>
             )}
             {onDelete && (
@@ -278,7 +256,7 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
                     transient
                     label={_('Remove from Device Only')}
                     onClick={onDeleteLocalCopy}
-                    disabled={!book.downloadedAt && !book.absDownloadedAt}
+                    disabled={!book.downloadedAt}
                   />
                 </div>
               </Dropdown>
@@ -319,20 +297,6 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
                     label={_('Refresh Cover')}
                     disabled={!hasLocalFile}
                     onClick={onRefreshCover}
-                  />
-                )}
-                {onShare && (
-                  <MenuItem
-                    noIcon
-                    transient
-                    label={_('Share Book')}
-                    disabled={!shareEnabled}
-                    tooltip={
-                      shareEnabled
-                        ? undefined
-                        : _('Sign in and make the book available to share it')
-                    }
-                    onClick={onShare}
                   />
                 )}
                 {onExport && (
@@ -435,20 +399,21 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
                   cell above spans the full row on mobile, so alternate the
                   end-aligned style from a fresh even/odd count here.
                 */}
-                {metadata?.calibreColumns?.map((column, index) => (
-                  <div
-                    key={column.label}
-                    className={clsx(
-                      'overflow-hidden',
-                      index % 2 === 1 && 'pe-1 text-end sm:text-start',
-                    )}
-                  >
-                    <span className='font-bold'>{column.name}</span>
-                    <p className='text-neutral-content line-clamp-3 text-sm'>
-                      {formatCalibreColumnValue(column)}
-                    </p>
-                  </div>
-                ))}
+                {calibreEnabled &&
+                  metadata?.calibreColumns?.map((column, index) => (
+                    <div
+                      key={column.label}
+                      className={clsx(
+                        'overflow-hidden',
+                        index % 2 === 1 && 'pe-1 text-end sm:text-start',
+                      )}
+                    >
+                      <span className='font-bold'>{column.name}</span>
+                      <p className='text-neutral-content line-clamp-3 text-sm'>
+                        {formatCalibreColumnValue(column)}
+                      </p>
+                    </div>
+                  ))}
                 {/*
                   Only books imported in-place (or files opened directly via the
                   OS, e.g. Android "Open with Readest") keep a `filePath`; books

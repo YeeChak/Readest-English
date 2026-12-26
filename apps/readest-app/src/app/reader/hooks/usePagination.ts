@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useEnv } from '@/context/EnvContext';
 import { FoliateView } from '@/types/view';
 import { ViewSettings } from '@/types/book';
@@ -100,56 +101,69 @@ const snapScrolledDistanceToLines = (
   forward: boolean,
 ): number => {
   try {
-    const visible = view.renderer.getContents().find((c) => {
-      const f = c.doc?.defaultView?.frameElement?.getBoundingClientRect();
-      return !!f && f.bottom > 1 && f.top < window.innerHeight;
-    });
-    const frameEl = visible?.doc?.defaultView?.frameElement as HTMLElement | undefined;
-    if (!visible || !frameEl) return distance;
-    let container: Element | null = frameEl;
+    let doc: Document | undefined;
+    let container: Element | null = null;
+    let frameTop = 0;
+    for (const content of view.renderer.getContents()) {
+      const frame = content.doc?.defaultView?.frameElement;
+      if (!frame) continue;
+      const bounds = frame.getBoundingClientRect();
+      if (bounds.bottom <= 1 || bounds.top >= window.innerHeight) continue;
+      doc = content.doc;
+      container = frame;
+      frameTop = bounds.top;
+      break;
+    }
+    if (!doc) return distance;
     while (container && container.id !== 'container') container = container.parentElement;
     if (!(container instanceof HTMLElement)) return distance;
 
     const cRect = container.getBoundingClientRect();
-    const frameRect = frameEl.getBoundingClientRect();
     const size = cRect.height;
     const scrollTop = container.scrollTop;
+    const bottomEdge = scrollTop + size;
+    const toContent = (localY: number) => localY + frameTop - cRect.top + scrollTop;
 
-    const range = visible.doc.createRange();
-    range.selectNodeContents(visible.doc.body);
-    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 2 && r.height > 2);
-    if (rects.length < 2) return distance;
-    const heights = rects.map((r) => r.height).sort((a, b) => a - b);
-    const maxLineHeight = (heights[Math.floor(heights.length / 2)] ?? 0) * 1.8;
-
-    // Line boxes in content (scroll) coordinates, sorted top-to-bottom (skip
-    // block/container boxes that are much taller than a line).
-    const toContent = (localY: number) => localY + frameRect.top - cRect.top + scrollTop;
-    const lines = rects
-      .filter((r) => r.height <= maxLineHeight)
-      .map((r) => ({ top: toContent(r.top), bottom: toContent(r.bottom) }))
-      .sort((a, b) => a.top - b.top);
-
-    let snapped: number;
-    if (forward) {
-      // First line not fully visible at the bottom -> it becomes the new view's top.
-      const bottomEdge = scrollTop + size;
-      const next = lines.find((l) => l.bottom > bottomEdge + 1);
-      if (!next) return distance;
-      snapped = next.top - scrollTop;
-    } else {
-      // Last line not fully visible at the top -> it becomes the new view's bottom.
-      const topEdge = scrollTop;
-      let prev: { top: number; bottom: number } | undefined;
-      for (let i = lines.length - 1; i >= 0; i--) {
-        if (lines[i]!.top < topEdge - 1) {
-          prev = lines[i]!;
-          break;
-        }
+    const range = doc.createRange();
+    range.selectNodeContents(doc.body);
+    const rects = range.getClientRects();
+    // A long chapter can have thousands of fragments with just a few heights.
+    // Keep the exact upper median, sorting only distinct heights.
+    const heights = new Map<number, number>();
+    const candidates: DOMRect[] = [];
+    let count = 0;
+    for (let i = 0, n = rects.length; i < n; i++) {
+      const rect = rects[i]!;
+      const height = rect.height;
+      if (rect.width <= 2 || height <= 2) continue;
+      heights.set(height, (heights.get(height) ?? 0) + 1);
+      count++;
+      if (forward ? toContent(rect.bottom) > bottomEdge + 1 : toContent(rect.top) < scrollTop - 1) {
+        candidates.push(rect);
       }
-      if (!prev) return distance;
-      snapped = scrollTop + size - prev.bottom;
     }
+    if (count < 2 || !candidates.length) return distance;
+    let middle = Math.floor(count / 2);
+    let maxLineHeight = 0;
+    for (const height of [...heights.keys()].sort((a, b) => a - b)) {
+      middle -= heights.get(height)!;
+      if (middle < 0) {
+        maxLineHeight = height * 1.8;
+        break;
+      }
+    }
+
+    // Skip block boxes and find the closest cut line. On equal tops a backward
+    // turn takes the last fragment, just as a stable sort by top would.
+    let nearest: DOMRect | undefined;
+    for (const rect of candidates) {
+      if (rect.height > maxLineHeight) continue;
+      if (!nearest || (forward ? rect.top < nearest.top : rect.top >= nearest.top)) nearest = rect;
+    }
+    if (!nearest) return distance;
+    const snapped = forward
+      ? toContent(nearest.top) - scrollTop
+      : bottomEdge - toContent(nearest.bottom);
     // Guard against degenerate snaps; keep within roughly one page.
     return snapped > size * 0.4 && snapped < size * 1.6 ? snapped : distance;
   } catch {
@@ -328,8 +342,16 @@ export const usePagination = (
 ) => {
   const { appService } = useEnv();
   const getBookData = useBookDataStore((s) => s.getBookData);
-  const { getViewSettings, getViewState } = useReaderStore();
-  const { hoveredBookKey, setHoveredBookKey } = useReaderStore();
+  const { getViewSettings, getViewState, hoveredBookKey, setHoveredBookKey, volumeKeysToFlip } =
+    useReaderStore(
+      useShallow((s) => ({
+        getViewSettings: s.getViewSettings,
+        getViewState: s.getViewState,
+        hoveredBookKey: s.hoveredBookKey,
+        setHoveredBookKey: s.setHoveredBookKey,
+        volumeKeysToFlip: !!s.getViewSettings(bookKey)?.volumeKeysToFlip,
+      })),
+    );
   const {
     acquireVolumeKeyInterception,
     releaseVolumeKeyInterception,
@@ -384,7 +406,20 @@ export const usePagination = (
             // The click's point in this window, as a click beside the page
             // reports it, so both resolve through the same zones (#8116).
             const viewRect = viewElement.getBoundingClientRect();
-            const clientX: number = msg.data.windowX;
+            let clientX: number = msg.data.windowX;
+            // During an Android turn WebView can deliver an old iframe's tap
+            // after the spread has moved. Recover the physical tap only when
+            // the mapped point has left this reader and the tap is inside it.
+            if (
+              appService?.isAndroidApp &&
+              msg.data.pointerType === 'touch' &&
+              !bookData.isFixedLayout &&
+              !viewSettings.scrolled &&
+              (clientX < viewRect.left || clientX >= viewRect.left + viewRect.width)
+            ) {
+              const tapX = msg.data.screenX - (window.screenX || 0);
+              if (tapX >= viewRect.left && tapX < viewRect.left + viewRect.width) clientX = tapX;
+            }
             // A page-filling image or table in a two-page spread fills only its
             // column, so the zones are measured on that column; the spread's
             // own center falls on the gutter (#6745).
@@ -399,7 +434,7 @@ export const usePagination = (
             );
             const consumed = eventDispatcher.dispatchSync('iframe-single-click', {
               bookKey,
-              windowX: msg.data.windowX,
+              windowX: clientX,
               windowY: msg.data.windowY,
             });
             if (!consumed) {
@@ -715,7 +750,6 @@ export const usePagination = (
   // Volume-key page-flip interception (mobile only). Acquired only while the
   // setting is on, controls are hidden and TTS is idle; release on re-run/unmount
   // keeps the reference count balanced.
-  const volumeKeysToFlip = !!getViewSettings(bookKey)?.volumeKeysToFlip;
   useEffect(() => {
     if (!appService?.isMobileApp) return;
     if (!volumeKeysToFlip || ttsPlaying || readerControlsOpen) return;

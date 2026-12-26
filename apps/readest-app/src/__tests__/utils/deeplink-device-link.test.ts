@@ -4,10 +4,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { parseDeviceLinkDeepLink } from '@/utils/deeplink';
 
-// A CrossPoint reader's sign-in code is approved on the /link page. A phone
-// browser opening that page is usually not signed in to Readest, and on iOS a
-// social sign-in there finishes in the app (/auth/* is a Universal Link), so
-// the page opens in the app, which is already signed in.
+// Ignore old device links when deciding whether to clip an article.
 describe('parseDeviceLinkDeepLink', () => {
   it('parses the web link the reader’s Readest card opens', () => {
     expect(parseDeviceLinkDeepLink('https://web.readest.com/link?code=RQGF-WDCF')).toEqual({
@@ -37,7 +34,7 @@ describe('parseDeviceLinkDeepLink', () => {
     }
   });
 
-  it('is a Universal Link on iOS, so tapping it opens the app', () => {
+  it('only registers supported reader and clip links on iOS', () => {
     const aasa = JSON.parse(
       readFileSync(
         resolve(__dirname, '../../../public/.well-known/apple-app-site-association'),
@@ -45,6 +42,6 @@ describe('parseDeviceLinkDeepLink', () => {
       ),
     ) as { applinks: { details: { components: { '/': string }[] }[] } };
     const paths = aasa.applinks.details.flatMap((d) => d.components.map((c) => c['/']));
-    expect(paths).toContain('/link');
+    expect(paths).toEqual(['/o/*', '/clip*']);
   });
 });

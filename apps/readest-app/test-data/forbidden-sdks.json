@@ -1,0 +1,9 @@
+[
+  "stripe",
+  "supabase",
+  "posthog",
+  "sentry",
+  "google-auth-library",
+  "@googleapis/androidpublisher",
+  "app-store-server-api"
+]

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { bookDataStoreHooks } from '@/__tests__/helpers/book-data-store-mock';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
@@ -337,3 +338,5 @@ describe('Notebook X-Ray error auto-dismiss', () => {
     expect(useXRayStore.getState().updates['book1']?.error).toBeUndefined();
   });
 });
+
+setFeatureEnabled('xray', true);

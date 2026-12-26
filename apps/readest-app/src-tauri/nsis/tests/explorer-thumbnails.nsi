@@ -41,8 +41,6 @@ Section
     !insertmacro CHECK_EXTENSION ".azw3"
     !insertmacro CHECK_EXTENSION ".kf8"
     !insertmacro CHECK_EXTENSION ".fb2"
-    !insertmacro CHECK_EXTENSION ".cbz"
-    !insertmacro CHECK_EXTENSION ".cbr"
     !insertmacro CHECK_EXTENSION ".pdf"
     !insertmacro ASSERT_VALUE HKCR "Other.Epub\ShellEx\${SHELL_THUMBNAIL_HANDLER}" "" "other-provider" "ProgID provider preserved"
 

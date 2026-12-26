@@ -1,23 +1,27 @@
 package com.readest.native_bridge
 
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.view.View
 
-/**
- * The surface [NativePaperTurn] draws a turn on: the EGL [NativePaperView] on any
- * API level and for two-column spreads, or the API 33+ [NativePaperRuntimeView]
- * for single-column Curl and Page Flip.
- */
+internal fun maxResidentPages(context: Context): Int {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    return if (am?.isLowRamDevice == true) 3 else 5
+}
+
+/** API 33+ uses [NativePaperRuntimeView] for both layouts, with [NativePaperView] as fallback. */
 internal interface PaperSurface {
     /** The view the popup window hosts. */
     val host: View
     var onFailure: ((Exception) -> Unit)?
     val supportsFlip: Boolean
-    /** Draws in the popup's own HWUI frames on the UI thread, so a settle is
-     * paced by Choreographer rather than by presentation acknowledgements. */
     val usesRuntimeShader: Boolean get() = false
+    val drawQueued: Boolean get() = false
 
-    fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, done: (Boolean, List<String>, Exception?) -> Unit)
+    /** Release staging pixels on the upload thread unless the page takes ownership. */
+    fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit = { it.recycle() },
+               done: (Boolean, List<String>, Exception?) -> Unit)
     fun scene(from: String, to: String, forwards: Boolean, mirrored: Boolean,
               p: Float, y: Float, spreadColumns: Int, done: (Exception?) -> Unit)
     fun setFlip(frame: FloatArray?)

@@ -146,84 +146,6 @@ pub struct LockScreenOrientationRequest {
     pub orientation: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Product {
-    pub id: String,
-    pub title: String,
-    pub description: String,
-    pub price: String,
-    pub price_currency_code: Option<String>,
-    pub price_amount_micros: i64,
-    pub product_type: String, // "consumable", "non_consumable", or "subscription"
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Purchase {
-    pub platform: String, // "ios" or "android"
-    pub package_name: Option<String>,
-    pub product_id: String,
-    pub transaction_id: Option<String>,
-    pub original_transaction_id: Option<String>,
-    pub order_id: Option<String>,
-    pub purchase_token: Option<String>,
-    pub purchase_date: String,
-    pub purchase_state: String, // "purchased", "pending", "cancelled", "restored"
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPIsAvailableResponse {
-    pub available: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPInitializeRequest {
-    pub public_key: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPInitializeResponse {
-    pub success: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPFetchProductsRequest {
-    pub product_ids: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPFetchProductsResponse {
-    pub products: Vec<Product>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPPurchaseProductRequest {
-    pub product_id: String,
-    /// Supabase user id, surfaced by StoreKit as the transaction's
-    /// `appAccountToken` so a purchase can be attributed server-side.
-    pub app_account_token: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPPurchaseProductResponse {
-    pub purchase: Option<Purchase>,
-    pub cancelled_purchase: Option<Purchase>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IAPRestorePurchasesResponse {
-    pub purchases: Vec<Purchase>,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSystemColorSchemeResponse {
@@ -413,6 +335,29 @@ pub struct SelectDirectoryResponse {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ListDirectoryFilesRequest {
+    pub uri: String,
+    pub extensions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryFileEntry {
+    pub uri: String,
+    pub name: String,
+    pub relative_dir: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ListDirectoryFilesResponse {
+    pub files: Vec<DirectoryFileEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GetStorefrontRegionCodeResponse {
     pub region_code: Option<String>,
     pub error: Option<String>,
@@ -445,137 +390,6 @@ pub struct GetSyncPassphraseResponse {
     /// means "no entry on this device" — caller should prompt.
     pub passphrase: Option<String>,
     pub error: Option<String>,
-}
-
-/// Args for the mobile URL-clip flow. Mirrors the public `ClipOptions`
-/// struct in `clip_url.rs` so the JS caller can pass the same payload
-/// to both desktop and mobile without branching. The native side honors
-/// `background`/`foreground` for the overlay backdrop and `windowTitle`/
-/// `overlayTitle`/`loadingStatus`/`capturingStatus`/`savedTitle` for the
-/// chrome and progress labels.
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipUrlRequest {
-    pub url: String,
-    #[serde(default)]
-    pub window_title: Option<String>,
-    #[serde(default)]
-    pub overlay_title: Option<String>,
-    #[serde(default)]
-    pub loading_status: Option<String>,
-    #[serde(default)]
-    pub capturing_status: Option<String>,
-    #[serde(default)]
-    pub saved_title: Option<String>,
-    #[serde(default)]
-    pub background: Option<String>,
-    #[serde(default)]
-    pub foreground: Option<String>,
-    /// Interactive mode: show the page with a Cancel/Capture bar instead
-    /// of the opaque overlay so the user can sign in before capturing.
-    #[serde(default)]
-    pub interactive: Option<bool>,
-    #[serde(default)]
-    pub background_capture: Option<bool>,
-    #[serde(default)]
-    pub sign_in_hint: Option<String>,
-    #[serde(default)]
-    pub capture_label: Option<String>,
-    #[serde(default)]
-    pub cancel_label: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipUrlResponse {
-    /// Rendered `document.documentElement.outerHTML` captured from the
-    /// hidden WKWebView / WebView once load+settle completed.
-    pub html: String,
-}
-
-/// Args for the in-app web browser (#5775). Mirrors `WebBrowserOptions`
-/// in `web_browser.rs` plus the absolute `download_dir` Rust resolved from
-/// `app_cache_dir()` so native downloads land inside the fs scope.
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebBrowserRequest {
-    pub url: String,
-    pub download_dir: String,
-    pub capture_script: String,
-    #[serde(default)]
-    pub select_image: Option<bool>,
-    #[serde(default)]
-    pub image_selection_script: String,
-    #[serde(default)]
-    pub background: Option<String>,
-    #[serde(default)]
-    pub foreground: Option<String>,
-    #[serde(default)]
-    pub is_eink: Option<bool>,
-    #[serde(default)]
-    pub labels: HashMap<String, String>,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebBrowserResponse {
-    /// Set when the user tapped [Open] on an imported book in the chrome.
-    #[serde(default)]
-    pub open_book_hash: Option<String>,
-    #[serde(default)]
-    pub page: Option<WebBrowserPage>,
-    #[serde(default)]
-    pub image: Option<WebBrowserImage>,
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct WebBrowserImage {
-    pub url: String,
-    pub page_url: String,
-}
-
-impl WebBrowserImage {
-    /// Selection never transfers page-local data/blob URLs or native schemes.
-    pub fn is_valid(&self) -> bool {
-        [&self.url, &self.page_url].iter().all(|value| {
-            tauri::Url::parse(value).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
-            })
-        })
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct WebBrowserPage {
-    pub url: String,
-    pub html: String,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebBrowserStatusRequest {
-    /// `importing` | `added` | `failed` | `unsupported`
-    pub state: String,
-    pub filename: String,
-    #[serde(default)]
-    pub book_hash: Option<String>,
-}
-
-/// Read (and delete) a page-HTML file the iOS Share Extension captured
-/// from the user's signed-in Safari tab into the App Group container.
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadShareClipHtmlRequest {
-    /// Bare file name inside the App Group `SharedClips/` directory —
-    /// never a path; the native side rejects anything with a separator.
-    pub file_name: String,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadShareClipHtmlResponse {
-    pub html: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -644,45 +458,6 @@ pub struct RefreshEinkScreenResponse {
 #[serde(rename_all = "camelCase")]
 pub struct EinkRefreshSupportedResponse {
     pub supported: bool,
-}
-
-/// `isBoox` is a device-identity check (always available); `rawDrawing` is
-/// true only when this build was compiled against the BOOX Pen SDK (the
-/// `booxPen` Gradle flavor) and the SDK reports it can drive raw drawing on
-/// this device/firmware. JS treats `rawDrawing: false` as "use the generic
-/// pointer backend", regardless of why.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryPenCapabilitiesResponse {
-    pub is_boox: bool,
-    pub raw_drawing: bool,
-}
-
-/// Starts (or restarts) BOOX raw drawing over a region of the webview, in CSS
-/// px. Width and color style the SDK's low-latency preview only; the stored
-/// stroke is drawn by the web canvas.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StartRawDrawingRequest {
-    pub left: f64,
-    pub top: f64,
-    pub width: f64,
-    pub height: f64,
-    pub stroke_width: f64,
-    pub stroke_color: String,
-    pub marker: bool,
-    /// The pen erases: it reports its path but paints nothing.
-    pub erasing: bool,
-    /// Areas over the region, in CSS px, that the pen taps instead.
-    pub excludes: Vec<PenRect>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct PenRect {
-    pub left: f64,
-    pub top: f64,
-    pub width: f64,
-    pub height: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -939,18 +714,6 @@ pub struct ICloudEnsureDownloadedRequest {
 pub struct ICloudEnsureDownloadedResponse {
     /// "ready" | "notFound" | "timeout"
     pub status: String,
-}
-
-/// Native-only cookie exchange for Android, whose Tauri cookie API is unsupported.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebBrowserCookiesRequest {
-    pub url: String,
-    pub set_cookies: Vec<String>,
-}
-#[derive(Debug, Deserialize)]
-pub struct WebBrowserCookiesResponse {
-    pub cookies: String,
 }
 
 /// Android: whether AnkiDroid is installed and Readest may use its provider (#789).

@@ -1,66 +1,11 @@
-// Share Extension for Readest: catches an article URL from any iOS share
-// sheet (Safari, Chrome, third-party browsers), shows a small sheet UI
-// that lets the user pick a target library group, then queues the save
-// into the App Group container and best-effort launches Readest.
-//
-// Safari shares additionally run `GetPageContent.js` inside the page
-// (NSExtensionJavaScriptPreprocessingFile) and deliver the rendered DOM
-// here — captured with the user's session, so login-walled articles come
-// through whole (#5262). The HTML is stashed in the App Group
-// `SharedClips/` directory and referenced from the pending save via
-// `htmlFile`; the host converts it directly instead of re-fetching.
-//
-// Plain text that isn't a single URL (a selection, an AI reply, #6747) is
-// stashed in `SharedClips/` as `.txt` and queued via `textFile`; the host
-// imports it as a TXT book.
-//
-// Two delivery paths to the host app, in order of preference:
-//
-//   1. App Group queue + responder-chain launch.
-//      `AppGroupBridge.appendPendingSave` writes the URL + chosen group
-//      to the shared NSUserDefaults at `group.com.bilingify.readest`.
-//      We then walk the UIResponder chain looking for an object that
-//      responds to `openURL:options:completionHandler:` (UIApplication)
-//      and dispatch via an objc-runtime IMP cast. This is the pattern
-//      Chrome iOS ships in `ios/chrome/common/extension_open_url.mm`
-//      (using NSInvocation there; we use the equivalent IMP-cast trick
-//      since pure Swift can't see NSInvocation). Continues to work on
-//      iOS 26 — the deprecated `openURL:` selector is what breaks
-//      ("BUG IN CLIENT OF UIKIT" + no-op). The modern 3-arg selector is
-//      not directly visible to extensions but the responder chain still
-//      hands UIApplication over for runtime dispatch.
-//
-//   2. App Group queue as standalone fallback.
-//      If the launch trick is ever blocked by Apple, the save still
-//      sits in the queue. The host's `NativeBridgePlugin` drains it on
-//      `applicationDidBecomeActive` so the next time the user opens
-//      Readest manually, the article is ingested.
-//
-// `extensionContext.open(_:)` is intentionally not used — Apple docs
-// scope it to Today widgets only and it returns success=false from
-// Share Extensions on modern iOS regardless of URL scheme.
-
 import ObjectiveC
 import UIKit
 import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
 
-  // Anything larger risks blowing the extension's tight memory budget and
-  // is almost certainly not an article. Falls back to the URL-only save.
-  private static let maxSharedHtmlBytes = 10 * 1024 * 1024
-
   // Single-shot: avoid double-firing if iOS re-presents the extension.
   private var didCompleteOnce = false
-
-  // Page DOM delivered by GetPageContent.js when sharing from Safari.
-  private var capturedHtml: String?
-
-  // What the share sheet handed us: an article URL, or plain text.
-  enum SharedContent {
-    case url(URL, title: String?)
-    case text(String)
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -79,41 +24,19 @@ final class ShareViewController: UIViewController {
     let items = context.inputItems.compactMap { $0 as? NSExtensionItem }
     NSLog("[ReadestShare] inputItems count=\(items.count)")
 
-    // Safari web-page shares deliver the JS-preprocessed DOM; every other
-    // source falls through to the plain URL/text extraction.
-    let pageContent = await firstPageContent(from: items)
-    // `??` takes a non-async autoclosure, so the fallback can't be inlined.
-    let url: URL?
-    if let pageURL = pageContent?.url {
-      url = pageURL
-    } else {
-      url = await firstShareableURL(from: items)
-    }
-    let pageTitle =
-      pageContent?.title
-      ?? items
-      .compactMap { $0.attributedTitle?.string ?? $0.attributedContentText?.string }
-      .first { !$0.isEmpty }
-    let text = url == nil ? await firstSharedText(from: items) : nil
-
+    let text = await firstSharedText(from: items)
     await MainActor.run {
-      if let url = url {
-        self.capturedHtml = pageContent?.html
-        NSLog(
-          "[ReadestShare] presenting picker for URL: %@ (captured HTML: %d chars)",
-          url.absoluteString, pageContent?.html?.count ?? 0)
-        self.presentPicker(content: .url(url, title: pageTitle))
-      } else if let text = text {
+      if let text = text {
         NSLog("[ReadestShare] presenting picker for text (%d chars)", text.count)
-        self.presentPicker(content: .text(text))
+        self.presentPicker(content: text)
       } else {
-        NSLog("[ReadestShare] no URL or text found, cancelling")
+        NSLog("[ReadestShare] no text found, cancelling")
         self.cancelRequest()
       }
     }
   }
 
-  private func presentPicker(content: SharedContent) {
+  private func presentPicker(content: String) {
     let groups = AppGroupBridge.readGroups()
     let options = SaveOptionsViewController(
       content: content,
@@ -122,10 +45,7 @@ final class ShareViewController: UIViewController {
         self?.cancelRequest()
       },
       onSave: { [weak self] selectedGroup in
-        switch content {
-        case .url(let url, _): self?.handleSave(url: url, group: selectedGroup)
-        case .text(let text): self?.handleSave(text: text, group: selectedGroup)
-        }
+        self?.handleSave(text: content, group: selectedGroup)
       }
     )
     let nav = UINavigationController(rootViewController: options)
@@ -143,52 +63,22 @@ final class ShareViewController: UIViewController {
 
   // MARK: - Save / Cancel
 
-  private func handleSave(url: URL, group: AppGroupBridge.LibraryGroup?) {
-    var htmlFile: String?
-    if let html = capturedHtml, !html.isEmpty {
-      htmlFile = AppGroupBridge.writeSharedClip(html, pathExtension: "html")
-    }
-    let save = AppGroupBridge.PendingSave(
-      url: url.absoluteString,
-      groupId: group?.id,
-      groupName: group?.name,
-      addedAt: AppGroupBridge.nowIso8601(),
-      htmlFile: htmlFile,
-      textFile: nil,
-      title: nil
-    )
-    AppGroupBridge.appendPendingSave(save)
-    NSLog(
-      "[ReadestShare] queued save for %@ group=%@ htmlFile=%@",
-      url.absoluteString, group?.name ?? "<none>", htmlFile ?? "<none>")
-
-    if let target = buildTargetURL(scheme: "readest", host: "clip", inner: url) {
-      let opened = openViaResponderChain(target)
-      NSLog("[ReadestShare] responder-chain launch=%@", opened ? "yes" : "no")
-    }
-    completeOnce()
-  }
-
   private func handleSave(text: String, group: AppGroupBridge.LibraryGroup?) {
-    guard let textFile = AppGroupBridge.writeSharedClip(text, pathExtension: "txt") else {
+    guard let textFile = AppGroupBridge.writeSharedText(text) else {
       NSLog("[ReadestShare] could not write shared text, cancelling")
       cancelRequest()
       return
     }
     AppGroupBridge.appendPendingSave(
       AppGroupBridge.PendingSave(
-        url: "",
         groupId: group?.id,
         groupName: group?.name,
         addedAt: AppGroupBridge.nowIso8601(),
-        htmlFile: nil,
         textFile: textFile,
         title: Self.textTitle(text)
       ))
     NSLog("[ReadestShare] queued text save %@ group=%@", textFile, group?.name ?? "<none>")
-    // `readest://clip/` carries no URL: it only wakes the app, which then
-    // drains the queue.
-    if let target = URL(string: "readest://clip/") {
+    if let target = URL(string: "readest://shared-text/") {
       openViaResponderChain(target)
     }
     completeOnce()
@@ -205,66 +95,6 @@ final class ShareViewController: UIViewController {
     guard !didCompleteOnce else { return }
     didCompleteOnce = true
     extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-  }
-
-  // MARK: - Safari page-content extraction (GetPageContent.js results)
-
-  /// Pull the JS-preprocessed page out of a Safari share: a property-list
-  /// attachment whose `NSExtensionJavaScriptPreprocessingResultsKey` dict
-  /// carries `{url, title, html}` as returned by GetPageContent.js. `html`
-  /// is nil when it's missing, empty, or over the size cap — the caller
-  /// still uses the URL and falls back to the in-app clip path.
-  private func firstPageContent(
-    from items: [NSExtensionItem]
-  ) async -> (url: URL, title: String?, html: String?)? {
-    for item in items {
-      guard let attachments = item.attachments else { continue }
-      for attachment in attachments
-      where attachment.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier) {
-        guard
-          let raw = try? await attachment.loadItem(
-            forTypeIdentifier: UTType.propertyList.identifier, options: nil),
-          let plist = raw as? [String: Any],
-          let results = plist[NSExtensionJavaScriptPreprocessingResultsKey] as? [String: Any],
-          let urlString = results["url"] as? String,
-          let url = URL(string: urlString), Self.isHttp(url)
-        else { continue }
-        var html = results["html"] as? String
-        if let candidate = html, candidate.isEmpty || candidate.utf8.count > Self.maxSharedHtmlBytes {
-          NSLog("[ReadestShare] dropping captured HTML (%d bytes)", candidate.utf8.count)
-          html = nil
-        }
-        let title = (results["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return (url, title, html)
-      }
-    }
-    return nil
-  }
-
-  // MARK: - URL extraction
-
-  private func firstShareableURL(from items: [NSExtensionItem]) async -> URL? {
-    for item in items {
-      guard let attachments = item.attachments else { continue }
-      for attachment in attachments {
-        if attachment.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-          if let url = try? await loadURL(from: attachment), Self.isHttp(url) {
-            return url
-          }
-        }
-        // Text counts as a URL only when it is nothing but one; longer
-        // text is imported as text (see `firstSharedText`).
-        if attachment.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-          if let text = try? await loadText(from: attachment),
-            let url = Self.extractHTTPURL(from: text),
-            text.trimmingCharacters(in: .whitespacesAndNewlines) == url.absoluteString
-          {
-            return url
-          }
-        }
-      }
-    }
-    return nil
   }
 
   /// First non-blank plain-text attachment. A `.txt` shared from Files is a
@@ -292,50 +122,12 @@ final class ShareViewController: UIViewController {
     return String((line ?? "").prefix(80))
   }
 
-  private func loadURL(from provider: NSItemProvider) async throws -> URL? {
-    let item = try await provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil)
-    if let url = item as? URL { return url }
-    if let str = item as? String { return URL(string: str) }
-    if let data = item as? Data, let str = String(data: data, encoding: .utf8) {
-      return URL(string: str)
-    }
-    return nil
-  }
-
   private func loadText(from provider: NSItemProvider) async throws -> String? {
     let item = try await provider.loadItem(
       forTypeIdentifier: UTType.plainText.identifier, options: nil)
     if let text = item as? String { return text }
     if let data = item as? Data { return String(data: data, encoding: .utf8) }
     return nil
-  }
-
-  private static func isHttp(_ url: URL) -> Bool {
-    let scheme = url.scheme?.lowercased() ?? ""
-    return scheme == "http" || scheme == "https"
-  }
-
-  private static func extractHTTPURL(from text: String) -> URL? {
-    for token in text.split(whereSeparator: { $0.isWhitespace }) {
-      let s = String(token)
-      if s.hasPrefix("http://") || s.hasPrefix("https://") {
-        if let url = URL(string: s), isHttp(url) { return url }
-      }
-    }
-    return nil
-  }
-
-  // MARK: - Launch trick (Chrome iOS pattern, IMP-cast variant)
-
-  /// Build `<scheme>://<host>?url=<percent-encoded-inner>`. The inner URL
-  /// is encoded against the RFC 3986 unreserved set so every URL-
-  /// significant character (`?`, `&`, `=`, `:`, `/`, `#`) is escaped and
-  /// the outer parser sees exactly one `?` and one `=`.
-  private func buildTargetURL(scheme: String, host: String, inner: URL) -> URL? {
-    let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-    guard let encoded = inner.absoluteString.addingPercentEncoding(withAllowedCharacters: unreserved)
-    else { return nil }
-    return URL(string: "\(scheme)://\(host)?url=\(encoded)")
   }
 
   /// Walk the responder chain to find a responder that implements
@@ -378,11 +170,11 @@ final class ShareViewController: UIViewController {
 
 // MARK: - SaveOptionsViewController
 
-/// URL preview row + per-group radio list, with Cancel and "Save"
+/// Text preview row + per-group radio list, with Cancel and "Save"
 /// in the nav bar. Mirrors the Zotero / Pocket save UX.
 private final class SaveOptionsViewController: UITableViewController {
 
-  private let content: ShareViewController.SharedContent
+  private let content: String
   private let groups: [AppGroupBridge.LibraryGroup]
   // nil means "Default" (no group). Initial selection: nil.
   private var selectedGroupId: String?
@@ -390,7 +182,7 @@ private final class SaveOptionsViewController: UITableViewController {
   private let onSave: (AppGroupBridge.LibraryGroup?) -> Void
 
   init(
-    content: ShareViewController.SharedContent,
+    content: String,
     groups: [AppGroupBridge.LibraryGroup],
     onCancel: @escaping () -> Void,
     onSave: @escaping (AppGroupBridge.LibraryGroup?) -> Void
@@ -416,7 +208,7 @@ private final class SaveOptionsViewController: UITableViewController {
       barButtonSystemItem: .cancel, target: self, action: #selector(cancelTapped))
     navigationItem.rightBarButtonItem = UIBarButtonItem(
       barButtonSystemItem: .save, target: self, action: #selector(saveTapped))
-    tableView.register(URLPreviewCell.self, forCellReuseIdentifier: URLPreviewCell.reuseId)
+    tableView.register(TextPreviewCell.self, forCellReuseIdentifier: TextPreviewCell.reuseId)
     tableView.register(UITableViewCell.self, forCellReuseIdentifier: "groupCell")
   }
 
@@ -446,12 +238,9 @@ private final class SaveOptionsViewController: UITableViewController {
   {
     if indexPath.section == 0 {
       let cell =
-        tableView.dequeueReusableCell(withIdentifier: URLPreviewCell.reuseId, for: indexPath)
-        as! URLPreviewCell
-      switch content {
-      case .url(let url, let title): cell.configure(url: url, pageTitle: title)
-      case .text(let text): cell.configure(text: text)
-      }
+        tableView.dequeueReusableCell(withIdentifier: TextPreviewCell.reuseId, for: indexPath)
+        as! TextPreviewCell
+      cell.configure(text: content)
       cell.selectionStyle = .none
       return cell
     }
@@ -482,15 +271,14 @@ private final class SaveOptionsViewController: UITableViewController {
   }
 }
 
-// MARK: - URLPreviewCell
+// MARK: - TextPreviewCell
 
-private final class URLPreviewCell: UITableViewCell {
-  static let reuseId = "URLPreviewCell"
+private final class TextPreviewCell: UITableViewCell {
+  static let reuseId = "TextPreviewCell"
 
   private let iconView = UIImageView()
   private let titleLabel = UILabel()
   private let hostLabel = UILabel()
-  private var faviconTask: URLSessionDataTask?
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: .default, reuseIdentifier: reuseIdentifier)
@@ -534,21 +322,6 @@ private final class URLPreviewCell: UITableViewCell {
     fatalError("init(coder:) has not been implemented")
   }
 
-  override func prepareForReuse() {
-    super.prepareForReuse()
-    faviconTask?.cancel()
-    faviconTask = nil
-    iconView.image = UIImage(systemName: "doc.text")
-    iconView.tintColor = .secondaryLabel
-  }
-
-  func configure(url: URL, pageTitle: String?) {
-    let host = url.host ?? url.absoluteString
-    titleLabel.text = pageTitle?.isEmpty == false ? pageTitle : url.absoluteString
-    hostLabel.text = host
-    loadFavicon(for: url)
-  }
-
   /// Shared text: its first line as the title, the start of the rest below.
   func configure(text: String) {
     let title = ShareViewController.textTitle(text)
@@ -556,32 +329,5 @@ private final class URLPreviewCell: UITableViewCell {
     let rest = text.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst(title.count)
     hostLabel.text = rest.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     iconView.image = UIImage(systemName: "doc.plaintext")
-  }
-
-  /// Best-effort favicon at `https://<host>/favicon.ico` with a 2s
-  /// timeout. On any failure we keep the placeholder — never blocking
-  /// the user's save action on a network round-trip.
-  private func loadFavicon(for url: URL) {
-    guard let host = url.host, var components = URLComponents(string: "https://\(host)") else {
-      return
-    }
-    components.path = "/favicon.ico"
-    guard let iconURL = components.url else { return }
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 2
-    let session = URLSession(configuration: config)
-    let task = session.dataTask(with: iconURL) { [weak self] data, response, _ in
-      guard let data = data,
-        let http = response as? HTTPURLResponse,
-        (200..<300).contains(http.statusCode),
-        let image = UIImage(data: data)
-      else { return }
-      DispatchQueue.main.async {
-        self?.iconView.image = image
-        self?.iconView.tintColor = nil
-      }
-    }
-    task.resume()
-    faviconTask = task
   }
 }

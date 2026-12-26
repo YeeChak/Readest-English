@@ -22,14 +22,13 @@ const saveSettings = vi.fn<(settings: SystemSettings) => Promise<void>>();
 const envConfig = { getAppService: async () => ({ loadSettings, saveSettings }) };
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({ envConfig }) }));
 // Each build is a new provider holding whichever account's tokens it loaded.
-vi.mock('@/services/sync/providers/dropbox/buildDropboxProvider', () => ({
-  buildDropboxProvider: vi.fn(async () => ({ rootPath: '/' })),
+vi.mock('@/services/sync/providers/onedrive/buildOneDriveProvider', () => ({
+  buildOneDriveProvider: vi.fn(async () => ({ rootPath: '/' })),
 }));
 
 import { DEFAULT_SYSTEM_SETTINGS } from '@/services/constants';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
 import { useSettingsStore } from '@/store/settingsStore';
-import { useABSServerStore } from '@/store/absServerStore';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { useCustomOPDSStore } from '@/store/customOPDSStore';
@@ -46,7 +45,6 @@ const reloads = {
   fonts: vi.fn(async () => {}),
   textures: vi.fn(async () => {}),
   opds: vi.fn(async () => {}),
-  abs: vi.fn(async () => {}),
   translators: vi.fn(async () => {}),
   tts: vi.fn(async () => {}),
 };
@@ -57,7 +55,6 @@ const readerWindow = {
   libraryColumns: 3,
   openBookInNewWindow: true,
   dictionarySettings: { providerOrder: ['builtin'] },
-  kosync: { serverUrl: '', username: '' },
   opdsCatalogs: [],
   lastOpenBooks: ['book-in-this-window'],
   alwaysOnTop: false,
@@ -74,7 +71,6 @@ const onDisk = {
   libraryColumns: 5,
   openBookInNewWindow: false,
   dictionarySettings: { providerOrder: ['wiktionary', 'builtin'] },
-  kosync: { serverUrl: 'https://sync.example.com', username: 'reader' },
   opdsCatalogs: [{ id: 'catalog', name: 'Catalog', url: 'https://opds.example.com' }],
   lastOpenBooks: ['book-in-another-window'],
   alwaysOnTop: true,
@@ -106,7 +102,6 @@ describe('useSettingsSync (#8532)', () => {
     useCustomFontStore.setState({ loadCustomFonts: reloads.fonts });
     useCustomTextureStore.setState({ loadCustomTextures: reloads.textures });
     useCustomOPDSStore.setState({ loadCustomOPDSCatalogs: reloads.opds });
-    useABSServerStore.setState({ loadABSServers: reloads.abs });
     useCustomTranslatorStore.setState({ loadCustomTranslators: reloads.translators });
     useCustomTTSStore.setState({ loadCustomTTSServices: reloads.tts });
   });
@@ -119,7 +114,6 @@ describe('useSettingsSync (#8532)', () => {
     const { settings } = useSettingsStore.getState();
     expect(settings.openBookInNewWindow).toBe(false);
     expect(settings.dictionarySettings).toEqual(onDisk.dictionarySettings);
-    expect(settings.kosync).toEqual(onDisk.kosync);
     expect(settings.opdsCatalogs).toEqual(onDisk.opdsCatalogs);
     expect(settings.readwise.accessToken).toBe('token');
     expect(settings.webdav.serverUrl).toBe('https://dav.example.com');
@@ -195,7 +189,6 @@ describe('useSettingsSync (#8532)', () => {
       customFonts: [{ id: 'font' }],
       customTextures: [{ id: 'texture' }],
       opdsCatalogs: [{ id: 'catalog' }],
-      absServers: [{ id: 'server' }],
       customTranslators: [{ id: 'translator' }],
       translationPrompts: [{ id: 'prompt' }],
       customTTSServices: [{ id: 'voice' }],
@@ -260,22 +253,24 @@ describe('useSettingsSync (#8532)', () => {
 
   test("drops this window's cached providers when another window switches one", async () => {
     // Disconnect and Connect in another window clear only that window's cache.
-    const before = await createFileSyncProvider('dropbox', {});
-    expect(await createFileSyncProvider('dropbox', {})).toBe(before);
+    const before = await createFileSyncProvider('onedrive', {});
+    expect(await createFileSyncProvider('onedrive', {})).toBe(before);
     renderHook(() => useSettingsSync());
 
     await receive();
     await waitFor(() => expect(useSettingsStore.getState().settings.libraryColumns).toBe(5));
-    expect(await createFileSyncProvider('dropbox', {})).toBe(before);
+    expect(await createFileSyncProvider('onedrive', {})).toBe(before);
 
     await receive({
       cloudSyncProviders: {
         webdav: { enabled: true },
         googleDrive: { enabled: false },
-        dropbox: { enabled: true },
+        onedrive: { enabled: true },
       },
     });
-    await waitFor(async () => expect(await createFileSyncProvider('dropbox', {})).not.toBe(before));
+    await waitFor(async () =>
+      expect(await createFileSyncProvider('onedrive', {})).not.toBe(before),
+    );
   });
 
   test('ignores a broadcast before this window has loaded its settings', async () => {

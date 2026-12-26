@@ -101,24 +101,25 @@ describe('library book titles', () => {
     // loaded), so a line is placed by its middle.
     const middle = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
 
-    if (width < 640) expect(heading.scrollHeight).toBeGreaterThan(heading.clientHeight);
-    else expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+    expect(heading.scrollHeight).toBeGreaterThan(heading.clientHeight);
+    expect(heading.clientHeight).toBeCloseTo(
+      2 * parseFloat(getComputedStyle(heading).lineHeight),
+      0,
+    );
     expect(first.getBoundingClientRect().left).toBeGreaterThanOrEqual(box.left - 0.5);
     expect(first.getBoundingClientRect().right).toBeLessThanOrEqual(box.right + 0.5);
     expect(middle(first.getBoundingClientRect())).toBeGreaterThan(box.top);
     expect(middle(first.getBoundingClientRect())).toBeLessThan(
       box.top + parseFloat(getComputedStyle(heading).lineHeight),
     );
-    if (width < 640) {
-      // The cut second line starts at the title's own start, so its ellipsis
-      // has room at its end. Pushed against the other side, Blink clipped it.
-      const text = document.createRange();
-      text.selectNodeContents(heading);
-      const lines = [...text.getClientRects()].filter((line) => middle(line) < box.bottom);
-      const second = lines[lines.length - 1]!;
-      if (dir === 'rtl') expect(second.left).toBeCloseTo(box.left, 0);
-      else expect(second.right).toBeCloseTo(box.right, 0);
-    }
+    // The cut second line starts at the title's own start, so its ellipsis
+    // has room at its end. Pushed against the other side, Blink clipped it.
+    const text = document.createRange();
+    text.selectNodeContents(heading);
+    const lines = [...text.getClientRects()].filter((line) => middle(line) < box.bottom);
+    const second = lines[lines.length - 1]!;
+    if (dir === 'rtl') expect(second.left).toBeCloseTo(box.left, 0);
+    else expect(second.right).toBeCloseTo(box.right, 0);
   });
 
   // ...but still lines up with the UI, as every other title does.
@@ -137,12 +138,15 @@ describe('library book titles', () => {
     expect(text.getBoundingClientRect()[side]).toBeCloseTo(box[side], 0);
   });
 
-  it('keeps titles to one line in a wide grid', async () => {
+  it('gives a long title two lines in a wide grid without widening the cell', async () => {
     await page.viewport(1024, 768);
     const heading = renderTitle(book.title, 160, 'grid');
 
-    expect(heading.clientHeight).toBeCloseTo(parseFloat(getComputedStyle(heading).lineHeight), 0);
-    expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+    expect(heading.clientHeight).toBeCloseTo(
+      2 * parseFloat(getComputedStyle(heading).lineHeight),
+      0,
+    );
+    expect(heading.scrollWidth).toBeLessThanOrEqual(160);
   });
 
   // "This Side of Paradise" and "A Room of One's Own" were cut after one line

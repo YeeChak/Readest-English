@@ -40,7 +40,6 @@ interface LibraryHeaderProps {
   onImportBooksFromFiles: () => void;
   onImportPastedText?: () => void;
   onImportBooksFromDirectory?: () => void;
-  onImportFromWebBrowser?: () => void;
   onImportBookFromNovelUrl?: () => void;
   onOpenCatalogManager: () => void;
   onOpenFeeds: () => void;
@@ -63,7 +62,6 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
   onImportBooksFromFiles,
   onImportPastedText,
   onImportBooksFromDirectory,
-  onImportFromWebBrowser,
   onImportBookFromNovelUrl,
   onOpenCatalogManager,
   onOpenFeeds,
@@ -166,10 +164,13 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
           : {}),
       }}
     >
-      <div className='flex w-full items-center justify-between space-x-6 max-[361px]:space-x-2 sm:space-x-12'>
+      <div className='flex w-full items-center justify-between gap-6 max-[361px]:gap-2'>
+        <h1 className='hidden max-w-[20%] shrink-0 truncate ps-4 text-xl font-semibold md:block'>
+          {_('Library')}
+        </h1>
         <div
           ref={searchRef}
-          className='exclude-title-bar-mousedown relative flex w-full items-center ps-4'
+          className='exclude-title-bar-mousedown relative flex min-w-0 flex-1 items-center ps-4 md:max-w-3xl md:ps-0'
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setHistoryOpen(false);
           }}
@@ -182,7 +183,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
             }
           }}
         >
-          <div className='relative flex h-9 w-full items-center sm:h-7'>
+          <div className='relative flex h-9 w-full items-center'>
             {/* The icon doubles as the mode indicator and toggle: magnifier
                 for book search, full-text glyph for content search. */}
             <div className='absolute inset-y-0 start-0 z-10 flex items-center'>
@@ -245,7 +246,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
               onChange={handleSearchChange}
               spellCheck='false'
               className={clsx(
-                'window-drag-input search-input input h-9 w-full rounded-full ps-10 sm:h-7',
+                'window-drag-input search-input input h-9 w-full rounded-full ps-10 library-search',
                 searchTarget === 'text'
                   ? 'pe-20'
                   : searchQuery
@@ -253,9 +254,9 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                     : isPhone
                       ? 'pe-30'
                       : 'pe-32',
-                'bg-base-300/45 border-0',
-                'font-sans text-sm font-light',
-                'placeholder:text-base-content/50 truncate',
+                'border border-base-content/10 bg-base-100/80',
+                'font-sans text-sm font-normal',
+                'placeholder:text-base-content/65 truncate',
                 'focus:outline-hidden focus:ring-0',
               )}
             />
@@ -323,7 +324,6 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
                     onImportBooksFromFiles={onImportBooksFromFiles}
                     onImportPastedText={onImportPastedText}
                     onImportBooksFromDirectory={onImportBooksFromDirectory}
-                    onImportFromWebBrowser={onImportFromWebBrowser}
                     onImportBookFromNovelUrl={onImportBookFromNovelUrl}
                     onOpenCatalogManager={onOpenCatalogManager}
                     onOpenFeeds={onOpenFeeds}
@@ -353,7 +353,7 @@ const LibraryHeader: React.FC<LibraryHeaderProps> = ({
               id={historyId}
               role='region'
               aria-label={_('Search history')}
-              className='settings-content absolute start-4 end-0 top-full z-20 mt-2'
+              className='settings-content absolute start-4 md:start-0 end-0 top-full z-20 mt-2'
               // Keep focus in the field: WebKit doesn't focus a pressed button,
               // so the field's blur would close the history before the click (#8494).
               onMouseDown={(event) => event.preventDefault()}

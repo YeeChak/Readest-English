@@ -10,7 +10,6 @@ import {
 } from '@/types/book';
 import { SUPPORTED_LANGS } from '@/services/constants';
 import { getLocale, getUserLang, makeSafeFilename } from './misc';
-import { getStorageType } from './storage';
 import { getDirFromLanguage } from './rtl';
 import { code6392to6391, isValidLang, normalizedLangCode } from './lang';
 import { md5 } from './md5';
@@ -66,16 +65,6 @@ export const getLibraryFilename = () => {
 };
 export const getLibraryBackupFilename = () => {
   return 'library_backup.json';
-};
-export const getRemoteBookFilename = (book: Book) => {
-  // S3 storage: https://docs.aws.amazon.com/zh_cn/AmazonS3/latest/userguide/object-keys.html
-  if (getStorageType() === 'r2') {
-    return `${book.hash}/${makeSafeFilename(book.sourceTitle || book.title)}.${EXTS[book.format]}`;
-  } else if (getStorageType() === 's3') {
-    return `${book.hash}/${book.hash}.${EXTS[book.format]}`;
-  } else {
-    return '';
-  }
 };
 export const getLocalBookFilename = (book: Book) => {
   return `${book.hash}/${makeSafeFilename(book.sourceTitle || book.title)}.${EXTS[book.format]}`;
@@ -335,17 +324,7 @@ export interface BookGroupFields {
 }
 
 /**
- * Field-level last-writer-wins for group membership (issue #5911), the client
- * mirror of `resolveGroupMerge` in `pages/api/sync.ts`. Shared by the native
- * cloud merge (`useBooksSync`) and the third-party file-sync merge
- * (`services/sync/file/merge.ts`) so both backends resolve a group the same way.
- *
- * Group membership used to ride the row's `updatedAt`, which is stamped by
- * operations that have nothing to do with grouping — above all
- * `cloudService.uploadBook`, which bumps it on every UPLOAD. A peer holding a
- * never-grouped copy of a row could therefore win whole-row LWW and erase the
- * group, and the emptied row then propagated to every other device.
- *
+ * Resolve group membership separately so a newer file upload cannot undo a grouping edit.
  * Resolution, in order:
  *   1. Different stamps → the newer stamp wins. This is what makes a real
  *      grouping edit — including a removal — propagate regardless of who won

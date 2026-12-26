@@ -11,7 +11,6 @@ import {
   BsFiletypeWoff,
   BsFiletypeXml,
 } from 'react-icons/bs';
-import { LuBookImage } from 'react-icons/lu';
 import { MdInsertDriveFile } from 'react-icons/md';
 import React from 'react';
 import { SUPPORTED_BOOK_EXTS } from '@/services/constants';
@@ -112,8 +111,6 @@ export const getEntryIcon = (filename: string): React.ComponentType<{ className?
     case 'fb2':
     case 'fbz':
       return BsFiletypeXml;
-    case 'cbz':
-      return LuBookImage;
     case 'epub':
     case 'mobi':
     case 'azw':

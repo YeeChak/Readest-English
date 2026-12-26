@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,6 +29,7 @@ vi.mock('@/store/readerStore', () => ({
 }));
 
 beforeEach(() => {
+  setFeatureEnabled('xray', false);
   h.aiEnabled = false;
   h.tools = [];
 });
@@ -54,6 +56,7 @@ describe('NotebookTabNavigation design regression', () => {
 
   // With the X-Ray only on the toolbar, its tab stayed until another tab was opened.
   it('keeps the X-Ray tab while the X-Ray tool is on the toolbar', () => {
+    setFeatureEnabled('xray', true);
     h.tools = ['copy', 'xray'];
     render(<NotebookTabNavigation activeTab='notes' onTabChange={vi.fn()} />);
 

@@ -1,7 +1,7 @@
 /**
  * An indeterminate `.progress` (no value yet, e.g. ShareLanding before the
- * first byte arrives) carries daisyUI's stripe, swept along the track by a
- * five-second animation. On e-ink the sweep only smears, and a stripe held
+ * first byte arrives) carries daisyUI's band, swept along the track by a
+ * five-second animation. On e-ink the sweep only smears, and a band held
  * still sits at the left edge, where it reads as a fill stuck near 0%. So on
  * e-ink the bar shows its bare track until it has a value.
  *
@@ -26,13 +26,13 @@ const measure = (eink: boolean) => {
 };
 
 describe('indeterminate progress bar on e-ink', () => {
-  it('sweeps the stripe off e-ink', () => {
+  it('sweeps the band off e-ink', () => {
     const { indeterminate } = measure(false);
     expect(indeterminate.backgroundImage).toContain('linear-gradient');
     expect(indeterminate.animationName).toBe('progress');
   });
 
-  it('shows the bare track on e-ink: no stripe, no sweep', () => {
+  it('shows the bare track on e-ink: no band, no sweep', () => {
     const { indeterminate } = measure(true);
     expect(indeterminate.backgroundImage).toBe('none');
     expect(indeterminate.animationName).toBe('none');

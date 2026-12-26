@@ -101,6 +101,60 @@ describe('paginator starts sections and page breaks on a new spread (browser)', 
     return el;
   };
 
+  it('moves one magnifier between sections in the same spread', async () => {
+    // Wait for the second section's layout, including its deferred preload.
+    const el = await openAt(
+      {
+        sections: ['left', 'right'].map((side) =>
+          makeSection(
+            `<p style="padding:120px 80px"><span id="one">${side}</span> text <span id="two">again</span></p>`,
+          ),
+        ),
+      },
+      1,
+    );
+    expect(el.columnCount).toBe(2);
+    const docs = el.getContents();
+    const left = docs.find((c) => c.index === 0)!.doc;
+    const right = docs.find((c) => c.index === 1)!.doc;
+    const options = {
+      isVertical: false,
+      color: 'gold',
+      gap: 22,
+      margin: 8,
+      radius: 28,
+      magnification: 1.1,
+    };
+    const drag = (doc: Document, id: string) => {
+      const frame = doc.defaultView!.frameElement!.getBoundingClientRect();
+      const r = doc.body.querySelector('#' + id)!.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.bottom - 1;
+      el.showLoupe!(frame.left + x, frame.top + y, options);
+      const lens = doc.querySelector('[data-readest-loupe]');
+      expect(lens).toBeTruthy();
+      const box = lens!.getBoundingClientRect();
+      const word = lens!.querySelector('#' + id)!.getBoundingClientRect();
+      expect(Math.abs(box.left + box.width / 2 - x)).toBeLessThan(3);
+      expect(Math.abs(word.left + word.width / 2 - x)).toBeLessThan(5);
+      expect(Math.abs(word.top + word.height / 2 - box.top - box.height / 2)).toBeLessThan(5);
+      return lens;
+    };
+    const first = drag(right, 'one');
+    const frame = right.defaultView!.frameElement!.getBoundingClientRect();
+    el.showLoupe!(frame.left + 10, frame.top + 10, options);
+    expect(first!.checkVisibility({ visibilityProperty: true })).toBe(false);
+    expect(drag(right, 'two')).toBe(first);
+    expect(first!.checkVisibility({ visibilityProperty: true })).toBe(true);
+    drag(left, 'one');
+    expect(first!.isConnected).toBe(false);
+    el.hideLoupe!();
+    expect(left.querySelector('[data-readest-loupe]')).toBeNull();
+    drag(right, 'two');
+    el.showLoupe!(-1, -1, options);
+    expect(right.querySelector('[data-readest-loupe]')).toBeNull();
+  });
+
   const container = (el: Renderer) =>
     (el as unknown as HTMLElement).shadowRoot!.querySelector('#container') as HTMLElement;
 

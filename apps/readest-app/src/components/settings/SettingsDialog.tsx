@@ -11,7 +11,7 @@ import { VscSymbolColor } from 'react-icons/vsc';
 import { PiDotsThreeVerticalBold, PiRobot, PiSpeakerHigh } from 'react-icons/pi';
 import { LiaHandPointerSolid } from 'react-icons/lia';
 import { IoAccessibilityOutline } from 'react-icons/io5';
-import { MdArrowBackIosNew, MdChevronRight, MdClose } from 'react-icons/md';
+import { MdArrowBackIosNew, MdChevronRight, MdClose, MdExpandMore } from 'react-icons/md';
 import { FiSearch } from 'react-icons/fi';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { getCommandPaletteShortcut } from '@/services/environment';
@@ -72,8 +72,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
   const [isRtl] = useState(() => getDirFromUILanguage() === 'rtl');
   const tabsRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [showAllTabLabels, setShowAllTabLabels] = useState(false);
-  const [canScrollTabsForward, setCanScrollTabsForward] = useState(false);
+  const [scrollDirection, setScrollDirection] = useState<1 | -1 | null>(null);
   const {
     setFontPanelView,
     setSettingsDialogOpen,
@@ -124,7 +123,6 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       tab: 'AI',
       icon: PiRobot,
       label: _('AI Assistant'),
-      disabled: process.env.NODE_ENV === 'production',
     },
     {
       tab: 'TTS',
@@ -379,68 +377,63 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
 
   useEffect(() => {
     setFontPanelView('main-fonts');
-
-    const container = tabsRef.current;
-    if (!container) return;
-
-    const checkButtonWidths = () => {
-      const threshold = (container.clientWidth - 64) / tabConfig.filter((t) => !t.disabled).length;
-      const hideLabel = Array.from(container.querySelectorAll('button')).some((button) => {
-        const labelSpan = button.querySelector('span');
-        const labelText = labelSpan?.textContent || '';
-        const clone = button.cloneNode(true) as HTMLButtonElement;
-        clone.style.position = 'absolute';
-        clone.style.visibility = 'hidden';
-        clone.style.width = 'auto';
-        const cloneSpan = clone.querySelector('span');
-        if (cloneSpan) {
-          cloneSpan.classList.remove('hidden');
-          cloneSpan.textContent = labelText;
-        }
-        document.body.appendChild(clone);
-        const fullWidth = clone.scrollWidth;
-        document.body.removeChild(clone);
-        return fullWidth > threshold;
-      });
-      setShowAllTabLabels(!hideLabel);
-    };
-
-    // |scrollLeft| (Math.abs) handles RTL, where modern browsers use 0 → -max
-    // for scrolling toward the visual-leading end of the strip.
-    const updateScrollState = () => {
-      const overflow = container.scrollWidth - container.clientWidth;
-      const scrolled = Math.abs(container.scrollLeft);
-      setCanScrollTabsForward(overflow > 1 && scrolled < overflow - 1);
-    };
-
-    const recompute = () => {
-      checkButtonWidths();
-      updateScrollState();
-    };
-
-    recompute();
-
-    const resizeObserver = new ResizeObserver(recompute);
-    resizeObserver.observe(container);
-    const mutationObserver = new MutationObserver(recompute);
-    mutationObserver.observe(container, {
-      subtree: true,
-      characterData: true,
-    });
-    container.addEventListener('scroll', updateScrollState, { passive: true });
-
-    return () => {
-      resizeObserver.disconnect();
-      mutationObserver.disconnect();
-      container.removeEventListener('scroll', updateScrollState);
-    };
   }, [setFontPanelView]);
 
-  const handleScrollTabsForward = () => {
+  // Keep the current item visible after a deep link or window resize.
+  useLayoutEffect(() => {
     const container = tabsRef.current;
     if (!container) return;
-    const amount = container.clientWidth * 0.7;
-    container.scrollBy({ left: isRtl ? -amount : amount, behavior: 'smooth' });
+    const active = container.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    const updateScrollState = () => {
+      const overflow = container.scrollWidth - container.clientWidth;
+      const remaining = overflow - Math.abs(container.scrollLeft);
+      // Removing the button at the end would resize the strip and reveal the active item again.
+      setScrollDirection(overflow <= 1 ? null : remaining > 1 ? 1 : -1);
+    };
+    const reveal = () => {
+      active?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+      updateScrollState();
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(container);
+    container.addEventListener('scroll', updateScrollState, { passive: true });
+    return () => {
+      observer.disconnect();
+      container.removeEventListener('scroll', updateScrollState);
+    };
+  }, [activePanel]);
+
+  const navigatePanels = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const tabs = Array.from(event.currentTarget.querySelectorAll('button'));
+    if (!(event.target instanceof HTMLButtonElement)) return;
+    const current = tabs.indexOf(event.target);
+    if (current < 0) return;
+    const vertical = getComputedStyle(event.currentTarget).flexDirection === 'column';
+    const next = vertical ? 'ArrowDown' : isRtl ? 'ArrowLeft' : 'ArrowRight';
+    const prev = vertical ? 'ArrowUp' : isRtl ? 'ArrowRight' : 'ArrowLeft';
+    const target =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? tabs.length - 1
+          : event.key === next
+            ? (current + 1) % tabs.length
+            : event.key === prev
+              ? (current + tabs.length - 1) % tabs.length
+              : -1;
+    if (target < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tabs[target]?.focus();
+  };
+
+  const handleScrollTabs = () => {
+    const container = tabsRef.current;
+    if (!container || !scrollDirection) return;
+    const amount = scrollDirection === 1 ? container.clientWidth * 0.7 : -container.scrollWidth;
+    container.scrollBy({ left: isRtl ? -amount : amount });
   };
 
   const currentPanel = tabConfig.find((tab) => tab.tab === activePanel);
@@ -488,25 +481,24 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       onClose={handleClose}
       // Back steps out of a sub-page before it closes the dialog.
       onBack={handleBack}
-      // Settings sits in the overlay z-index scale (see ModalPortal.tsx) above
-      // the RSVP immersive overlay (z-100) so dictionary management opened from
-      // inside RSVP shows on top instead of behind it (#3235), and below the
+      // Settings sits in the overlay z-index scale (see ModalPortal.tsx) below the
       // modal layer (z-120) so a modal opened from inside Settings (e.g. Add
       // OPDS Catalog) renders on top. !important beats the Dialog's hardcoded z-50.
       className='modal-open z-[110]!'
       bgClassName={bookKey ? 'sm:bg-black/20!' : 'sm:bg-black/50!'}
       boxClassName={clsx(
-        'sm:min-w-[520px] overflow-hidden not-eink:bg-base-200',
+        'preferences-window sm:min-w-[520px] overflow-hidden not-eink:bg-base-200',
         appService?.isMobile && 'sm:max-w-[90%] sm:w-3/4',
       )}
+      contentClassName='preferences-body'
       snapHeight={appService?.isMobile ? 0.7 : undefined}
       // Settings panels can be tall (Layout / Color especially); native
       // scrollbars vanish on Android/iOS webviews, so use OverlayScrollbars
       // to keep a visible, theme-aware track on every platform.
       useOverlayScroll
       header={
-        <div className='flex w-full flex-col items-center'>
-          <div className='-mt-2 flex w-full items-center justify-center pb-2 sm:hidden'>
+        <div className='preferences-head flex w-full flex-col items-center'>
+          <div className='-mt-2 relative flex w-full items-center justify-center pb-2 sm:hidden'>
             <button
               tabIndex={-1}
               aria-label={_('Back')}
@@ -519,18 +511,38 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
             >
               <MdArrowBackIosNew className='rtl:-scale-x-100' />
             </button>
-            <div className='tab-title flex text-base font-semibold'>
-              {currentPanel?.label || ''}
+            <div className='preferences-picker relative flex min-h-10 max-w-[45%] items-center gap-1 rounded-lg px-1'>
+              <span aria-hidden='true' className='tab-title truncate text-base font-semibold'>
+                {currentPanel?.label}
+              </span>
+              <MdExpandMore className='shrink-0' aria-hidden='true' />
+              <select
+                aria-label={_('Settings Panels')}
+                className='absolute inset-0 h-full w-full cursor-pointer opacity-0'
+                value={activePanel}
+                onChange={(event) => handleSetActivePanel(event.target.value as SettingsPanelType)}
+              >
+                {tabConfig
+                  .filter((t) => !t.disabled)
+                  .map(({ tab, label }) => (
+                    <option key={tab} value={tab}>
+                      {label}
+                    </option>
+                  ))}
+              </select>
             </div>
-            <div className='absolute end-3'>{windowControls}</div>
+            <div className='absolute end-0'>{windowControls}</div>
           </div>
-          <div className='flex w-full flex-row items-center justify-between'>
+          <div className='preferences-nav flex w-full flex-row items-center justify-between'>
+            <div className='preferences-caption hidden'>{_('Settings')}</div>
             <div
               ref={tabsRef}
+              // Dialog stops bubbling key events before React's delegated listener.
+              onKeyDownCapture={navigatePanels}
               role='group'
               aria-label={_('Settings Panels') + ' - ' + (currentPanel?.label || '')}
               className={clsx(
-                'dialog-tabs ms-1 flex h-10 w-full items-center gap-1 overflow-x-auto sm:ms-0',
+                'dialog-tabs ms-1 flex h-11 min-w-0 w-full items-center gap-1 overflow-x-auto sm:ms-0',
               )}
               style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
             >
@@ -540,39 +552,40 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
                   <button
                     key={tab}
                     data-tab={tab}
-                    tabIndex={0}
+                    aria-label={label}
+                    aria-pressed={activePanel === tab}
                     title={label}
                     className={clsx(
-                      'btn btn-ghost text-base-content btn-sm gap-1 px-2 max-[350px]:px-1',
+                      'btn btn-ghost text-base-content btn-sm shrink-0 gap-1.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10 px-2 max-[350px]:px-1',
                       activePanel === tab ? 'btn-active eink-bordered' : '',
                     )}
                     onClick={() => handleSetActivePanel(tab)}
                   >
                     <Icon className='me-0' />
-                    <span
-                      className={clsx(
-                        window.innerWidth < 640 && 'hidden',
-                        !(showAllTabLabels || activePanel === tab) && 'hidden',
-                      )}
-                    >
+                    <span className={clsx('truncate', activePanel !== tab && 'sm:hidden')}>
                       {label}
                     </span>
                   </button>
                 ))}
             </div>
-            {canScrollTabsForward && (
+            {scrollDirection && (
               <button
                 type='button'
-                onClick={handleScrollTabsForward}
+                onClick={handleScrollTabs}
                 aria-label={_('Scroll tabs')}
                 title={_('Scroll tabs')}
                 tabIndex={-1}
-                className='btn btn-ghost btn-circle flex h-8 min-h-8 w-8 shrink-0 items-center justify-center p-0'
+                className='preferences-next btn btn-ghost btn-circle flex h-8 min-h-8 w-8 shrink-0 items-center justify-center p-0'
               >
-                <MdChevronRight className='rtl:-scale-x-100' />
+                <MdChevronRight
+                  className={clsx('rtl:-scale-x-100', scrollDirection === -1 && 'rotate-180')}
+                />
               </button>
             )}
-            <div className='hidden sm:flex'>{windowControls}</div>
+            <div className='preferences-actions hidden sm:flex'>
+              <span className='preferences-section hidden truncate'>{currentPanel?.label}</span>
+              {windowControls}
+            </div>
           </div>
         </div>
       }

@@ -32,32 +32,40 @@ vi.mock('@/hooks/useLibrary', () => ({ useLibrary: () => ({ libraryLoaded: true 
 vi.mock('@/hooks/useScreenWakeLock', () => ({ useScreenWakeLock: vi.fn() }));
 vi.mock('@/app/reader/hooks/useScreenBrightness', () => ({ useScreenBrightness: vi.fn() }));
 vi.mock('@/hooks/useTransferQueue', () => ({ useTransferManager: vi.fn() }));
-vi.mock('@/hooks/useReplicaPull', () => ({ useReplicaPull: vi.fn() }));
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: () => ({ settings: { alwaysShowStatusBar: false, globalReadSettings: {} } }),
+  useSettingsStore: (select: (state: unknown) => unknown) =>
+    select({ settings: { alwaysShowStatusBar: false, globalReadSettings: {} } }),
 }));
 vi.mock('@/store/readerStore', () => {
   const state = () => ({
     hoveredBookKey: h.hoveredBookKey,
     setHoveredBookKey: h.setHoveredBookKey,
   });
-  return { useReaderStore: Object.assign(state, { getState: state }) };
+  return {
+    useReaderStore: Object.assign(
+      (select: (store: ReturnType<typeof state>) => unknown) => select(state()),
+      { getState: state },
+    ),
+  };
 });
 vi.mock('@/store/sidebarStore', () => ({
-  useSidebarStore: () => ({
-    isSideBarVisible: h.isSideBarVisible,
-    getIsSideBarVisible: () => h.isSideBarVisible,
-    setSideBarVisible: vi.fn(),
-  }),
+  useSidebarStore: (select: (state: unknown) => unknown) =>
+    select({
+      isSideBarVisible: h.isSideBarVisible,
+      getIsSideBarVisible: () => h.isSideBarVisible,
+      setSideBarVisible: vi.fn(),
+    }),
 }));
 vi.mock('@/store/notebookStore', () => ({
-  useNotebookStore: () => ({ getIsNotebookVisible: () => false, setNotebookVisible: vi.fn() }),
+  useNotebookStore: (select: (state: unknown) => unknown) =>
+    select({ getIsNotebookVisible: () => false, setNotebookVisible: vi.fn() }),
 }));
 vi.mock('@/store/deviceStore', () => ({
-  useDeviceControlStore: () => ({
-    acquireBackKeyInterception: vi.fn(),
-    releaseBackKeyInterception: vi.fn(),
-  }),
+  useDeviceControlStore: (select: (state: unknown) => unknown) =>
+    select({
+      acquireBackKeyInterception: vi.fn(),
+      releaseBackKeyInterception: vi.fn(),
+    }),
 }));
 vi.mock('@/styles/fonts', () => ({ mountAdditionalFonts: vi.fn() }));
 vi.mock('@/utils/open', () => ({ interceptWindowOpen: vi.fn() }));
@@ -75,7 +83,6 @@ vi.mock('@/components/vocabulary/VocabularyDialog', () => ({ VocabularyDialog: (
 vi.mock('@/components/KeyboardShortcutsHelp', () => ({ KeyboardShortcutsHelp: () => null }));
 vi.mock('@/components/UpdaterWindow', () => ({ UpdaterWindow: () => null }));
 vi.mock('@/components/Toast', () => ({ Toast: () => null }));
-vi.mock('@/app/reader/components/ProofreadRules', () => ({ ProofreadRulesManager: () => null }));
 vi.mock('@/app/reader/components/ReaderContent', () => ({
   default: () => {
     useEffect(() => h.settingsDialog?.(), []);

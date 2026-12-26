@@ -31,7 +31,6 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
   insetStyle,
   onSetActionTab,
 }) => {
-  const isMobile = forceMobileLayout || window.innerWidth < 640 || window.innerHeight < 640;
   const _ = useTranslation();
   const { appService } = useEnv();
   const { getViewState } = useReaderStore();
@@ -40,19 +39,22 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
   const viewState = getViewState(bookKey);
   const tocIconSize = useResponsiveSize(23);
   const fontIconSize = useResponsiveSize(18);
-  const navPadding = isMobile ? `${gridInsets.bottom * 0.33 + 16}px` : '0px';
+  // Some Android WebViews expose zero CSS insets even with gesture navigation
+  // enabled. Use the larger reported inset, never the sum of both sources.
+  const bottomInset = appService?.isAndroidApp
+    ? `max(env(safe-area-inset-bottom, 0px), ${gridInsets.bottom}px)`
+    : `${gridInsets.bottom * 0.33}px`;
 
   return (
     <div
       className={clsx(
-        'not-eink:bg-base-200 eink:bg-base-100 z-30 mt-auto flex w-full justify-between px-8 py-4',
+        'not-eink:bg-base-200 eink:bg-base-100 z-30 mt-auto flex w-full flex-wrap justify-between px-[24px] pt-[8px]',
+        '[&>button]:h-[48px]! [&>button]:w-[48px]!',
         'eink:border-base-content eink:border-t',
         !forceMobileLayout && 'sm:hidden',
       )}
       style={{
-        paddingBottom: appService?.isAndroidApp
-          ? `calc(env(safe-area-inset-bottom) + 16px)`
-          : navPadding,
+        paddingBottom: `calc(${bottomInset} + 8px)`,
         ...insetStyle,
       }}
     >

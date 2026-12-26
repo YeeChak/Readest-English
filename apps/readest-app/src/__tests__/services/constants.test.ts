@@ -14,7 +14,6 @@ vi.mock('@/utils/misc', () => ({
 import {
   DATA_SUBDIR,
   LOCAL_BOOKS_SUBDIR,
-  CLOUD_BOOKS_SUBDIR,
   LOCAL_FONTS_SUBDIR,
   LOCAL_IMAGES_SUBDIR,
   SETTINGS_FILENAME,
@@ -24,7 +23,6 @@ import {
   BOOK_UNGROUPED_ID,
   SUPPORTED_IMAGE_EXTS,
   IMAGE_ACCEPT_FORMATS,
-  DEFAULT_KOSYNC_SETTINGS,
   READWISE_API_BASE_URL,
   DEFAULT_READWISE_SETTINGS,
   DEFAULT_SYSTEM_SETTINGS,
@@ -80,8 +78,6 @@ import {
   MIN_ZOOM_LEVEL,
   ZOOM_STEP,
   SHOW_UNREAD_STATUS_BADGE,
-  DEFAULT_STORAGE_QUOTA,
-  DEFAULT_DAILY_TRANSLATION_QUOTA,
   DOUBLE_CLICK_INTERVAL_THRESHOLD_MS,
   DISABLE_DOUBLE_CLICK_ON_MOBILE,
   LONG_HOLD_THRESHOLD,
@@ -107,10 +103,6 @@ describe('services/constants', () => {
 
     it('LOCAL_BOOKS_SUBDIR contains DATA_SUBDIR', () => {
       expect(LOCAL_BOOKS_SUBDIR).toContain(DATA_SUBDIR);
-    });
-
-    it('CLOUD_BOOKS_SUBDIR contains DATA_SUBDIR', () => {
-      expect(CLOUD_BOOKS_SUBDIR).toContain(DATA_SUBDIR);
     });
 
     it('LOCAL_FONTS_SUBDIR contains DATA_SUBDIR', () => {
@@ -181,29 +173,6 @@ describe('services/constants', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // KOSync settings
-  // ---------------------------------------------------------------------------
-  describe('DEFAULT_KOSYNC_SETTINGS', () => {
-    it('is an object with required properties', () => {
-      expect(typeof DEFAULT_KOSYNC_SETTINGS).toBe('object');
-      expect(DEFAULT_KOSYNC_SETTINGS).not.toBeNull();
-    });
-
-    it('has expected keys with correct types', () => {
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.serverUrl).toBe('string');
-      expect(DEFAULT_KOSYNC_SETTINGS.serverUrl).toMatch(/^https?:\/\//);
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.username).toBe('string');
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.userkey).toBe('string');
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.deviceId).toBe('string');
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.deviceName).toBe('string');
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.checksumMethod).toBe('string');
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.strategy).toBe('string');
-      expect(typeof DEFAULT_KOSYNC_SETTINGS.enabled).toBe('boolean');
-      expect(DEFAULT_KOSYNC_SETTINGS.enabled).toBe(false);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
   // Readwise settings
   // ---------------------------------------------------------------------------
   describe('Readwise constants', () => {
@@ -230,7 +199,6 @@ describe('services/constants', () => {
     });
 
     it('has boolean flags', () => {
-      expect(typeof DEFAULT_SYSTEM_SETTINGS.keepLogin).toBe('boolean');
       expect(typeof DEFAULT_SYSTEM_SETTINGS.alwaysOnTop).toBe('boolean');
       expect(typeof DEFAULT_SYSTEM_SETTINGS.openBookInNewWindow).toBe('boolean');
       expect(typeof DEFAULT_SYSTEM_SETTINGS.alwaysShowStatusBar).toBe('boolean');
@@ -239,8 +207,6 @@ describe('services/constants', () => {
       expect(typeof DEFAULT_SYSTEM_SETTINGS.autohideCursor).toBe('boolean');
       expect(typeof DEFAULT_SYSTEM_SETTINGS.openLastBooks).toBe('boolean');
       expect(typeof DEFAULT_SYSTEM_SETTINGS.autoImportBooksOnOpen).toBe('boolean');
-      expect(typeof DEFAULT_SYSTEM_SETTINGS.telemetryEnabled).toBe('boolean');
-      expect(typeof DEFAULT_SYSTEM_SETTINGS.discordRichPresenceEnabled).toBe('boolean');
     });
 
     it('has screen brightness in valid range', () => {
@@ -259,7 +225,6 @@ describe('services/constants', () => {
         font: true,
         texture: true,
         opds_catalog: true,
-        abs_server: true,
         custom_translator: true,
         custom_tts: true,
         settings: true,
@@ -287,7 +252,6 @@ describe('services/constants', () => {
     });
 
     it('has nested settings objects', () => {
-      expect(DEFAULT_SYSTEM_SETTINGS.kosync).toBeDefined();
       expect(DEFAULT_SYSTEM_SETTINGS.readwise).toBeDefined();
       expect(DEFAULT_SYSTEM_SETTINGS.aiSettings).toBeDefined();
     });
@@ -379,8 +343,8 @@ describe('services/constants', () => {
     });
 
     it('has translation settings', () => {
-      expect(typeof DEFAULT_READSETTINGS.translationProvider).toBe('string');
-      expect(typeof DEFAULT_READSETTINGS.translateTargetLang).toBe('string');
+      expect(DEFAULT_READSETTINGS.translationProvider).toBe('azure');
+      expect(DEFAULT_READSETTINGS.translateTargetLang).toBe('');
     });
 
     it('has highlight settings', () => {
@@ -407,6 +371,20 @@ describe('services/constants', () => {
   // ---------------------------------------------------------------------------
   // Book font
   // ---------------------------------------------------------------------------
+  it('defaults to long-form reading without changing header and footer clearance', () => {
+    expect(DEFAULT_BOOK_FONT).toMatchObject({ serifFont: 'Literata', defaultFontSize: 18 });
+    expect(DEFAULT_BOOK_STYLE).toMatchObject({ lineHeight: 1.6, paragraphMargin: 0.8 });
+    expect(DEFAULT_BOOK_LAYOUT).toMatchObject({
+      marginTopPx: 44,
+      marginBottomPx: 44,
+      marginLeftPx: 24,
+      marginRightPx: 24,
+      compactMarginLeftPx: 24,
+      compactMarginRightPx: 24,
+      gapPercent: 6,
+    });
+  });
+
   describe('DEFAULT_BOOK_FONT', () => {
     it('has all font properties', () => {
       expect(typeof DEFAULT_BOOK_FONT.serifFont).toBe('string');
@@ -566,18 +544,17 @@ describe('services/constants', () => {
       expect(typeof DEFAULT_MOBILE_VIEW_SETTINGS).toBe('object');
       expect(DEFAULT_MOBILE_VIEW_SETTINGS.fullJustification).toBe(false);
       expect(DEFAULT_MOBILE_VIEW_SETTINGS.animated).toBe(true);
-      expect(typeof DEFAULT_MOBILE_VIEW_SETTINGS.defaultFont).toBe('string');
+      expect(DEFAULT_MOBILE_VIEW_SETTINGS.defaultFont).toBe('Serif');
       expect(DEFAULT_MOBILE_VIEW_SETTINGS.disableDoubleClick).toBe(true);
-      expect(typeof DEFAULT_MOBILE_VIEW_SETTINGS.spreadMode).toBe('string');
+      expect(DEFAULT_MOBILE_VIEW_SETTINGS.spreadMode).toBe('none');
     });
 
     it('DEFAULT_CJK_VIEW_SETTINGS has CJK typography overrides', () => {
       expect(typeof DEFAULT_CJK_VIEW_SETTINGS).toBe('object');
       expect(DEFAULT_CJK_VIEW_SETTINGS.fullJustification).toBe(true);
-      expect(typeof DEFAULT_CJK_VIEW_SETTINGS.textIndent).toBe('number');
-      expect(typeof DEFAULT_CJK_VIEW_SETTINGS.paragraphMargin).toBe('number');
-      expect(typeof DEFAULT_CJK_VIEW_SETTINGS.lineHeight).toBe('number');
-      expect(DEFAULT_CJK_VIEW_SETTINGS.lineHeight!).toBeGreaterThan(0);
+      expect(DEFAULT_CJK_VIEW_SETTINGS.textIndent).toBe(2);
+      expect(DEFAULT_CJK_VIEW_SETTINGS.paragraphMargin).toBe(1);
+      expect(DEFAULT_CJK_VIEW_SETTINGS.lineHeight).toBe(1.7);
     });
 
     it('DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS has overrideColor set', () => {
@@ -681,7 +658,7 @@ describe('services/constants', () => {
     it('has expected properties', () => {
       expect(typeof DEFAULT_TRANSLATOR_CONFIG).toBe('object');
       expect(typeof DEFAULT_TRANSLATOR_CONFIG.translationEnabled).toBe('boolean');
-      expect(typeof DEFAULT_TRANSLATOR_CONFIG.translationProvider).toBe('string');
+      expect(DEFAULT_TRANSLATOR_CONFIG.translationProvider).toBe('azure');
       expect(typeof DEFAULT_TRANSLATOR_CONFIG.translateTargetLang).toBe('string');
       expect(typeof DEFAULT_TRANSLATOR_CONFIG.showTranslateSource).toBe('boolean');
       expect(typeof DEFAULT_TRANSLATOR_CONFIG.ttsReadAloudText).toBe('string');
@@ -995,43 +972,6 @@ describe('services/constants', () => {
     it('SIZE_PER_TIME_UNIT is a positive number', () => {
       expect(typeof SIZE_PER_TIME_UNIT).toBe('number');
       expect(SIZE_PER_TIME_UNIT).toBeGreaterThan(0);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Quota constants
-  // ---------------------------------------------------------------------------
-  describe('quota constants', () => {
-    it('DEFAULT_STORAGE_QUOTA has all plan tiers', () => {
-      expect(typeof DEFAULT_STORAGE_QUOTA).toBe('object');
-      expect(typeof DEFAULT_STORAGE_QUOTA.free).toBe('number');
-      expect(typeof DEFAULT_STORAGE_QUOTA.plus).toBe('number');
-      expect(typeof DEFAULT_STORAGE_QUOTA.pro).toBe('number');
-      expect(typeof DEFAULT_STORAGE_QUOTA.purchase).toBe('number');
-    });
-
-    it('DEFAULT_STORAGE_QUOTA tiers are in ascending order (except purchase)', () => {
-      expect(DEFAULT_STORAGE_QUOTA.free).toBeGreaterThan(0);
-      expect(DEFAULT_STORAGE_QUOTA.plus).toBeGreaterThan(DEFAULT_STORAGE_QUOTA.free);
-      expect(DEFAULT_STORAGE_QUOTA.pro).toBeGreaterThan(DEFAULT_STORAGE_QUOTA.plus);
-    });
-
-    it('DEFAULT_DAILY_TRANSLATION_QUOTA has all plan tiers', () => {
-      expect(typeof DEFAULT_DAILY_TRANSLATION_QUOTA).toBe('object');
-      expect(typeof DEFAULT_DAILY_TRANSLATION_QUOTA.free).toBe('number');
-      expect(typeof DEFAULT_DAILY_TRANSLATION_QUOTA.plus).toBe('number');
-      expect(typeof DEFAULT_DAILY_TRANSLATION_QUOTA.pro).toBe('number');
-      expect(typeof DEFAULT_DAILY_TRANSLATION_QUOTA.purchase).toBe('number');
-    });
-
-    it('DEFAULT_DAILY_TRANSLATION_QUOTA tiers are in ascending order (except purchase)', () => {
-      expect(DEFAULT_DAILY_TRANSLATION_QUOTA.free).toBeGreaterThan(0);
-      expect(DEFAULT_DAILY_TRANSLATION_QUOTA.plus).toBeGreaterThan(
-        DEFAULT_DAILY_TRANSLATION_QUOTA.free,
-      );
-      expect(DEFAULT_DAILY_TRANSLATION_QUOTA.pro).toBeGreaterThan(
-        DEFAULT_DAILY_TRANSLATION_QUOTA.plus,
-      );
     });
   });
 

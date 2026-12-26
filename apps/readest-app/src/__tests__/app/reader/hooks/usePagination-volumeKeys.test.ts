@@ -25,17 +25,20 @@ vi.mock('@/utils/bridge', () => ({
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ appService: h.appService }),
 }));
-vi.mock('@/store/readerStore', () => ({
-  useReaderStore: Object.assign(
-    () => ({
-      getViewSettings: () => h.viewSettings,
-      getViewState: () => h.viewState,
-      hoveredBookKey: h.hoveredBookKey,
-      setHoveredBookKey: vi.fn(),
-    }),
-    { getState: () => ({ hoveredBookKey: h.hoveredBookKey }) },
-  ),
-}));
+vi.mock('@/store/readerStore', () => {
+  const getState = () => ({
+    getViewSettings: () => h.viewSettings,
+    getViewState: () => h.viewState,
+    hoveredBookKey: h.hoveredBookKey,
+    setHoveredBookKey: vi.fn(),
+  });
+  return {
+    useReaderStore: Object.assign(
+      (selector: (state: ReturnType<typeof getState>) => unknown) => selector(getState()),
+      { getState },
+    ),
+  };
+});
 vi.mock('@/store/bookDataStore', () => ({
   ...bookDataStoreHooks(() => ({ getBookData: () => ({}) })),
 }));

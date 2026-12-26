@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -48,3 +49,5 @@ test('syncs the X-Ray again once X-Ray is added to the selection toolbar', () =>
   );
   expect(h.syncBookXRay).toHaveBeenCalledTimes(2);
 });
+
+setFeatureEnabled('xray', true);

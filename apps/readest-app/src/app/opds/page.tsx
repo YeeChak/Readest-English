@@ -1,12 +1,12 @@
 'use client';
 
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import { useEffect, useState, useCallback, useRef, useMemo, useId } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { isOPDSCatalog, getPublication, getFeed, getOpenSearch } from 'foliate-js/opds.js';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
 import { isTauriAppPlatform, isWebAppPlatform } from '@/services/environment';
 import { recordFlow } from '@/services/sync/dataFlow/log';
 import { downloadFile } from '@/libs/storage';
@@ -19,13 +19,11 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { saveSysSettings } from '@/helpers/settings';
 import { useCustomOPDSStore } from '@/store/customOPDSStore';
 import { computeOpdsCatalogContentId } from '@/services/sync/adapters/opdsCatalog';
-import { queueOPDSBookUploads } from '@/services/opds/cloudUpload';
 import { useTransferManager } from '@/hooks/useTransferQueue';
 import { useTheme } from '@/hooks/useTheme';
 import { useLibrary } from '@/hooks/useLibrary';
 import { useLibraryFileSync } from '@/app/library/hooks/useLibraryFileSync';
 import { eventDispatcher } from '@/utils/event';
-import { navigateToReader } from '@/utils/nav';
 import { getFileExtFromMimeType } from '@/libs/document';
 import { OPDSFeed, OPDSPublication, OPDSSearch, REL } from '@/types/opds';
 import {
@@ -67,15 +65,8 @@ import {
   getOPDSBookMetadata,
   getOPDSLocalizedText,
 } from '@/services/opds/metadata';
-import { buildPseStreamFileName } from '@/services/opds/pseStream';
 import { md5 } from '@/utils/md5';
 import { makeOpdsAudioFilePath, opdsAudioIdentity } from '@/services/opds/audiobook';
-import {
-  makeBookOrbitAudioFilePath,
-  matchBookOrbitAudiobook,
-} from '@/services/bookorbit/audiobookId';
-import { autoPairBookOrbitFromOPDS } from '@/services/bookorbit/autoPair';
-import { pickAudioLinks } from '@/services/opds/audiobook';
 import type { OpdsAudioTrackLink } from '@/services/opds/audiobook';
 import type { Book } from '@/types/book';
 import { FeedView } from './components/FeedView';
@@ -117,10 +108,17 @@ interface HistoryEntry {
 }
 
 export default function BrowserPage() {
+  const enabled = useFeatureEnabled('opds');
+  const router = useRouter();
+  useEffect(() => {
+    if (!enabled) router.replace('/library');
+  }, [enabled, router]);
+  return enabled ? <CatalogBrowser /> : null;
+}
+function CatalogBrowser() {
   const _ = useTranslation();
   const router = useRouter();
   const { appService, envConfig } = useEnv();
-  const { user } = useAuth();
   const { libraryLoaded } = useLibrary();
   // Subscribe to library so the publication detail page can detect copies
   // already imported (shown as "Open & Read" instead of "Download"), and
@@ -795,18 +793,6 @@ export default function BrowserPage() {
                 console.warn('OPDS: failed to apply the feed cover:', coverError);
               }
             }
-            // A BookOrbit entry that offers both formats is one book: importing
-            // the ebook is enough to know what the narration is, so pair them
-            // outright rather than sending the user to the wizard (#6224).
-            // Awaited: "Open & Read" appears when this returns, and a reader
-            // opened before the pairing is saved writes its config back
-            // without it (#8684).
-            if (book && downloadPublication) {
-              const audioHrefs = pickAudioLinks(downloadPublication.links ?? [])
-                .map((link) => resolveURL(link.href ?? '', state.baseURL))
-                .filter(Boolean);
-              await autoPairBookOrbitFromOPDS(book, audioHrefs, appService, settings);
-            }
             if (book && catalogSourceId) {
               try {
                 await upsertOPDSSourceMapping(appService, {
@@ -819,7 +805,6 @@ export default function BrowserPage() {
               }
             }
             if (book) {
-              queueOPDSBookUploads(!!user, useSettingsStore.getState().settings, [book]);
             }
             // importBook appended to the store's own array: hand back a new
             // one so useLibraryFileSync sees the import (#7464).
@@ -843,14 +828,12 @@ export default function BrowserPage() {
       }
     },
     [
-      user,
       state.baseURL,
       appService,
       libraryLoaded,
       catalogSourceId,
       publication,
       getDownloadCredentials,
-      settings.bookorbit,
     ],
   );
 
@@ -876,29 +859,6 @@ export default function BrowserPage() {
     return failed;
   };
 
-  const handleStream = useCallback(
-    async (href: string, count: number, title: string, author: string) => {
-      if (!appService || !libraryLoaded) return;
-      try {
-        const url = resolveURL(href, state.baseURL);
-        const psePath = buildPseStreamFileName({ url, catalogId, count, title, author });
-        const { library, setLibrary } = useLibraryStore.getState();
-        const book = await appService.importBook(psePath, library, { transient: true });
-        if (book) {
-          setLibrary(library);
-          navigateToReader(router, [book.hash]);
-        }
-      } catch (e) {
-        console.error('Stream error:', e);
-        eventDispatcher.dispatch('toast', {
-          type: 'error',
-          message: _('Failed to start stream') + `:\n${e instanceof Error ? e.message : e}`,
-        });
-      }
-    },
-    [state.baseURL, catalogId, appService, libraryLoaded, router, _],
-  );
-
   // Audio entries are played from the catalog, never imported (#6224): the
   // stub carries the acquisition links as its identity, the way an ABS stub
   // carries `abs://<serverId>/<itemId>`.
@@ -910,28 +870,19 @@ export default function BrowserPage() {
           ...track,
           href: resolveURL(track.href, state.baseURL),
         }));
-        // When the catalog being browsed IS the BookOrbit configured for sync,
-        // its audiobook API serves the same book with chapters, byte ranges and
-        // a shared listening position — none of which OPDS can express (#6224).
-        const native = matchBookOrbitAudiobook(
-          resolved.map((track) => track.href),
-          settings.bookorbit ?? { serverUrl: '', password: '' },
-        );
-        const filePath = native
-          ? makeBookOrbitAudioFilePath(native.bookId)
-          : makeOpdsAudioFilePath({ catalogId, title, author, tracks: resolved });
+        const filePath = makeOpdsAudioFilePath({ catalogId, title, author, tracks: resolved });
         const { library, setLibrary } = useLibraryStore.getState();
         // Hashed over the book's identity, not the whole filePath: that string
         // also carries the title and author, so a catalog correcting either one
         // would hash to a new row and strand the listening progress on the old
-        // one. The BookOrbit path is already just `bookorbit://<id>`.
-        const hash = md5(native ? filePath : opdsAudioIdentity(catalogId, resolved));
+        // one.
+        const hash = md5(opdsAudioIdentity(catalogId, resolved));
         const now = Date.now();
         const existing = library.find((b) => b.hash === hash);
         if (!existing) {
           const stub: Book = {
             hash,
-            format: native ? 'BOOKORBIT' : 'OPDSAUDIO',
+            format: 'OPDSAUDIO',
             filePath,
             title,
             author,
@@ -971,16 +922,7 @@ export default function BrowserPage() {
         });
       }
     },
-    [
-      state.baseURL,
-      catalogId,
-      appService,
-      libraryLoaded,
-      router,
-      publicationCoverHref,
-      settings.bookorbit,
-      _,
-    ],
+    [state.baseURL, catalogId, appService, libraryLoaded, router, publicationCoverHref, _],
   );
 
   const handleGenerateCachedImageUrl = useCallback(
@@ -1383,7 +1325,6 @@ export default function BrowserPage() {
             baseURL={state.baseURL}
             existingBook={existingBookForPublication}
             onDownload={handleDownload}
-            onStream={handleStream}
             onPlayAudio={handlePlayAudio}
             resolveURL={resolveURL}
             onNavigate={handleNavigate}

@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Calibre-like fielded search in the library search box (readest#7370): the
 // reporter asked for "subject:subjectname and author:authorname".
+import { setFeatureEnabled, isFeatureEnabled } from '@/services/features/registry';
 import { describe, expect, it } from 'vitest';
 
 import { createBookFilter } from '@/app/library/utils/libraryUtils';
@@ -147,9 +148,15 @@ describe('createBookFilter fielded search (#7370)', () => {
   });
 
   it('reads calibre custom columns by #label', () => {
-    expect(search('#genre:"space opera"')).toEqual(['dune']);
-    expect(search('#genre:fantasy')).toEqual([]);
-    expect(search('#missing:opera')).toEqual([]);
+    const wasEnabled = isFeatureEnabled('calibreMetadata');
+    setFeatureEnabled('calibreMetadata', true);
+    try {
+      expect(search('#genre:"space opera"')).toEqual(['dune']);
+      expect(search('#genre:fantasy')).toEqual([]);
+      expect(search('#missing:opera')).toEqual([]);
+    } finally {
+      setFeatureEnabled('calibreMetadata', wasEnabled);
+    }
   });
 
   it('matches bare words next to fields against every field', () => {

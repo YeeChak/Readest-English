@@ -35,9 +35,11 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
     @Volatile private var dead = false
     private val waiting = ArrayList<() -> Unit>()
     private val textures = LinkedHashMap<String, Int>()
+    private val maxPages = maxResidentPages(context)
     private val mesh = NativePaperMesh()
     private val buffer = ByteBuffer.allocateDirect(8192 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val queued = AtomicBoolean(false)
+    override val drawQueued get() = queued.get()
     private val bitmaps = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Bitmap, Boolean>())
     override var onFailure: ((Exception) -> Unit)? = null
     private var program = 0
@@ -95,8 +97,8 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
         }
     }
 
-    /** Upload a valid keyed bitmap, recycle its pixels, and retain at most three textures. */
-    override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, done: (Boolean, List<String>, Exception?) -> Unit) {
+    override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit,
+                        done: (Boolean, List<String>, Exception?) -> Unit) {
         if (dead) { bitmap.recycle(); done(false, emptyList(), IllegalStateException("Paper surface disposed")); return }
         bitmaps.add(bitmap)
         execute {
@@ -123,7 +125,7 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
                         textures.remove(key)?.let { GL.glDeleteTextures(1, intArrayOf(it), 0) }
                         textures[key] = provisional
                         provisional = 0
-                        while (textures.size > 3) {
+                        while (textures.size > maxPages) {
                             val oldest = textures.keys.firstOrNull { it != current && it != destination } ?: break
                             val old = textures.remove(oldest)!!
                             GL.glDeleteTextures(1, intArrayOf(old), 0)
@@ -136,7 +138,10 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
                 if (provisional != 0) GL.glDeleteTextures(1, intArrayOf(provisional), 0)
                 e
             }
-            finally { bitmap.recycle(); bitmaps.remove(bitmap) }
+            finally {
+                bitmaps.remove(bitmap)
+                if (dead) bitmap.recycle() else release(bitmap)
+            }
             paperColors.keys.retainAll(textures.keys)
             val keys = textures.keys.toList()
             main.post { done(accepted, keys, error) }
@@ -179,7 +184,7 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
                 if (error != null) { discardPresentation(); done(error) }
                 else {
                     if (android.os.Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated)
-                        viewTreeObserver.registerFrameCommitCallback { main.post { acknowledgePresentation(frame) } }
+                        viewTreeObserver.registerFrameCommitCallback { acknowledgePresentation(frame) }
                     else postOnAnimation { acknowledgePresentation(frame) }
                     postInvalidateOnAnimation()
                 }

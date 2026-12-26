@@ -21,7 +21,7 @@ const book: Book = {
   hash: 'audio',
   title: 'Audiobook',
   author: 'Author',
-  format: 'ABS',
+  format: 'OPDSAUDIO',
   createdAt: 1,
   updatedAt: 1,
   duration: 3600,
@@ -40,7 +40,7 @@ const props = {
 };
 afterEach(cleanup);
 describe('audiobook status on library cards', () => {
-  for (const format of ['ABS', 'OPDSAUDIO', 'BOOKORBIT'] as const) {
+  for (const format of ['OPDSAUDIO'] as const) {
     for (const mode of ['grid', 'list'] as const) {
       it(`shows the Finished badge instead of -0s for ${format} in ${mode}`, () => {
         render(<BookItem {...props} book={{ ...book, format }} mode={mode} />);
@@ -64,15 +64,5 @@ describe('audiobook status on library cards', () => {
     render(<BookItem {...props} book={{ ...book, progress: undefined }} mode='grid' />);
     expect(screen.getByRole('status').textContent).toBe('Finished');
     expect(screen.queryByText('1h 0m')).toBeNull();
-  });
-  it('keeps episode counts on unfinished podcasts', () => {
-    render(
-      <BookItem
-        {...props}
-        book={{ ...book, absMediaType: 'podcast', readingStatus: undefined, episodeCount: 12 }}
-        mode='grid'
-      />,
-    );
-    expect(screen.getByRole('status').textContent).toBe('12 episodes');
   });
 });

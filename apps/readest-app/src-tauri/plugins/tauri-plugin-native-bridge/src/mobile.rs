@@ -163,55 +163,6 @@ impl<R: Runtime> NativeBridge<R> {
 }
 
 impl<R: Runtime> NativeBridge<R> {
-    pub fn iap_is_available(&self) -> crate::Result<IAPIsAvailableResponse> {
-        self.0
-            .run_mobile_plugin("iap_is_available", ())
-            .map_err(Into::into)
-    }
-}
-
-impl<R: Runtime> NativeBridge<R> {
-    pub fn iap_initialize(
-        &self,
-        payload: IAPInitializeRequest,
-    ) -> crate::Result<IAPInitializeResponse> {
-        self.0
-            .run_mobile_plugin("iap_initialize", payload)
-            .map_err(Into::into)
-    }
-}
-
-impl<R: Runtime> NativeBridge<R> {
-    pub fn iap_fetch_products(
-        &self,
-        payload: IAPFetchProductsRequest,
-    ) -> crate::Result<IAPFetchProductsResponse> {
-        self.0
-            .run_mobile_plugin("iap_fetch_products", payload)
-            .map_err(Into::into)
-    }
-}
-
-impl<R: Runtime> NativeBridge<R> {
-    pub fn iap_purchase_product(
-        &self,
-        payload: IAPPurchaseProductRequest,
-    ) -> crate::Result<IAPPurchaseProductResponse> {
-        self.0
-            .run_mobile_plugin("iap_purchase_product", payload)
-            .map_err(Into::into)
-    }
-}
-
-impl<R: Runtime> NativeBridge<R> {
-    pub fn iap_restore_purchases(&self) -> crate::Result<IAPRestorePurchasesResponse> {
-        self.0
-            .run_mobile_plugin("iap_restore_purchases", ())
-            .map_err(Into::into)
-    }
-}
-
-impl<R: Runtime> NativeBridge<R> {
     pub fn get_system_color_scheme(&self) -> crate::Result<GetSystemColorSchemeResponse> {
         self.0
             .run_mobile_plugin("get_system_color_scheme", ())
@@ -411,6 +362,15 @@ impl<R: Runtime> NativeBridge<R> {
             .run_mobile_plugin("select_directory", ())
             .map_err(Into::into)
     }
+
+    pub fn list_directory_files(
+        &self,
+        payload: ListDirectoryFilesRequest,
+    ) -> crate::Result<ListDirectoryFilesResponse> {
+        self.0
+            .run_mobile_plugin("list_directory_files", payload)
+            .map_err(Into::into)
+    }
 }
 
 impl<R: Runtime> NativeBridge<R> {
@@ -520,78 +480,6 @@ impl<R: Runtime> NativeBridge<R> {
     pub fn is_eink_refresh_supported(&self) -> crate::Result<EinkRefreshSupportedResponse> {
         self.0
             .run_mobile_plugin("is_eink_refresh_supported", ())
-            .map_err(Into::into)
-    }
-
-    pub fn query_pen_capabilities(&self) -> crate::Result<QueryPenCapabilitiesResponse> {
-        self.0
-            .run_mobile_plugin("query_pen_capabilities", ())
-            .map_err(Into::into)
-    }
-
-    pub fn start_raw_drawing(&self, payload: StartRawDrawingRequest) -> crate::Result<()> {
-        self.0
-            .run_mobile_plugin("start_raw_drawing", payload)
-            .map_err(Into::into)
-    }
-
-    pub fn stop_raw_drawing(&self) -> crate::Result<()> {
-        self.0
-            .run_mobile_plugin("stop_raw_drawing", ())
-            .map_err(Into::into)
-    }
-}
-
-impl<R: Runtime> NativeBridge<R> {
-    /// Open a full-screen `WKWebView` / `WebView` over the main app,
-    /// navigate to `payload.url` with a real Chrome UA, wait for load
-    /// + settle, then return `document.documentElement.outerHTML`. The
-    /// overlay UX (loading spinner, theme-matched backdrop, localized
-    /// labels) is driven by the same fields the desktop `clip_url`
-    /// command consumes — see `clip_url.rs` for the canonical struct.
-    pub fn clip_url(&self, payload: ClipUrlRequest) -> crate::Result<ClipUrlResponse> {
-        self.0
-            .run_mobile_plugin("clip_url", payload)
-            .map_err(Into::into)
-    }
-
-    /// Present the native in-app browser (`WebBrowserController.swift/.kt`).
-    /// Blocks until the user closes it; downloads arrive meanwhile as
-    /// `web-browser-download` plugin events.
-    pub fn open_web_browser(
-        &self,
-        payload: WebBrowserRequest,
-    ) -> crate::Result<WebBrowserResponse> {
-        self.0
-            .run_mobile_plugin("open_web_browser", payload)
-            .map_err(Into::into)
-    }
-
-    pub fn web_browser_cookies(
-        &self,
-        payload: WebBrowserCookiesRequest,
-    ) -> crate::Result<WebBrowserCookiesResponse> {
-        self.0
-            .run_mobile_plugin("web_browser_cookies", payload)
-            .map_err(Into::into)
-    }
-
-    /// Push an import status into the open browser's banner.
-    pub fn set_web_browser_status(&self, payload: WebBrowserStatusRequest) -> crate::Result<()> {
-        self.0
-            .run_mobile_plugin::<serde::de::IgnoredAny>("set_web_browser_status", payload)
-            .map(|_| ())
-            .map_err(Into::into)
-    }
-
-    /// Read + delete a Share-Extension-captured page HTML file from the
-    /// App Group container (iOS only; Android resolves `html: None`).
-    pub fn read_share_clip_html(
-        &self,
-        payload: ReadShareClipHtmlRequest,
-    ) -> crate::Result<ReadShareClipHtmlResponse> {
-        self.0
-            .run_mobile_plugin("read_share_clip_html", payload)
             .map_err(Into::into)
     }
 }

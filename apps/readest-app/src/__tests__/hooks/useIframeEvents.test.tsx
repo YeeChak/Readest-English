@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, test, expect, vi, afterEach } from 'vitest';
-import { render, cleanup } from '@testing-library/react';
+import { render, renderHook, cleanup } from '@testing-library/react';
 
 const zoom = vi.hoisted(() => ({
   getView: vi.fn(),
@@ -60,6 +60,57 @@ describe('useMouseEvent wheel handling', () => {
     cleanup();
     vi.useRealTimers();
     vi.resetAllMocks();
+  });
+
+  test('movement and keyboard messages bypass mouse pagination', () => {
+    const handler = vi.fn();
+    renderHook(() => useMouseEvent('book-1', handler));
+    for (let i = 0; i < 120; i++) {
+      for (const type of ['iframe-mousemove', 'iframe-touchmove', 'iframe-keydown']) {
+        window.dispatchEvent(new MessageEvent('message', { data: { type, bookKey: 'book-1' } }));
+      }
+    }
+    for (const button of [0, 1, 2]) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'iframe-mouseup', bookKey: 'book-1', button },
+        }),
+      );
+    }
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  test('click and mouse history buttons reach the current pagination handler', () => {
+    const oldHandler = vi.fn();
+    const current = vi.fn();
+    const { rerender } = renderHook((handler) => useMouseEvent('book-1', handler), {
+      initialProps: oldHandler,
+    });
+    rerender(current);
+    for (const data of [
+      { type: 'iframe-single-click' },
+      { type: 'iframe-mouseup', button: 3 },
+      { type: 'iframe-mouseup', button: 4 },
+    ]) {
+      const msg = new MessageEvent('message', { data: { ...data, bookKey: 'book-1' } });
+      window.dispatchEvent(msg);
+      expect(current).toHaveBeenLastCalledWith(msg);
+    }
+    expect(oldHandler).not.toHaveBeenCalled();
+    expect(current).toHaveBeenCalledTimes(3);
+  });
+
+  test('wheel momentum suppression stays with the book where it started', () => {
+    const handler = vi.fn();
+    const { rerender } = renderHook((key) => useMouseEvent(key, handler), {
+      initialProps: 'book-1',
+    });
+    dispatchWheelMessage('book-1', 120);
+    dispatchWheelMessage('book-1', 120);
+    expect(handler).toHaveBeenCalledTimes(1);
+    rerender('book-2');
+    dispatchWheelMessage('book-2', 120);
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 
   test('wheel flip dispatches to the latest handlePageFlip after re-render', () => {

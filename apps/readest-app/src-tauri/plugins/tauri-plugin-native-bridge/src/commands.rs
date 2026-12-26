@@ -71,14 +71,6 @@ pub(crate) async fn set_selection_suppressed<R: Runtime>(
 }
 
 #[command]
-pub(crate) async fn read_share_clip_html<R: Runtime>(
-    app: AppHandle<R>,
-    payload: ReadShareClipHtmlRequest,
-) -> Result<ReadShareClipHtmlResponse> {
-    app.native_bridge().read_share_clip_html(payload)
-}
-
-#[command]
 pub(crate) async fn install_package<R: Runtime>(
     app: AppHandle<R>,
     payload: InstallPackageRequest,
@@ -122,44 +114,6 @@ pub(crate) async fn lock_screen_orientation<R: Runtime>(
     payload: LockScreenOrientationRequest,
 ) -> Result<()> {
     app.native_bridge().lock_screen_orientation(payload)
-}
-
-#[command]
-pub(crate) async fn iap_is_available<R: Runtime>(
-    app: AppHandle<R>,
-) -> Result<IAPIsAvailableResponse> {
-    app.native_bridge().iap_is_available()
-}
-
-#[command]
-pub(crate) async fn iap_initialize<R: Runtime>(
-    app: AppHandle<R>,
-    payload: IAPInitializeRequest,
-) -> Result<IAPInitializeResponse> {
-    app.native_bridge().iap_initialize(payload)
-}
-
-#[command]
-pub(crate) async fn iap_fetch_products<R: Runtime>(
-    app: AppHandle<R>,
-    payload: IAPFetchProductsRequest,
-) -> Result<IAPFetchProductsResponse> {
-    app.native_bridge().iap_fetch_products(payload)
-}
-
-#[command]
-pub(crate) async fn iap_purchase_product<R: Runtime>(
-    app: AppHandle<R>,
-    payload: IAPPurchaseProductRequest,
-) -> Result<IAPPurchaseProductResponse> {
-    app.native_bridge().iap_purchase_product(payload)
-}
-
-#[command]
-pub(crate) async fn iap_restore_purchases<R: Runtime>(
-    app: AppHandle<R>,
-) -> Result<IAPRestorePurchasesResponse> {
-    app.native_bridge().iap_restore_purchases()
 }
 
 #[command]
@@ -335,6 +289,14 @@ pub(crate) async fn anki_set_entries<R: Runtime>(
 }
 
 #[command]
+pub(crate) async fn list_directory_files<R: Runtime>(
+    app: AppHandle<R>,
+    payload: ListDirectoryFilesRequest,
+) -> Result<ListDirectoryFilesResponse> {
+    app.native_bridge().list_directory_files(payload)
+}
+
+#[command]
 pub(crate) async fn select_directory<R: Runtime>(
     app: AppHandle<R>,
     callback_state: State<'_, DirectoryCallbackState<R>>,
@@ -431,33 +393,6 @@ pub(crate) async fn refresh_eink_screen<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<RefreshEinkScreenResponse> {
     app.native_bridge().refresh_eink_screen()
-}
-
-/// Handwriting: capability probe backing `services/handwriting/capabilities.ts`.
-/// Always resolves (never a hard error) so a non-BOOX or non-mobile platform
-/// just gets `{ isBoox: false, rawDrawing: false }` and falls back to the
-/// generic pointer backend.
-#[command]
-pub(crate) async fn query_pen_capabilities<R: Runtime>(
-    app: AppHandle<R>,
-) -> Result<QueryPenCapabilitiesResponse> {
-    Ok(app
-        .native_bridge()
-        .query_pen_capabilities()
-        .unwrap_or_default())
-}
-
-#[command]
-pub(crate) async fn start_raw_drawing<R: Runtime>(
-    app: AppHandle<R>,
-    payload: StartRawDrawingRequest,
-) -> Result<()> {
-    app.native_bridge().start_raw_drawing(payload)
-}
-
-#[command]
-pub(crate) async fn stop_raw_drawing<R: Runtime>(app: AppHandle<R>) -> Result<()> {
-    app.native_bridge().stop_raw_drawing()
 }
 
 #[command]

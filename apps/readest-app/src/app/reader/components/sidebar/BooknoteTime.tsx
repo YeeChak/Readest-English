@@ -1,3 +1,4 @@
+import { startVisibleInterval } from '@/app/reader/hooks/useCurrentTime';
 import dayjs from 'dayjs';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
@@ -7,8 +8,7 @@ export const BooknoteTimeProvider = ({ children }: { children: ReactNode }) => {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 60_000);
-    return () => clearInterval(timer);
+    return startVisibleInterval(() => setTick((value) => value + 1), 60_000);
   }, []);
 
   return <BooknoteTimeContext.Provider value={tick}>{children}</BooknoteTimeContext.Provider>;

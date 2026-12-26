@@ -48,7 +48,8 @@ const NumberInput: React.FC<NumberInputProps> = ({
   };
 
   const commitValue = (v: number) => {
-    const clamped = Math.round(Math.max(min, Math.min(max, v)) * 10) / 10;
+    const scale = numberStep < 0.1 ? 100 : 10;
+    const clamped = Math.round(Math.max(min, Math.min(max, v)) * scale) / scale;
     setDisplayValue(String(clamped));
     onChange(clamped);
   };
@@ -66,16 +67,17 @@ const NumberInput: React.FC<NumberInputProps> = ({
 
   return (
     <div
-      className={clsx('flex h-14 items-center justify-between pe-4', className)}
+      className={clsx('flex min-h-14 items-center justify-between pe-4', className)}
       data-setting-id={settingId}
     >
       <SettingLabel>{label}</SettingLabel>
       {iconSize && <span style={{ minWidth: `${iconSize}px` }} />}
-      <div className='text-base-content flex items-center gap-2'>
+      <div className='text-base-content flex items-center gap-3'>
         <form onSubmit={handleSubmit}>
           <input
             type='text'
             inputMode='decimal'
+            aria-label={typeof label === 'string' ? label : undefined}
             disabled={disabled}
             value={displayValue}
             onChange={handleChange}
@@ -93,7 +95,7 @@ const NumberInput: React.FC<NumberInputProps> = ({
           tabIndex={disabled ? -1 : 0}
           aria-label={_('Decrease')}
           onClick={decrement}
-          className={`btn btn-circle btn-sm ${currentNumericValue <= min || disabled ? 'btn-disabled bg-neutral/5!' : 'eink-bordered'}`}
+          className={`btn btn-circle btn-sm touch-target ${currentNumericValue <= min || disabled ? 'btn-disabled bg-neutral/5!' : 'eink-bordered'}`}
         >
           <FiMinus className='h-4 w-4' />
         </button>
@@ -101,7 +103,7 @@ const NumberInput: React.FC<NumberInputProps> = ({
           tabIndex={disabled ? -1 : 0}
           aria-label={_('Increase')}
           onClick={increment}
-          className={`btn btn-circle btn-sm ${currentNumericValue >= max || disabled ? 'btn-disabled bg-neutral/5!' : 'eink-bordered'}`}
+          className={`btn btn-circle btn-sm touch-target ${currentNumericValue >= max || disabled ? 'btn-disabled bg-neutral/5!' : 'eink-bordered'}`}
         >
           <FiPlus className='h-4 w-4' />
         </button>

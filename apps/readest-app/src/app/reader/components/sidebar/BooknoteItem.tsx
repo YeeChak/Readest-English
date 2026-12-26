@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import React, { useMemo, useRef } from 'react';
 import { MdEdit, MdDelete, MdContentCopy } from 'react-icons/md';
-import { PiBookmarkSimple, PiHighlighter, PiNotePencil, PiScribbleLoop } from 'react-icons/pi';
+import { PiBookmarkSimple, PiHighlighter, PiNotePencil } from 'react-icons/pi';
 
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { useEnv } from '@/context/EnvContext';
@@ -32,7 +32,6 @@ import { BooknoteTimeLabel } from './BooknoteTime';
 /** The icon and name that lead an item, by what it is. */
 const kindOf = (item: BookNote) => {
   if (item.type === 'bookmark') return { label: 'Bookmark', Icon: PiBookmarkSimple };
-  if (item.type === 'ink') return { label: 'Drawing', Icon: PiScribbleLoop };
   if (item.note) return { label: 'Note', Icon: PiNotePencil };
   return { label: 'Highlight', Icon: PiHighlighter };
 };
@@ -355,7 +354,7 @@ const BooknoteItem: React.FC<BooknoteItemProps> = ({
                   } as React.CSSProperties
                 }
               >
-                {text || (item.type === 'ink' ? _('Drawing') : '')}
+                {text}
               </span>
             </div>
           </div>

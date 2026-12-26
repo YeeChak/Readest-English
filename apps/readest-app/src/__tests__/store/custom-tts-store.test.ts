@@ -1,12 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { publishReplicaUpsert, publishReplicaDelete } = vi.hoisted(() => ({
-  publishReplicaUpsert: vi.fn(),
-  publishReplicaDelete: vi.fn(),
-}));
-vi.mock('@/services/sync/replicaPublish', () => ({ publishReplicaUpsert, publishReplicaDelete }));
-
 import { getEnabledCustomTTSServices, useCustomTTSStore } from '@/store/customTTSStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import type { CustomTTSService } from '@/types/customTTS';
@@ -41,16 +35,9 @@ describe('customTTSStore', () => {
   it('adds, updates and removes services, publishing each change', () => {
     const store = useCustomTTSStore.getState();
     const added = store.addService(input);
-    expect(publishReplicaUpsert).toHaveBeenCalledWith(
-      'custom_tts',
-      added,
-      added.id,
-      added.reincarnation,
-    );
     store.updateService(added.id, { model: 'gpt-4o-mini-tts' });
     expect(useCustomTTSStore.getState().services[0]!.model).toBe('gpt-4o-mini-tts');
     store.removeService(added.id);
-    expect(publishReplicaDelete).toHaveBeenCalledWith('custom_tts', added.id);
     expect(useCustomTTSStore.getState().services[0]!.deletedAt).toBeDefined();
   });
 
@@ -63,12 +50,21 @@ describe('customTTSStore', () => {
     expect(saveSettings).toHaveBeenCalled();
   });
 
-  it('keeps the local apiKey when a remote row arrives without one', () => {
-    useCustomTTSStore.setState({ services: [remote({ name: 'Local', apiKey: 'sk-local' })] });
+  it('keeps local credentials only while the remote endpoint stays the same', () => {
+    useCustomTTSStore.setState({
+      services: [
+        remote({ name: 'Local', apiKey: 'sk-local', headers: { Authorization: 'local' } }),
+      ],
+    });
     useCustomTTSStore.getState().applyRemoteService(remote());
     const [service] = useCustomTTSStore.getState().services;
     expect(service!.name).toBe('Remote name');
     expect(service!.apiKey).toBe('sk-local');
+    expect(service!.headers).toEqual({ Authorization: 'local' });
+    useCustomTTSStore.getState().applyRemoteService(remote({ baseUrl: 'https://other.example' }));
+    const [changed] = useCustomTTSStore.getState().services;
+    expect(changed!.apiKey).toBeUndefined();
+    expect(changed!.headers).toBeUndefined();
   });
 
   it('drops the local apiKey when another device cleared it', () => {

@@ -4,14 +4,10 @@
 // else -- no durations, no chapters, no track ordering beyond document order.
 // So this module does the two things the player needs and the feed cannot
 // supply: it picks the audio links out of an entry, and it turns them into the
-// ABSTrack shape AudiobookTimeline already understands, using durations probed
+// AudioTrack shape AudiobookTimeline already understands, using durations probed
 // from the files themselves.
 //
-// Everything here is deliberately server-agnostic. The BookOrbit case that
-// prompted the issue (#6224) is just the worst-behaved example: it types audio
-// as application/octet-stream and names the format only in the link title, so
-// detection lives in `formats.ts` and is shared with the download path.
-import type { ABSTrack } from '@/types/audiobookshelf';
+import type { AudioTrack } from '@/types/audiobook';
 import type { FormatLink } from './formats';
 import { getAudioFormat, isAudioLink } from './formats';
 
@@ -37,8 +33,8 @@ export interface OpdsAudiobookData {
  * The audio acquisition links of an entry, in feed order.
  *
  * Feed order is the only ordering signal OPDS gives us. Servers that split an
- * audiobook into per-chapter files list them in order (BookOrbit sorts by
- * filename), so it is a better guess than sorting by a title we cannot parse
+ * audiobook into per-chapter files list them in order, so it is a better guess than
+ * sorting by a title we cannot parse
  * reliably across languages.
  */
 export const pickAudioLinks = <T extends FormatLink>(links: T[]): T[] => links.filter(isAudioLink);
@@ -73,8 +69,8 @@ export const audioMimeType = (link: FormatLink): string => {
 export const buildOpdsAudioTracks = (
   links: OpdsAudioTrackLink[],
   durations: number[],
-): ABSTrack[] => {
-  const tracks: ABSTrack[] = [];
+): AudioTrack[] => {
+  const tracks: AudioTrack[] = [];
   let startOffset = 0;
   links.forEach((link, i) => {
     const duration = durations[i];
@@ -104,10 +100,7 @@ export const isOpdsAudioFilePath = (filePath: string | undefined): boolean =>
   !!filePath && filePath.startsWith(OPDS_AUDIO_SCHEME);
 
 /**
- * Pack the whole entry into the synthetic filePath, the way `pse://` does for a
- * streamed comic. An OPDS audiobook has no server-side id to point at -- the
- * links ARE its identity -- so they travel with the book rather than being
- * re-fetched from a feed the user may have navigated away from.
+ * Store audio links in the file path so playback can resume outside the feed.
  */
 export const makeOpdsAudioFilePath = (data: OpdsAudiobookData): string =>
   OPDS_AUDIO_SCHEME + encodeURIComponent(JSON.stringify(data));

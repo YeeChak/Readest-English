@@ -1,3 +1,4 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React from 'react';
 
@@ -16,7 +17,6 @@ import { eventDispatcher } from '@/utils/event';
 import { canPairAudiobook } from '@/utils/audiobook';
 import { DOWNLOAD_READEST_URL } from '@/services/constants';
 import { saveViewSettings } from '@/helpers/settings';
-import { setProofreadRulesVisibility } from '@/app/reader/components/ProofreadRules';
 import { setAboutDialogVisible } from '@/components/AboutWindow';
 import useBooksManager from '../../hooks/useBooksManager';
 import { openBookDetails } from '../../utils/bookDetails';
@@ -129,21 +129,7 @@ const BookMenu: React.FC<BookMenuProps> = ({
     unsetParallel(bookKeys);
     setIsDropdownOpen?.(false);
   };
-  const showProofreadRulesWindow = () => {
-    setProofreadRulesVisibility(true);
-    setIsDropdownOpen?.(false);
-  };
-  // `provider` addresses one sync backend: KOSync, BookOrbit and Grimmory sync
-  // progress through the same hook and would otherwise all answer.
-  type ProgressProvider = 'kosync' | 'bookorbit' | 'grimmory';
-  const handlePullKOSync = (provider: ProgressProvider) => () => {
-    eventDispatcher.dispatch('pull-kosync', { bookKey: sideBarBookKey, provider });
-    setIsDropdownOpen?.(false);
-  };
-  const handlePushKOSync = (provider: ProgressProvider) => () => {
-    eventDispatcher.dispatch('push-kosync', { bookKey: sideBarBookKey, provider });
-    setIsDropdownOpen?.(false);
-  };
+  const readwiseEnabled = useFeatureEnabled('readwise') && settings.readwise.enabled;
   const handlePushReadwise = () => {
     eventDispatcher.dispatch('readwise-push-all', { bookKey: sideBarBookKey });
     setIsDropdownOpen?.(false);
@@ -156,25 +142,6 @@ const BookMenu: React.FC<BookMenuProps> = ({
     eventDispatcher.dispatch('obsidian-push-all', { bookKey: sideBarBookKey });
     setIsDropdownOpen?.(false);
   };
-  const handlePushHardcoverNotes = () => {
-    eventDispatcher.dispatch('hardcover-push-notes', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  const handlePushHardcoverProgress = () => {
-    eventDispatcher.dispatch('hardcover-push-progress', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  const handlePullHardcoverProgress = () => {
-    eventDispatcher.dispatch('hardcover-pull-progress', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  // Hosted by ReaderContent (like the audiobook dialog) so the picker
-  // outlives this dropdown.
-  const handleLinkHardcoverBook = () => {
-    eventDispatcher.dispatch('hardcover-link-book', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  const hardcoverLink = bookConfig?.hardcover;
   const handlePushPageboundProgress = () => {
     eventDispatcher.dispatch('pagebound-push-progress', { bookKey: sideBarBookKey });
     setIsDropdownOpen?.(false);
@@ -185,24 +152,7 @@ const BookMenu: React.FC<BookMenuProps> = ({
   };
   const pageboundLink = bookConfig?.pagebound;
   const pageboundEnabled = !!(settings.pagebound?.enabled && settings.pagebound.refreshToken);
-  const handlePushNeoDBProgress = () => {
-    eventDispatcher.dispatch('neodb-push-progress', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  const handlePushNeoDBNotes = () => {
-    eventDispatcher.dispatch('neodb-push-notes', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  const handleLinkNeoDBBook = () => {
-    eventDispatcher.dispatch('neodb-link-book', { bookKey: sideBarBookKey });
-    setIsDropdownOpen?.(false);
-  };
-  const neodbEnabled = !!(settings.neodb?.enabled && settings.neodb.accessToken);
-  const neodbLink =
-    bookConfig?.neodb?.server === settings.neodb?.server ? bookConfig?.neodb : undefined;
   const obsidianEnabled = !!(settings.obsidian?.enabled && settings.obsidian.folder);
-  const bookOrbitProgressSync = settings.bookorbit.enabled && settings.bookorbit.syncProgress;
-  const grimmoryProgressSync = settings.grimmory.enabled && settings.grimmory.syncProgress;
   // Routed through Annotator (per-book, long-lived) so that the
   // confirmation dialog isn't unmounted with the dropdown menu.
   const handleClearAnnotations = () => {
@@ -260,42 +210,13 @@ const BookMenu: React.FC<BookMenuProps> = ({
         ) : (
           <MenuItem label={_('Enter Parallel Sync')} onClick={handleSetParallel} />
         ))}
-      {(settings.kosync.enabled ||
-        bookOrbitProgressSync ||
-        grimmoryProgressSync ||
-        settings.readwise.enabled ||
-        settings.hardcover.enabled ||
+      {(readwiseEnabled ||
         pageboundEnabled ||
-        neodbEnabled ||
         obsidianEnabled ||
         (settings.notion.enabled && settings.notion.accessToken && settings.notion.databaseId)) && (
         <hr aria-hidden='true' className='border-base-200 my-1' />
       )}
-      {settings.kosync.enabled && (
-        <MenuItem label={_('KOReader Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushKOSync('kosync')} />
-            <MenuItem label={_('Pull Progress')} noIcon onClick={handlePullKOSync('kosync')} />
-          </ul>
-        </MenuItem>
-      )}
-      {bookOrbitProgressSync && (
-        <MenuItem label={_('BookOrbit Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushKOSync('bookorbit')} />
-            <MenuItem label={_('Pull Progress')} noIcon onClick={handlePullKOSync('bookorbit')} />
-          </ul>
-        </MenuItem>
-      )}
-      {grimmoryProgressSync && (
-        <MenuItem label={_('Grimmory Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushKOSync('grimmory')} />
-            <MenuItem label={_('Pull Progress')} noIcon onClick={handlePullKOSync('grimmory')} />
-          </ul>
-        </MenuItem>
-      )}
-      {settings.readwise.enabled && (
+      {readwiseEnabled && (
         <MenuItem label={_('Readwise Sync')} detailsOpen={false} buttonClass='py-2'>
           <ul className='flex flex-col ps-1'>
             <MenuItem label={_('Push Highlights')} noIcon onClick={handlePushReadwise} />
@@ -316,21 +237,6 @@ const BookMenu: React.FC<BookMenuProps> = ({
           </ul>
         </MenuItem>
       )}
-      {settings.hardcover.enabled && (
-        <MenuItem label={_('Hardcover Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushHardcoverProgress} />
-            <MenuItem label={_('Pull Progress')} noIcon onClick={handlePullHardcoverProgress} />
-            <MenuItem label={_('Push Notes')} noIcon onClick={handlePushHardcoverNotes} />
-            <MenuItem
-              label={_('Link Book')}
-              description={hardcoverLink?.title}
-              noIcon
-              onClick={handleLinkHardcoverBook}
-            />
-          </ul>
-        </MenuItem>
-      )}
       {pageboundEnabled && (
         <MenuItem label={_('Pagebound Sync')} detailsOpen={false} buttonClass='py-2'>
           <ul className='flex flex-col ps-1'>
@@ -344,22 +250,7 @@ const BookMenu: React.FC<BookMenuProps> = ({
           </ul>
         </MenuItem>
       )}
-      {neodbEnabled && (
-        <MenuItem label={_('NeoDB Sync')} detailsOpen={false} buttonClass='py-2'>
-          <ul className='flex flex-col ps-1'>
-            <MenuItem label={_('Push Progress')} noIcon onClick={handlePushNeoDBProgress} />
-            <MenuItem label={_('Push Notes')} noIcon onClick={handlePushNeoDBNotes} />
-            <MenuItem
-              label={_('Link Book')}
-              description={neodbLink?.title}
-              noIcon
-              onClick={handleLinkNeoDBBook}
-            />
-          </ul>
-        </MenuItem>
-      )}
       <hr aria-hidden='true' className='border-base-200 my-1' />
-      <MenuItem label={_('Proofread')} onClick={showProofreadRulesWindow} />
       {showPairAudiobook && (
         <MenuItem
           label={bookConfig?.audiobook ? _('Manage Audiobook') : _('Pair Audiobook')}

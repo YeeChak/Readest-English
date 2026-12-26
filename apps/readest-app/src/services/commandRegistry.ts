@@ -568,12 +568,6 @@ const controlPanelItems = [
     section: 'Annotation Tools',
   },
   {
-    id: 'settings.control.showInstantDrawButton',
-    labelKey: _('Show Instant Draw Button'),
-    keywords: ['instant', 'draw', 'handwriting', 'pen', 'stylus', 'ink', 'button', 'toolbar'],
-    section: 'Annotation Tools',
-  },
-  {
     id: 'settings.control.copyToNotebook',
     labelKey: _('Copy to Notebook'),
     keywords: ['copy', 'notebook', 'annotation', 'excerpt'],
@@ -590,6 +584,29 @@ const controlPanelItems = [
     labelKey: _('Paging Animation'),
     keywords: ['paging', 'animation', 'transition', 'effect'],
     section: 'Animation',
+  },
+  {
+    id: 'settings.control.tapToLookup',
+    labelKey: _('Touch Lookup (Center Zone)'),
+    keywords: [
+      'tap',
+      'lookup',
+      'dictionary',
+      'gesture',
+      'touch',
+      'selection',
+      'S Pen',
+      'spen',
+      'stylus',
+      '查词',
+      '点按查词',
+      '阅读手势',
+      '触控',
+      '选文',
+      '手写笔',
+      '触控笔',
+    ],
+    section: 'English Learning & Tap-to-Lookup',
   },
   {
     id: 'settings.control.einkMode',
@@ -821,11 +838,6 @@ const actionItems = [
     labelKey: _('About Readest'),
     keywords: ['about', 'readest', 'version', 'info'],
   },
-  {
-    id: 'action.telemetry',
-    labelKey: _('Help improve Readest'),
-    keywords: ['telemetry', 'analytics', 'improve', 'statistics'],
-  },
 ];
 
 // The panel a settings item's id names (`settings.<panel>.<item>`): Settings opens a search
@@ -856,7 +868,6 @@ export interface CommandRegistryOptions {
   reloadPage: () => void;
   toggleOpenLastBooks: () => void;
   showAbout: () => void;
-  toggleTelemetry: () => void;
   isDesktop: boolean;
   // TODO: add reader-specific actions when reader is open (tts, bookmark, etc.)
 }
@@ -908,11 +919,9 @@ export const buildCommandRegistry = (options: CommandRegistryOptions): CommandIt
     items.push(createSettingsItem(def, 'Language'));
   }
 
-  // add ai panel items (only in dev, as of now atleast)
-  if (process.env.NODE_ENV !== 'production') {
-    for (const def of aiPanelItems) {
-      items.push(createSettingsItem(def, 'AI'));
-    }
+  // add AI panel items
+  for (const def of aiPanelItems) {
+    items.push(createSettingsItem(def, 'AI'));
   }
 
   // add tts panel items
@@ -1002,13 +1011,6 @@ export const buildCommandRegistry = (options: CommandRegistryOptions): CommandIt
     createActionItem({
       id: 'action.about',
       action: options.showAbout,
-    }),
-  );
-
-  items.push(
-    createActionItem({
-      id: 'action.telemetry',
-      action: options.toggleTelemetry,
     }),
   );
 

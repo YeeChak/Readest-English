@@ -34,6 +34,22 @@ export const getMaxInlineSize = (viewSettings: ViewSettings) => {
       : viewSettings.maxInlineSize;
 };
 
+export const usesMobileColumnLimit = () => {
+  if (typeof navigator === 'undefined') return false;
+  const os = getOSPlatform();
+  return os === 'android' || os === 'ios' || (os === 'macos' && navigator.maxTouchPoints > 1);
+};
+
+// The paginator starts a second column as soon as the pane exceeds the line
+// width (e.g. 738px vs 720px). Keep at least 400 CSS px per mobile page,
+// including its margins, without changing either of the saved upper bounds.
+export const getMaxColumnCount = (viewSettings: ViewSettings, pageWidth: number) => {
+  const { maxColumnCount, vertical, scrolled } = viewSettings;
+  if (maxColumnCount <= 1 || vertical || scrolled || !(pageWidth > 0)) return maxColumnCount;
+  if (!usesMobileColumnLimit()) return maxColumnCount;
+  return Math.min(maxColumnCount, Math.max(1, Math.floor(pageWidth / 400)));
+};
+
 /**
  * Whether the paginator will lay the page out as a two-column spread,
  * mirroring its column count: min(maxColumnCount, ceil(width / maxInlineSize)).
@@ -42,7 +58,7 @@ export const expectsColumnSpread = (
   viewSettings: ViewSettings,
   pageWidth: number,
   layout = {
-    maxColumnCount: viewSettings.maxColumnCount,
+    maxColumnCount: getMaxColumnCount(viewSettings, pageWidth),
     maxInlineSize: getMaxInlineSize(viewSettings),
   },
 ) => {

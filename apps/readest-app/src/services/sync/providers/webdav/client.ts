@@ -1,3 +1,4 @@
+import { conditionalHeaders, SyncConflictError, type PutOptions } from '../../file/provider';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { isTauriAppPlatform } from '@/services/environment';
 import { bufferBody } from '@/services/sync/providers/bufferedFetch';
@@ -547,21 +548,39 @@ export const putFile = async (
   config: WebDAVConfig,
   path: string,
   body: string,
-  contentType: string = 'application/json; charset=utf-8',
+  contentType?: string,
 ): Promise<void> => {
+  await putConditional(config, path, body, { contentType });
+};
+export const putConditional = async (
+  config: WebDAVConfig,
+  path: string,
+  body: string | ArrayBuffer,
+  options: PutOptions = {},
+) => {
+  const contentType =
+    options.contentType ??
+    (typeof body === 'string' ? 'application/json; charset=utf-8' : 'application/octet-stream');
   const response = await requestWithMethod(config, path, 'PUT', {
-    headers: { 'Content-Type': contentType },
+    headers: { 'Content-Type': contentType, ...conditionalHeaders(options) },
     body,
   });
   if (response.status === 401 || response.status === 403) {
     throw new WebDAVRequestError('Authentication failed', response.status, 'AUTH_FAILED');
   }
+  if (response.status === 412)
+    throw new SyncConflictError(
+      path,
+      options.ifMatch ?? options.ifNoneMatch ?? '*',
+      response.headers?.get('etag') ?? undefined,
+    );
   // 200 (existing file replaced), 201 (created), 204 (no content). Some
   // servers also return 207 multistatus for PUT — accept that too rather
   // than fail loudly on a corner-case server quirk.
   if (![200, 201, 204, 207].includes(response.status)) {
     throw new WebDAVRequestError(`PUT failed with status ${response.status}`, response.status);
   }
+  return { etag: response.headers?.get('etag') ?? undefined };
 };
 
 /**

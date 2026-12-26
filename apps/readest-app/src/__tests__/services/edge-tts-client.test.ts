@@ -158,9 +158,8 @@ describe('EdgeTTSClient', () => {
       expect(voices.map((v) => v.id)).toContain('en-US-AriaNeural');
     });
 
-    test('wss failure falls back to https when controller is authenticated', async () => {
+    test('wss failure falls back to https', async () => {
       const mockController = {
-        isAuthenticated: true,
         dispatchEvent: vi.fn(),
       } as unknown as TTSController;
       const c = new EdgeTTSClient(mockController);
@@ -180,10 +179,9 @@ describe('EdgeTTSClient', () => {
       expect(callCount).toBe(2);
     });
 
-    test('wss failure does not fall back to https on Tauri even when authenticated', async () => {
+    test('wss failure does not fall back to https on Tauri', async () => {
       tauriPlatform = true;
       const mockController = {
-        isAuthenticated: true,
         dispatchEvent: vi.fn(),
       } as unknown as TTSController;
       const c = new EdgeTTSClient(mockController);
@@ -201,10 +199,9 @@ describe('EdgeTTSClient', () => {
       expect(callCount).toBe(1);
     });
 
-    test('wss failure dispatches tts-need-auth when not authenticated', async () => {
+    test('wss failure does not request an account', async () => {
       const dispatchEvent = vi.fn();
       const mockController = {
-        isAuthenticated: false,
         dispatchEvent,
       } as unknown as TTSController;
       const c = new EdgeTTSClient(mockController);
@@ -213,14 +210,13 @@ describe('EdgeTTSClient', () => {
 
       const result = await c.init();
       expect(result).toBe(false);
-      expect(dispatchEvent).toHaveBeenCalledWith(
+      expect(dispatchEvent).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: 'tts-need-auth' }),
       );
     });
 
     test('https failure sets initialized to false', async () => {
       const mockController = {
-        isAuthenticated: true,
         dispatchEvent: vi.fn(),
       } as unknown as TTSController;
       const c = new EdgeTTSClient(mockController);

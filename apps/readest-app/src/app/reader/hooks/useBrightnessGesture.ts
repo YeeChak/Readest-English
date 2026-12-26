@@ -47,13 +47,12 @@ export const useBrightnessGesture = (
 ) => {
   const { appService, envConfig } = useEnv();
   const { settings } = useSettingsStore();
-  const { getView, getViewSettings } = useReaderStore();
+  const renderer = useReaderStore((s) => s.getView(bookKey)?.renderer);
+  const scrolled = useReaderStore((s) => !!s.getViewSettings(bookKey)?.scrolled);
   const { getScreenBrightness, setScreenBrightness } = useDeviceControlStore();
   const { safeAreaInsets, isIPhoneDuo } = useThemeStore();
 
   const hasScreenBrightness = !!appService?.hasScreenBrightness;
-  const viewSettings = getViewSettings(bookKey);
-  const renderer = getView(bookKey)?.renderer;
   const brightnessGestureEnabled = hasScreenBrightness && settings.swipeBrightnessGesture;
 
   const [overlayVisible, setOverlayVisible] = useState(false);
@@ -69,7 +68,7 @@ export const useBrightnessGesture = (
   });
   latestRef.current = {
     enabled: brightnessGestureEnabled,
-    scrolled: !!viewSettings?.scrolled,
+    scrolled,
     autoBrightness: settings.autoScreenBrightness,
     renderer,
     edgeInset: isIPhoneDuo ? safeAreaInsets?.left || 0 : 0,

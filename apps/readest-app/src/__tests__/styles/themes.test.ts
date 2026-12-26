@@ -5,6 +5,7 @@ import {
   generateLightPalette,
   generateDarkPalette,
   themeVariables,
+  themes,
   applyCustomTheme,
   type BaseColor,
   type CustomTheme,
@@ -178,6 +179,19 @@ describe('palette contrast', () => {
 });
 
 describe('themeVariables', () => {
+  it('keeps selected text readable on both the panel and the highlighted control', () => {
+    for (const { colors } of themes) {
+      for (const scheme of ['light', 'dark'] as const) {
+        const vars = themeVariables(colors[scheme], scheme);
+        for (const bg of ['--color-base-100', '--ui-selected-fill']) {
+          expect(
+            tinycolor.readability(vars['--ui-selected-ink']!, vars[bg]!),
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   const palette = generateLightPalette({ bg: '#ffffff', fg: '#171717', primary: '#0066cc' });
 
   it('emits daisyUI 5 color tokens as plain colors', () => {

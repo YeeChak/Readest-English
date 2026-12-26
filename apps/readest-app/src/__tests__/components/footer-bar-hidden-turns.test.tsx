@@ -21,7 +21,6 @@ vi.mock('@/app/reader/hooks/useWindowFocusRestore', () => ({
   useWindowFocusRestore: () => () => false,
 }));
 vi.mock('@/app/reader/components/tts/TTSControl', () => ({ default: () => null }));
-vi.mock('@/app/reader/components/rsvp', () => ({ RSVPControl: () => null }));
 vi.mock('@/components/Button', () => ({
   default: ({ label }: { label?: string }) => {
     counts.buttons++;

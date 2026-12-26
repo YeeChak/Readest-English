@@ -1,69 +1,14 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import {
-  canPairAudiobook,
-  isAudiobook,
-  buildAbsEbookUrl,
-  makeAbsCompanionEbookPath,
-  makeAbsFilePath,
-  parseAbsFilePath,
-  splitLibraryOpenIds,
-} from '@/utils/audiobook';
+import { canPairAudiobook, splitLibraryOpenIds } from '@/utils/audiobook';
 import type { Book } from '@/types/book';
-
-describe('audiobook helpers', () => {
-  it('builds and parses abs:// file paths round-trip', () => {
-    const path = makeAbsFilePath('server-1', 'item-abc');
-    expect(path).toBe('abs://server-1/item-abc');
-    expect(parseAbsFilePath(path)).toEqual({ serverId: 'server-1', itemId: 'item-abc' });
-  });
-
-  it('builds and parses the path of the ebook in an item with audio (#8483)', () => {
-    const path = makeAbsCompanionEbookPath('server-1', 'item-abc');
-    expect(path).toBe('abs-ebook://server-1/item-abc');
-    expect(parseAbsFilePath(path)).toEqual({
-      serverId: 'server-1',
-      itemId: 'item-abc',
-      companion: true,
-    });
-    expect(parseAbsFilePath(makeAbsFilePath('server-1', 'item-abc'))?.companion).toBeFalsy();
-    expect(parseAbsFilePath('abs-ebook://only-server')).toBeNull();
-  });
-
-  it('builds an authenticated ABS ebook URL', () => {
-    expect(buildAbsEbookUrl({ url: 'https://abs.example/', accessToken: 'a+b&c' }, 'item/1')).toBe(
-      'https://abs.example/api/items/item%2F1/ebook?token=a%2Bb%26c',
-    );
-  });
-
-  it('parseAbsFilePath rejects non-abs paths', () => {
-    expect(parseAbsFilePath('/books/x.epub')).toBeNull();
-    expect(parseAbsFilePath(undefined)).toBeNull();
-    expect(parseAbsFilePath('abs://only-server')).toBeNull();
-  });
-
-  it('isAudiobook keys on the ABS format', () => {
-    expect(isAudiobook({ format: 'ABS' })).toBe(true);
-    expect(isAudiobook({ format: 'EPUB' })).toBe(false);
-    expect(
-      isAudiobook({
-        format: 'ABS',
-        metadata: { title: 'Ebook', author: 'A', language: '', absMediaType: 'ebook' },
-      }),
-    ).toBe(false);
-  });
-});
 
 describe('splitLibraryOpenIds', () => {
   const books: Record<string, Pick<Book, 'format' | 'metadata'>> = {
-    a1: { format: 'ABS' },
-    a2: { format: 'ABS' },
+    a1: { format: 'OPDSAUDIO' },
+    a2: { format: 'OPDSAUDIO' },
     e1: { format: 'EPUB', metadata: undefined },
     e2: { format: 'EPUB', metadata: undefined },
-    absEbook: {
-      format: 'ABS',
-      metadata: { title: 'E', author: 'A', language: '', absMediaType: 'ebook' },
-    },
   };
   const lookup = (hash: string) => books[hash];
 
@@ -79,14 +24,6 @@ describe('splitLibraryOpenIds', () => {
     expect(splitLibraryOpenIds(['e1'], lookup)).toEqual({
       audiobookHash: null,
       readerIds: ['e1'],
-      droppedAudiobooks: false,
-    });
-  });
-
-  it('leaves a streamed ABS ebook in the reader ids', () => {
-    expect(splitLibraryOpenIds(['absEbook'], lookup)).toEqual({
-      audiobookHash: null,
-      readerIds: ['absEbook'],
       droppedAudiobooks: false,
     });
   });
@@ -125,25 +62,6 @@ describe('canPairAudiobook', () => {
       canPairAudiobook({ book: { format: 'EPUB' }, docFormat: 'EPUB', bookDoc: epubDoc }),
     ).toBe(true);
     expect(canPairAudiobook({ book: { format: 'EPUB' }, bookDoc: { toc } })).toBe(true);
-  });
-
-  it('allows an EPUB streamed from Audiobookshelf, whose stub format is ABS', () => {
-    expect(canPairAudiobook({ book: { format: 'ABS' }, docFormat: 'EPUB', bookDoc: epubDoc })).toBe(
-      true,
-    );
-  });
-
-  it('rejects other formats streamed from Audiobookshelf', () => {
-    expect(canPairAudiobook({ book: { format: 'ABS' }, docFormat: 'MOBI', bookDoc: { toc } })).toBe(
-      false,
-    );
-    expect(
-      canPairAudiobook({
-        book: { format: 'ABS' },
-        docFormat: 'PDF',
-        bookDoc: { toc, rendition: { layout: 'pre-paginated' } },
-      }),
-    ).toBe(false);
   });
 
   it('rejects fixed-layout EPUBs, books without a table of contents, and unloaded books', () => {

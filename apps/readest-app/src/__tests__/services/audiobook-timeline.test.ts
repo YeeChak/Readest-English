@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { AudiobookTimeline } from '@/services/audiobook/AudiobookTimeline';
-import type { ABSChapter, ABSTrack } from '@/types/audiobookshelf';
+import type { AudioChapter, AudioTrack } from '@/types/audiobook';
 
-const track = (index: number, startOffset: number, duration: number): ABSTrack => ({
+const track = (index: number, startOffset: number, duration: number): AudioTrack => ({
   index,
   startOffset,
   duration,
@@ -11,7 +11,7 @@ const track = (index: number, startOffset: number, duration: number): ABSTrack =
   mimeType: 'audio/mpeg',
 });
 const tracks = [track(1, 0, 100), track(2, 100, 50), track(3, 150, 200)];
-const chapters: ABSChapter[] = [
+const chapters: AudioChapter[] = [
   { id: 0, start: 0, end: 120, title: 'One' },
   { id: 1, start: 120, end: 350, title: 'Two' },
 ];
@@ -62,7 +62,7 @@ describe('AudiobookTimeline', () => {
   });
 
   it('clamps offset to track duration with drifted startOffsets (VBR)', () => {
-    // Simulate ABS startOffset drift: gap between track 1 and 2
+    // Simulate OPDSAUDIO startOffset drift: gap between track 1 and 2
     // Track 1: startOffset 0, duration 100
     // Track 2: startOffset 105 (drift: 5s gap), duration 50
     // Total duration = 100 + 50 = 150

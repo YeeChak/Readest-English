@@ -24,28 +24,11 @@ vi.mock('@tauri-apps/plugin-http', () => ({
   fetch: vi.fn(),
 }));
 
-// Stub Supabase so importing the full providers registry (which pulls in
-// deepl.ts → @/utils/access → @/utils/supabase) doesn't instantiate a real
-// GoTrueClient on every `vi.resetModules()` round. Without this, each test
-// that dynamically imports the registry logs a "Multiple GoTrueClient
-// instances" warning from the real Supabase client.
-vi.mock('@/utils/supabase', () => ({
-  supabase: {
-    auth: { getSession: vi.fn().mockResolvedValue({ data: { session: null } }) },
-    from: vi.fn(),
-  },
-}));
-
 vi.mock('@/utils/simplecc', () => ({
   initSimpleCC: vi.fn(async () => {}),
   // Stand-in for the real OpenCC conversion; the assertions only need to see
   // that the Simplified reply was routed through it with the right variant.
   runSimpleCC: vi.fn((text: string) => text.replace(/只/g, '隻').replace(/过/g, '過')),
-}));
-
-vi.mock('@/utils/access', () => ({
-  getSubscriptionPlan: vi.fn(() => 'free'),
-  getTranslationQuota: vi.fn(() => 1000),
 }));
 
 const mockFetch = vi.fn();
@@ -388,7 +371,7 @@ describe('yandexProvider', () => {
     expect(result).toEqual(['<Hello>']);
 
     for (const [, init] of mockFetch.mock.calls) {
-      expect(init.headers['Authorization']).toBe('Bearer readest-access-token');
+      expect(init.headers['Authorization']).toBeUndefined();
     }
     const urls = mockFetch.mock.calls.map(([url]) => String(url));
     expect(urls[0]).toContain('/api/yandex-translate?endpoint=session');
@@ -396,17 +379,6 @@ describe('yandexProvider', () => {
     expect(urls[1]).toContain('source_lang=en');
     expect(urls[1]).toContain('target_lang=fr');
     // the browser must not try to set the Referer — the proxy attaches it
-    expect(mockTauriFetch).not.toHaveBeenCalled();
-  });
-
-  it('rejects web requests without a Readest token before fetching', async () => {
-    vi.mocked(isTauriAppPlatform).mockReturnValue(false);
-
-    const { yandexProvider } = await import('@/services/translators/providers/yandex');
-    await expect(yandexProvider.translate(['Hello'], 'en', 'fr')).rejects.toThrow(
-      'yandex translate requires authentication in web builds',
-    );
-    expect(mockFetch).not.toHaveBeenCalled();
     expect(mockTauriFetch).not.toHaveBeenCalled();
   });
 
@@ -565,7 +537,6 @@ describe('yandexProvider', () => {
     const { yandexProvider } = await import('@/services/translators/providers/yandex');
     expect(yandexProvider.name).toBe('yandex');
     expect(yandexProvider.label).toBe('Yandex Translate');
-    expect(yandexProvider.authRequired).toBe(false);
   });
 
   it('translates multiple texts in parallel', async () => {
@@ -902,6 +873,21 @@ describe('deeplProvider', () => {
 
   const sentBody = () => JSON.parse(String(mockFetch.mock.calls[0]![1].body));
 
+  it.each([
+    200, 404,
+  ])('explains how to recover from an HTML proxy response (%i)', async (status) => {
+    mockFetch.mockResolvedValue(
+      new Response('<!DOCTYPE html><html></html>', {
+        status,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    const { deeplProvider } = await import('@/services/translators/providers/deepl');
+    await expect(deeplProvider.translate(['slaughtered'], 'en', 'zh-CN')).rejects.toThrow(
+      /DeepL.*unavailable.*Microsoft.*Google.*Settings/,
+    );
+  });
+
   it('sends the script subtag in canonical case, not upper-cased', async () => {
     // The service 500s on `ZH-HANT` and on `ZH-TW`, but answers 200 with real
     // Traditional Chinese for `ZH-Hant` — verified against the live endpoint.
@@ -1027,14 +1013,6 @@ describe('azureProvider', () => {
     // The browser must never be asked to fetch bing.com directly — it has no
     // CORS headers, so such a request would be blocked.
     expect(urls.some((url) => url.includes('bing.com'))).toBe(false);
-  });
-
-  it('requires authentication only in web builds', async () => {
-    const { azureProvider } = await import('@/services/translators/providers/azure');
-    expect(azureProvider.authRequired).toBe(true);
-
-    vi.mocked(isTauriAppPlatform).mockReturnValue(true);
-    expect(azureProvider.authRequired).toBe(false);
   });
 
   it('splits texts over the 1000 character limit and rejoins them', async () => {
@@ -1179,14 +1157,6 @@ describe('azureProvider', () => {
       .mocked(tauriFetch)
       .mock.calls.filter((call) => String(call[0]).includes('ttranslatev3'));
     expect(translateCalls).toHaveLength(24);
-  });
-
-  it('rejects in web builds when there is no user token', async () => {
-    const { azureProvider } = await import('@/services/translators/providers/azure');
-    await expect(azureProvider.translate(['Hello'], 'en', 'fr')).rejects.toThrow(
-      'azure translate requires authentication in web builds',
-    );
-    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('scrapes bing directly on Tauri, bypassing the proxy', async () => {
@@ -1446,38 +1416,24 @@ describe('provider registry availability handling', () => {
     expect(names).toContain('yandex');
   });
 
-  it('requires authentication for yandex only in web builds', async () => {
+  it('offers Yandex in both web and native builds', async () => {
     const { getTranslator, isTranslatorAvailable } = await import(
       '@/services/translators/providers'
     );
     const yandex = getTranslator('yandex')!;
 
     vi.mocked(isTauriAppPlatform).mockReturnValue(false);
-    expect(isTranslatorAvailable(yandex, false, false)).toBe(false);
-    expect(isTranslatorAvailable(yandex, true, false)).toBe(true);
+    expect(isTranslatorAvailable(yandex)).toBe(true);
 
     vi.mocked(isTauriAppPlatform).mockReturnValue(true);
-    expect(isTranslatorAvailable(yandex, false, false)).toBe(true);
+    expect(isTranslatorAvailable(yandex)).toBe(true);
   });
 
   it('isTranslatorAvailable returns false for disabled providers', async () => {
     const { isTranslatorAvailable } = await import('@/services/translators/providers');
     const disabled = { name: 'x', label: 'X', disabled: true, translate: async () => [] };
-    expect(isTranslatorAvailable(disabled, true, true)).toBe(false);
-    expect(isTranslatorAvailable(disabled, false, false)).toBe(false);
-  });
-
-  it('isTranslatorAvailable returns false for authRequired without token', async () => {
-    const { isTranslatorAvailable } = await import('@/services/translators/providers');
-    const authed = { name: 'x', label: 'X', authRequired: true, translate: async () => [] };
-    expect(isTranslatorAvailable(authed, false, false)).toBe(false);
-    expect(isTranslatorAvailable(authed, true, false)).toBe(true);
-  });
-
-  it('isTranslatorAvailable returns false when quota is exceeded', async () => {
-    const { isTranslatorAvailable } = await import('@/services/translators/providers');
-    const exhausted = { name: 'x', label: 'X', quotaExceeded: true, translate: async () => [] };
-    expect(isTranslatorAvailable(exhausted, true, false)).toBe(false);
+    expect(isTranslatorAvailable(disabled)).toBe(false);
+    expect(isTranslatorAvailable(disabled)).toBe(false);
   });
 
   it('getTranslatorDisplayLabel returns the plain label for healthy providers', async () => {
@@ -1485,7 +1441,7 @@ describe('provider registry availability handling', () => {
       '@/services/translators/providers'
     );
     const google = getTranslator('google')!;
-    expect(getTranslatorDisplayLabel(google, true, false, (s) => s)).toBe('Google Translate');
+    expect(getTranslatorDisplayLabel(google, (s) => s)).toBe('Google Translate');
   });
 });
 

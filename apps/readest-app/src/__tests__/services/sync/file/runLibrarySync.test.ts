@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { useSettingsStore } from '@/store/settingsStore';
-import { setCachedUserPlan } from '@/services/sync/cloudSyncProvider';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useFileSyncStore } from '@/store/fileSyncStore';
 import type { SystemSettings } from '@/types/settings';
@@ -57,10 +56,6 @@ vi.mock('@/services/sync/providers/gdrive/auth/webTokenStore', async (importOrig
   ...(await importOriginal<typeof import('@/services/sync/providers/gdrive/auth/webTokenStore')>()),
   hasValidWebDriveToken: vi.fn(() => false),
 }));
-vi.mock('@/services/sync/providers/dropbox/webAuthCodeFlow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/services/sync/providers/dropbox/webAuthCodeFlow')>()),
-  hasValidWebDropboxToken: vi.fn(() => false),
-}));
 vi.mock('@/services/sync/providers/onedrive/webAuthCodeFlow', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/sync/providers/onedrive/webAuthCodeFlow')>()),
   hasValidWebOneDriveToken: vi.fn(() => false),
@@ -75,7 +70,6 @@ vi.mock('@/services/sync/providers/icloud/buildICloudProvider', () => ({
 import { readFlowState } from '@/services/sync/dataFlow/log';
 import { isWebAppPlatform } from '@/services/environment';
 import { hasValidWebDriveToken } from '@/services/sync/providers/gdrive/auth/webTokenStore';
-import { hasValidWebDropboxToken } from '@/services/sync/providers/dropbox/webAuthCodeFlow';
 import { hasValidWebOneDriveToken } from '@/services/sync/providers/onedrive/webAuthCodeFlow';
 import {
   canBackendRun,
@@ -142,7 +136,6 @@ describe('runFileLibrarySyncPass', () => {
     useSettingsStore.getState().setSettings(multiProviderSettings);
     useLibraryStore.setState({ library: [makeBook('h1')], libraryLoaded: true });
     useFileSyncStore.setState({ byKind: {}, activeKind: null, lastErrorByKind: {} });
-    setCachedUserPlan('pro');
   });
 
   test('runs every enabled backend in a fixed order and sums the result', async () => {
@@ -276,7 +269,6 @@ describe('runFileBookUpload', () => {
     pushBookFile.mockReset().mockResolvedValue({ uploaded: true });
     pushBookCover.mockReset().mockResolvedValue({ uploaded: true });
     useSettingsStore.getState().setSettings(multiProviderSettings);
-    setCachedUserPlan('pro');
   });
 
   test('pushes the book to every enabled backend', async () => {
@@ -308,7 +300,6 @@ describe('runFileBookDownload', () => {
   beforeEach(() => {
     downloadBookFile.mockReset();
     useSettingsStore.getState().setSettings(multiProviderSettings);
-    setCachedUserPlan('pro');
   });
 
   test('stops at the first backend that has the file', async () => {
@@ -348,7 +339,6 @@ describe('runFileFontDownload', () => {
     activateFontByContentId.mockClear();
     useCustomFontStore.setState({ activateFontByContentId });
     useSettingsStore.getState().setSettings(multiProviderSettings);
-    setCachedUserPlan('pro');
   });
 
   test('downloads from the first backend holding the font, then mounts it', async () => {
@@ -415,7 +405,6 @@ describe('getReadyFileSyncBackends', () => {
   beforeEach(() => {
     vi.mocked(isWebAppPlatform).mockReturnValue(true);
     vi.mocked(hasValidWebDriveToken).mockReturnValue(true);
-    setCachedUserPlan('pro');
   });
 
   test('includes gdrive when the web token is valid', () => {
@@ -427,15 +416,6 @@ describe('getReadyFileSyncBackends', () => {
     expect(canBackendRun('gdrive')).toBe(false);
     expect(canBackendRun('webdav')).toBe(true);
     expect(getReadyFileSyncBackends(settings)).toEqual(['webdav']);
-  });
-
-  test('drops web Dropbox while its sessionStorage token is gone, like Drive', () => {
-    const withDropbox = { ...settings, dropbox: { enabled: true } } as SystemSettings;
-    vi.mocked(hasValidWebDropboxToken).mockReturnValue(false);
-    expect(canBackendRun('dropbox')).toBe(false);
-    expect(getReadyFileSyncBackends(withDropbox)).toEqual(['webdav', 'gdrive']);
-    vi.mocked(hasValidWebDropboxToken).mockReturnValue(true);
-    expect(getReadyFileSyncBackends(withDropbox)).toEqual(['webdav', 'gdrive', 'dropbox']);
   });
 
   test('drops web OneDrive while its sessionStorage token is gone, like Drive', () => {
@@ -453,11 +433,6 @@ describe('getReadyFileSyncBackends', () => {
     expect(getReadyFileSyncBackends(settings)).toEqual(['webdav', 'gdrive']);
   });
 
-  test('excludes everything when the plan gate pauses third-party sync', () => {
-    setCachedUserPlan('free');
-    expect(getReadyFileSyncBackends(settings)).toEqual([]);
-  });
-
   test('rules icloud out off Apple platforms (canBackendRun false)', () => {
     expect(canBackendRun('icloud')).toBe(false);
   });
@@ -465,7 +440,6 @@ describe('getReadyFileSyncBackends', () => {
 
 describe('runFileLibrarySyncPass data flow', () => {
   const enableWebdav = () => {
-    setCachedUserPlan('pro');
     useSettingsStore.getState().setSettings({
       webdav: { enabled: true, serverUrl: 'https://dav', syncBooks: true },
     } as unknown as SystemSettings);

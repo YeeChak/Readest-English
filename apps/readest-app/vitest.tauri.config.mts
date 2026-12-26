@@ -8,6 +8,7 @@ import { loadEnvFile } from './vitest.env.mts';
 const env = { ...loadEnvFile('.env'), ...loadEnvFile('.env.tauri'), CWD: process.cwd() };
 
 export default defineConfig({
+  cacheDir: 'node_modules/.vite-tauri',
   plugins: [tsconfigPaths()],
   define: {
     'process.env': JSON.stringify(env),
@@ -22,7 +23,6 @@ export default defineConfig({
   },
   optimizeDeps: {
     include: [
-      '@supabase/supabase-js',
       '@tauri-apps/plugin-fs',
       '@tauri-apps/plugin-http',
       '@tauri-apps/api/path',
@@ -32,7 +32,6 @@ export default defineConfig({
       'iso-639-2',
       'iso-639-3',
       'js-md5',
-      'jwt-decode',
       'uuid',
     ],
     exclude: [

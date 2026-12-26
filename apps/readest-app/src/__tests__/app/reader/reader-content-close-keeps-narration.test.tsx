@@ -80,7 +80,6 @@ vi.mock('@tauri-apps/api/window', () => ({
 vi.mock('@/helpers/openWith', () => ({
   parseOpenWithFiles: h.parseOpenWithFiles,
 }));
-vi.mock('@/utils/discord', () => ({ clearDiscordPresence: vi.fn() }));
 vi.mock('@/app/reader/components/sidebar/SideBar', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/notebook/Notebook', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/notebook/NotebookTransitionAlert', () => ({
@@ -94,9 +93,6 @@ vi.mock('@/app/reader/components/BooksGrid', () => ({
   },
 }));
 vi.mock('@/app/reader/components/audiobook/AudiobookPairingDialog', () => ({
-  default: () => null,
-}));
-vi.mock('@/app/reader/components/hardcover/HardcoverLinkDialog', () => ({
   default: () => null,
 }));
 vi.mock('@/app/reader/components/pagebound/PageboundLinkDialog', () => ({

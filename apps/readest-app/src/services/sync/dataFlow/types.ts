@@ -7,20 +7,12 @@ export type FlowKind = 'progress' | 'notes' | 'books';
 export type FlowDirection = 'pull' | 'push';
 
 export type ConnectorId =
-  | 'readest-cloud'
-  | 'kosync'
-  | 'bookorbit'
-  | 'grimmory'
   | 'readwise'
-  | 'hardcover'
   | 'pagebound'
-  | 'neodb'
   | 'notion'
   | 'obsidian'
-  | 'audiobookshelf'
   | 'opds'
   | 'localsend'
-  | 'send'
   | FileSyncBackendKind;
 
 export interface ConnectionCheck {

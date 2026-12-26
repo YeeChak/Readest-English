@@ -50,15 +50,6 @@ vi.mock('@/services/tts/EdgeTTSClient', () => ({
   }),
 }));
 vi.mock('@/services/tts/NativeTTSClient', () => ({ NativeTTSClient: vi.fn() }));
-vi.mock('@/services/tts/providers/readest', () => ({
-  ReadestVoiceProvider: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
-    Object.assign(this, {
-      id: 'readest-tts',
-      getAllVoices: async () => [],
-      init: async () => false,
-    });
-  }),
-}));
 vi.mock('foliate-js/overlayer.js', () => ({ Overlayer: { highlight: 'highlightFn' } }));
 
 import { TTSController } from '@/services/tts/TTSController';
@@ -93,7 +84,7 @@ const view = {
 
 // A Read Aloud session: a new controller, initialized as the reader starts it.
 const startReadAloud = async () => {
-  const controller = new TTSController(null, view, true);
+  const controller = new TTSController(null, view);
   controller.setCustomTTSServices(() => services);
   await controller.init();
   await controller.setLang('de');

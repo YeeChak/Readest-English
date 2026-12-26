@@ -411,6 +411,58 @@ describe('getAnnotationOverlayColor', () => {
 });
 
 describe('annotation handle coordinate spaces', () => {
+  it.each([false, true])('skips empty edges in a scaled frame (vertical=%s)', (vertical) => {
+    const grid = document.createElement('div');
+    grid.id = 'gridcell-spread';
+    const frame = document.createElement('iframe');
+    grid.append(frame);
+    document.body.append(grid);
+    try {
+      frame.getBoundingClientRect = () => new DOMRect(100, 200, 400, 300);
+      Object.defineProperties(frame, {
+        clientWidth: { value: 800 },
+        clientHeight: { value: 600 },
+      });
+      const doc = frame.contentDocument!;
+      doc.body.innerHTML = '<p>Before</p><p>Selected sentence.</p><p>Signature</p>';
+      const range = doc.createRange();
+      range.setStart(doc.body.firstChild!.firstChild!, 6);
+      range.setEnd(doc.body.lastChild!.firstChild!, 0);
+      range.getClientRects = () =>
+        [
+          new DOMRect(300, 0, 0, 24),
+          new DOMRect(20, 50, 60, 20),
+          new DOMRect(20, 80, 40, 20),
+          new DOMRect(200, 120, 20, 0),
+          new DOMRect(200, 120, 0, 24),
+        ] as unknown as DOMRectList;
+      expect(getHandlePositionsFromRange('spread', range, vertical)).toEqual({
+        start: { x: vertical ? 140 : 110, y: 225 },
+        end: { x: vertical ? 110 : 130, y: 250 },
+      });
+      expect(range.toString()).toBe('Selected sentence.');
+    } finally {
+      grid.remove();
+    }
+  });
+
+  it('preserves a caret-only rectangle when there is no selected line', () => {
+    const grid = document.createElement('div');
+    grid.id = 'gridcell-caret';
+    document.body.append(grid);
+    try {
+      const range = document.createRange();
+      range.setStart(grid, 0);
+      range.getClientRects = () => [new DOMRect(10, 20, 0, 24)] as unknown as DOMRectList;
+      expect(getHandlePositionsFromRange('caret', range, false)).toEqual({
+        start: { x: 10, y: 20 },
+        end: { x: 10, y: 44 },
+      });
+    } finally {
+      grid.remove();
+    }
+  });
+
   it('keeps host-document popup handle positions in viewport coordinates', () => {
     const grid = document.createElement('div');
     grid.id = 'gridcell-popup-book';

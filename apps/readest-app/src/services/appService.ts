@@ -1,3 +1,6 @@
+import { getDir, getCoverFilename } from '@/utils/book';
+import { resolveBookContentSource } from './bookContent';
+import { getBookTranslationsDir } from '@/services/translators/bookSync';
 import { SystemSettings } from '@/types/settings';
 import { applySyncBooksAutoEnable } from '@/services/sync/cloudSyncProvider';
 import {
@@ -20,21 +23,17 @@ import { SchemaType } from '@/services/database/migrate';
 import { Book, BookConfig, BookContent, ImportBookOptions, ViewSettings } from '@/types/book';
 import type { BookNav } from '@/services/nav';
 import { getLibraryFilename, getLibraryBackupFilename } from '@/utils/book';
-import { getDirPath, getFilename } from '@/utils/path';
+import { getFilename } from '@/utils/path';
 
 import { getOSPlatform } from '@/utils/misc';
 import { broadcastGlobalSettings } from '@/utils/settingsSync';
-import { buildAbsEbookUrl, isAbsEbook, parseAbsFilePath } from '@/utils/audiobook';
 import { isStoragePermissionError, requestStoragePermission } from '@/utils/permission';
-import { ProgressHandler } from '@/utils/transfer';
-import { clearRsvpPosition } from '@/services/rsvp/persistence';
 import { CustomTextureInfo } from '@/styles/textures';
 import { CustomFont, CustomFontInfo } from '@/styles/fonts';
 import type { ImportedDictionary } from './dictionaries/types';
 import type { SelectedFile } from '@/hooks/useFileSelector';
 
 import * as BookSvc from './bookService';
-import * as CloudSvc from './cloudService';
 import * as DictSvc from './dictionaries/dictionaryService';
 import * as FontSvc from './fontService';
 import * as ImageSvc from './imageService';
@@ -364,6 +363,7 @@ export abstract class BaseAppService implements AppService {
         this.fs,
         pluginResult.unclaimed,
         dictionariesForLegacyImport,
+        onProgress,
       );
     } catch (error) {
       const name =
@@ -446,7 +446,53 @@ export abstract class BaseAppService implements AppService {
       await ttsCleanup.downloadManager.removeBook(book.hash);
       await ttsCleanup.sessionManager.stopBook(book.hash, 'deleted');
     }
-    await CloudSvc.deleteBook(this.fs, book, deleteAction);
+    const fs = this.fs;
+    if (deleteAction === 'local' || deleteAction === 'both' || deleteAction === 'purge') {
+      // Purge removes the whole folder below. For other deletions, remove only
+      // Readest's copy, never the user's original file opened in place.
+      const source = deleteAction === 'purge' ? null : await resolveBookContentSource(fs, book);
+      if (source?.kind === 'managed' && (await fs.exists(source.path, source.base))) {
+        await fs.removeFile(source.path, source.base);
+      }
+
+      // Purge erases the entire app-generated Books/<hash>/ directory — the
+      // managed book file, cover.png, and (the reason for issue #4615)
+      // config.json (reading progress, notes, bookmarks) + nav.json that the
+      // other delete actions leave behind. In-place books keep their external
+      // source file untouched; this only clears Readest's own sidecar dir.
+      if (deleteAction === 'purge') {
+        const dir = getDir(book);
+        if (await fs.exists(dir, 'Books')) {
+          await fs.removeDir(dir, 'Books', true);
+        }
+        // The per-book TTS audio cache lives under Cache (kept out of Books/
+        // so backups and sync never pick it up); purge erases every trace of
+        // the book, so drop it too. Non-purge deletes leave it: like
+        // config.json, a re-downloaded book resumes with a warm audio cache.
+        // The same goes for its synced translation batches.
+        for (const cacheDir of [`tts-cache/${book.hash}`, getBookTranslationsDir(book.hash)]) {
+          if (await fs.exists(cacheDir, 'Cache')) {
+            await fs.removeDir(cacheDir, 'Cache', true);
+          }
+        }
+      }
+
+      book.absDownloadedAt = null;
+
+      if (deleteAction === 'both' && (await fs.exists(getCoverFilename(book), 'Books'))) {
+        await fs.removeFile(getCoverFilename(book), 'Books');
+      }
+      if (deleteAction === 'local' || deleteAction === 'purge') {
+        // Mirror 'local': mark not-downloaded but leave the tombstone (deletedAt)
+        // to the caller. The page's handleBookDelete sets deletedAt and queues the
+        // cloud deletion for purge, exactly as it does for the 'both' action.
+        book.downloadedAt = null;
+      } else {
+        book.deletedAt = Date.now();
+        book.downloadedAt = null;
+        book.coverDownloadedAt = null;
+      }
+    }
     if (deleteAction === 'cloud') return;
     if (deleteAction === 'purge' && this.hasWindow) {
       const { broadcastBookPurge } = await import('@/store/bookDataStore');
@@ -472,12 +518,6 @@ export abstract class BaseAppService implements AppService {
     // Only purge drops the X-Ray: it costs tokens to make again, so the other
     // deletes keep it, as they keep the book's progress and notes.
     if (deleteAction === 'purge') {
-      try {
-        // Kept in localStorage, outside the book's folder.
-        clearRsvpPosition(book.hash);
-      } catch (err) {
-        console.warn('Failed to clear the Speed Reading position of a purged book', err);
-      }
       try {
         // A book closed while its X-Ray updates keeps updating, here or in
         // its own reader window.
@@ -507,119 +547,6 @@ export abstract class BaseAppService implements AppService {
     }
   }
 
-  async uploadFileToCloud(
-    lfp: string,
-    cfp: string,
-    base: BaseDir,
-    handleProgress: ProgressHandler,
-    hash: string,
-    temp: boolean = false,
-    media?: string,
-  ) {
-    return CloudSvc.uploadFileToCloud(
-      this.fs,
-      this.resolveFilePath.bind(this),
-      lfp,
-      cfp,
-      base,
-      handleProgress,
-      hash,
-      temp,
-      media,
-    );
-  }
-
-  async uploadReplicaFile(
-    kind: string,
-    replicaId: string,
-    filename: string,
-    lfp: string,
-    base: BaseDir,
-    onProgress: ProgressHandler,
-  ) {
-    return CloudSvc.uploadReplicaFileToCloud(this.fs, this.resolveFilePath.bind(this), {
-      kind,
-      replicaId,
-      filename,
-      lfp,
-      base,
-      onProgress,
-    });
-  }
-
-  async downloadReplicaFile(
-    kind: string,
-    replicaId: string,
-    filename: string,
-    lfp: string,
-    base: BaseDir,
-    onProgress?: ProgressHandler,
-  ) {
-    // The native downloader writes with `File::create`, which does not create
-    // parent directories, so a missing bundle dir fails as an opaque
-    // "No such file or directory (os error 2)" (issue #5675). The pull path
-    // only mkdirs when it MINTS a bundle dir for a record it has never seen —
-    // a record whose directory was lost afterwards (custom root dir changed,
-    // external storage cleared), a transfer replayed from the persisted queue,
-    // and Retry All all arrive here with nothing on disk. Book downloads have
-    // always guarded this (see cloudService.downloadBook); do the same here.
-    // `createDir` is recursive, so this is a no-op when the dir exists.
-    const bundleDir = getDirPath(lfp);
-    if (bundleDir) {
-      await this.fs.createDir(bundleDir, base, true);
-    }
-    // Resolve the relative `<bundleDir>/<filename>` lfp against the
-    // replica's base dir before downloading. Mirrors how upload uses
-    // `resolveFilePath(opts.lfp, opts.base)`. Without this, the writer
-    // lands the bytes at the literal lfp (no base prefix) so subsequent
-    // openFile(lfp, base) calls fail with "File not found".
-    const dst = await this.resolveFilePath(lfp, base);
-    return CloudSvc.downloadReplicaFileFromCloud(this, {
-      kind,
-      replicaId,
-      filename,
-      dst,
-      onProgress,
-    });
-  }
-
-  async deleteReplicaBundle(kind: string, replicaId: string, filenames: string[]) {
-    return CloudSvc.deleteReplicaBundleFromCloud(kind, replicaId, filenames);
-  }
-
-  async uploadBook(book: Book, onProgress?: ProgressHandler): Promise<void> {
-    return CloudSvc.uploadBook(this.fs, this.resolveFilePath.bind(this), book, onProgress);
-  }
-
-  async uploadBookCover(book: Book, onProgress?: ProgressHandler): Promise<void> {
-    return CloudSvc.uploadBookCover(this.fs, this.resolveFilePath.bind(this), book, onProgress);
-  }
-
-  async downloadCloudFile(lfp: string, cfp: string, onProgress: ProgressHandler) {
-    return CloudSvc.downloadCloudFile(this, this.localBooksDir, lfp, cfp, onProgress);
-  }
-
-  async downloadBookCovers(books: Book[]): Promise<void> {
-    return CloudSvc.downloadBookCovers(this, this.fs, this.localBooksDir, books);
-  }
-
-  async downloadBook(
-    book: Book,
-    onlyCover = false,
-    redownload = false,
-    onProgress?: ProgressHandler,
-  ): Promise<void> {
-    return CloudSvc.downloadBook(
-      this,
-      this.fs,
-      this.localBooksDir,
-      book,
-      onlyCover,
-      redownload,
-      onProgress,
-    );
-  }
-
   async exportBook(book: Book): Promise<boolean> {
     return BookSvc.exportBook(this.fs, book, this);
   }
@@ -641,19 +568,6 @@ export abstract class BaseAppService implements AppService {
   }
 
   async loadBookContent(book: Book): Promise<BookContent> {
-    if (isAbsEbook(book)) {
-      const parsed = parseAbsFilePath(book.filePath);
-      if (parsed) {
-        const { findABSServerById } = await import('@/store/absServerStore');
-        const server = findABSServerById(parsed.serverId);
-        if (server) {
-          return BookSvc.loadBookContent(this.fs, {
-            ...book,
-            url: buildAbsEbookUrl(server, parsed.itemId),
-          });
-        }
-      }
-    }
     return BookSvc.loadBookContent(this.fs, book);
   }
 
@@ -666,7 +580,7 @@ export abstract class BaseAppService implements AppService {
   }
 
   async fetchBookDetails(book: Book) {
-    return BookSvc.fetchBookDetails(this.fs, book, this.downloadBook.bind(this));
+    return BookSvc.fetchBookDetails(this.fs, book);
   }
 
   async saveBookConfig(book: Book, config: BookConfig, settings?: SystemSettings) {

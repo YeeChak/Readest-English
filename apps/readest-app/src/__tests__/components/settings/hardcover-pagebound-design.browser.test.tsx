@@ -13,7 +13,6 @@ import '@/styles/globals.css';
 
 const h = vi.hoisted(() => {
   const settings = {
-    hardcover: { enabled: true, accessToken: 'tok', autoSync: true, lastSyncedAt: 0 },
     pagebound: {
       enabled: true,
       autoSync: true,
@@ -26,17 +25,6 @@ const h = vi.hoisted(() => {
     (selector?: (state: typeof store) => unknown) => (selector ? selector(store) : store),
     { getState: () => store },
   );
-  const hardcoverCandidate = {
-    bookId: 7,
-    title: 'Project Hail Mary',
-    authors: ['Andy Weir'],
-    coverUrl: null,
-    releaseYear: 2021,
-    pages: null,
-    readersCount: null,
-    readable: true,
-    onShelf: false,
-  };
   const pageboundCandidate = {
     bookId: 7,
     uuid: 'u',
@@ -44,7 +32,7 @@ const h = vi.hoisted(() => {
     author: 'Andy Weir',
     coverUrl: null,
   };
-  return { settings, useSettingsStore, hardcoverCandidate, pageboundCandidate };
+  return { settings, useSettingsStore, pageboundCandidate };
 });
 
 vi.mock('@/components/Dialog', () => ({
@@ -69,19 +57,6 @@ vi.mock('@/store/bookDataStore', () => ({
     }),
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }));
-vi.mock('@/utils/nav', () => ({ navigateToHardcoverConnect: () => {} }));
-vi.mock('@/services/hardcover/hardcoverOAuth', () => ({ revokeHardcoverTokens: async () => {} }));
-vi.mock('@/services/hardcover', () => ({
-  HardcoverClient: class {
-    async searchBooks() {
-      return [h.hardcoverCandidate];
-    }
-  },
-  HardcoverSyncMapStore: class {},
-  createHardcoverTokenStore: () => ({}),
-  isHardcoverConnected: () => true,
-  pickAutoMatch: () => null,
-}));
 vi.mock('@/services/pagebound', () => ({
   PageboundClient: class {
     async searchBooks() {
@@ -91,11 +66,7 @@ vi.mock('@/services/pagebound', () => ({
   loginPagebound: async () => ({}),
 }));
 
-const { default: HardcoverForm } = await import('@/components/settings/integrations/HardcoverForm');
 const { default: PageboundForm } = await import('@/components/settings/integrations/PageboundForm');
-const { default: HardcoverLinkDialog } = await import(
-  '@/app/reader/components/hardcover/HardcoverLinkDialog'
-);
 const { default: PageboundLinkDialog } = await import(
   '@/app/reader/components/pagebound/PageboundLinkDialog'
 );
@@ -111,10 +82,7 @@ const tabTo = async (target: HTMLElement) => {
 };
 
 describe('link candidates', () => {
-  for (const [name, Dialog] of [
-    ['Hardcover', HardcoverLinkDialog],
-    ['Pagebound', PageboundLinkDialog],
-  ] as const) {
+  for (const [name, Dialog] of [['Pagebound', PageboundLinkDialog]] as const) {
     test(`${name}: a candidate with keyboard focus shows a ring`, async () => {
       await page.viewport(1024, 768);
       const { findByText } = render(<Dialog bookKey='h-1' onClose={() => {}} />);
@@ -164,10 +132,7 @@ const rowGeometry = (container: HTMLElement) =>
   });
 
 describe('toggle card', () => {
-  for (const [name, Form] of [
-    ['Hardcover', HardcoverForm],
-    ['Pagebound', PageboundForm],
-  ] as const) {
+  for (const [name, Form] of [['Pagebound', PageboundForm]] as const) {
     test(`${name}: lays its toggles out as the standard boxed list`, async () => {
       await page.viewport(1024, 768);
       const form = render(

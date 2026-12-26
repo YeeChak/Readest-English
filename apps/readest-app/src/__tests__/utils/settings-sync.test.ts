@@ -16,7 +16,6 @@ vi.mock('@/services/environment', () => ({ isTauriAppPlatform: vi.fn(() => true)
 import { emit } from '@tauri-apps/api/event';
 import {
   DEFAULT_GOOGLE_DRIVE_SETTINGS,
-  DEFAULT_KOSYNC_SETTINGS,
   DEFAULT_ONEDRIVE_SETTINGS,
   DEFAULT_READWISE_SETTINGS,
   DEFAULT_SYSTEM_SETTINGS,
@@ -177,7 +176,6 @@ describe('mergeSyncedGlobalSettings', () => {
     expect(merged.libraryColumns).toBe(5);
     expect(merged.customFonts).toBe(local.customFonts);
     expect(merged.globalViewSettings).toBe(local.globalViewSettings);
-    expect(merged.kosync).toBe(local.kosync);
 
     const newFont = [{ id: 'other', name: 'Other' }] as SystemSettings['customFonts'];
     const changed = mergeSyncedGlobalSettings(local, { ...sameOnDisk, customFonts: newFont }, {});
@@ -248,7 +246,6 @@ describe('broadcastGlobalSettings', () => {
   test('carries no settings: other windows read settings.json', async () => {
     const settings = makeLocal({
       bookshelves: shelfState('Shared edit', 2000),
-      kosync: { ...DEFAULT_KOSYNC_SETTINGS, password: 'hunter2' },
     });
 
     await broadcastGlobalSettings(settings);

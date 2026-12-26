@@ -32,41 +32,19 @@ import {
 const local = {
   ...DEFAULT_SYSTEM_SETTINGS,
   webdav: { ...DEFAULT_WEBDAV_SETTINGS, enabled: false, password: 'secret' },
-  readestCloud: { enabled: true },
   globalViewSettings: {},
   globalReadSettings: {},
 } as unknown as SystemSettings;
 
-describe('mergeSyncedGlobalSettings: readestCloud', () => {
-  test('adopts a broadcast Readest Cloud switch-off', () => {
-    const merged = mergeSyncedGlobalSettings(local, local, {
-      cloudSyncProviders: {
-        webdav: { enabled: true },
-        googleDrive: { enabled: false },
-        readestCloud: { enabled: false, disabledAt: 1234 },
-      },
-    });
-    expect(merged.readestCloud?.enabled).toBe(false);
-    expect(merged.readestCloud?.disabledAt).toBe(1234);
-    // Credentials never ride the wire, and the local copy is preserved.
-    expect(merged.webdav.password).toBe('secret');
-  });
-
-  test('a payload without readestCloud leaves the local value untouched', () => {
-    const merged = mergeSyncedGlobalSettings(local, local, {
-      cloudSyncProviders: {
-        webdav: { enabled: true },
-        googleDrive: { enabled: false },
-      },
-    });
-    expect(merged.readestCloud?.enabled).toBe(true);
-  });
-
-  test('a routine save never changes Readest Cloud', () => {
-    const fromDisk = { ...local, readestCloud: { enabled: false, disabledAt: 1 } };
-    const merged = mergeSyncedGlobalSettings(local, fromDisk, {});
-    expect(merged.readestCloud).toEqual({ enabled: true });
-  });
+test('ignores an obsolete provider in a broadcast from an older window', () => {
+  const cloudSyncProviders = {
+    webdav: { enabled: true },
+    googleDrive: { enabled: false },
+    readestCloud: { enabled: true },
+  };
+  const merged = mergeSyncedGlobalSettings(local, local, { cloudSyncProviders });
+  expect(merged.webdav?.enabled).toBe(true);
+  expect(merged).not.toHaveProperty('readestCloud');
 });
 
 describe('mergeSyncedGlobalSettings: icloud', () => {
@@ -91,27 +69,6 @@ describe('mergeSyncedGlobalSettings: icloud', () => {
       },
     });
     expect(merged.icloud?.enabled).toBe(true);
-  });
-});
-
-describe('mergeSyncedGlobalSettings: dropbox', () => {
-  test('applies broadcast dropbox provider flags', () => {
-    const merged = mergeSyncedGlobalSettings(local, local, {
-      cloudSyncProviders: {
-        webdav: { enabled: false },
-        googleDrive: { enabled: false },
-        dropbox: { enabled: true, providerSelectedAt: 123 },
-      },
-    });
-    expect(merged.dropbox?.enabled).toBe(true);
-    expect(merged.dropbox?.providerSelectedAt).toBe(123);
-  });
-
-  test('a routine save keeps the local dropbox flags', () => {
-    const withDropbox = { ...local, dropbox: { enabled: true } } as SystemSettings;
-    const fromDisk = { ...local, dropbox: { enabled: false } } as SystemSettings;
-    const merged = mergeSyncedGlobalSettings(withDropbox, fromDisk, {});
-    expect(merged.dropbox?.enabled).toBe(true);
   });
 });
 
@@ -141,7 +98,7 @@ function makeFullSettings(overrides: Partial<SystemSettings> = {}): SystemSettin
   } as SystemSettings;
 }
 
-describe('broadcastGlobalSettings: readestCloud in the emitted payload', () => {
+describe('broadcastGlobalSettings: provider flags in the emitted payload', () => {
   beforeEach(() => {
     vi.mocked(emit).mockClear();
   });
@@ -151,43 +108,6 @@ describe('broadcastGlobalSettings: readestCloud in the emitted payload', () => {
     return call![1] as SettingsSyncPayload;
   };
 
-  test('omits the readestCloud key entirely when settings has no readestCloud slice', async () => {
-    const settings = makeFullSettings();
-    expect(settings.readestCloud).toBeUndefined();
-
-    await broadcastGlobalSettings(settings, { includeCloudSyncProviders: true });
-
-    const payload = capturePayload();
-    expect(payload.cloudSyncProviders).toBeDefined();
-    // A key present with value `undefined` is NOT the same as an absent key:
-    // the receiving window's merge only touches `readestCloud` `if
-    // (payload.cloudSyncProviders.readestCloud)`, so an explicit `{ enabled:
-    // undefined }` would still be truthy and would clobber the receiver.
-    expect('readestCloud' in payload.cloudSyncProviders!).toBe(false);
-  });
-
-  test('carries enabled:false and disabledAt faithfully', async () => {
-    const settings = makeFullSettings({
-      readestCloud: { enabled: false, disabledAt: 1234 },
-    });
-
-    await broadcastGlobalSettings(settings, { includeCloudSyncProviders: true });
-
-    const payload = capturePayload();
-    expect(payload.cloudSyncProviders?.readestCloud).toEqual({ enabled: false, disabledAt: 1234 });
-  });
-
-  test('carries enabled:true', async () => {
-    const settings = makeFullSettings({
-      readestCloud: { enabled: true },
-    });
-
-    await broadcastGlobalSettings(settings, { includeCloudSyncProviders: true });
-
-    const payload = capturePayload();
-    expect(payload.cloudSyncProviders?.readestCloud?.enabled).toBe(true);
-  });
-
   test('never carries credentials or lastSyncedAt', async () => {
     const settings = makeFullSettings({
       webdav: {
@@ -196,7 +116,6 @@ describe('broadcastGlobalSettings: readestCloud in the emitted payload', () => {
         password: 'hunter2',
         lastSyncedAt: 999,
       },
-      readestCloud: { enabled: true },
     });
 
     await broadcastGlobalSettings(settings, { includeCloudSyncProviders: true });
@@ -205,19 +124,6 @@ describe('broadcastGlobalSettings: readestCloud in the emitted payload', () => {
     const serialized = JSON.stringify(payload);
     expect(serialized).not.toContain('hunter2');
     expect(serialized).not.toContain('lastSyncedAt');
-  });
-
-  test('carries the dropbox switch to other windows', async () => {
-    const settings = makeFullSettings({
-      dropbox: { enabled: true, providerSelectedAt: 42, lastSyncedAt: 999 },
-    });
-
-    await broadcastGlobalSettings(settings, { includeCloudSyncProviders: true });
-
-    expect(capturePayload().cloudSyncProviders?.dropbox).toEqual({
-      enabled: true,
-      providerSelectedAt: 42,
-    });
   });
 });
 

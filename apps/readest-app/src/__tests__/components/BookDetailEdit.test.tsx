@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import BookDetailEdit from '@/components/metadata/BookDetailEdit';
 import type { Book } from '@/types/book';
 
-const { browserFetch, appService } = vi.hoisted(() => ({
-  browserFetch: vi.fn(),
+const { appService } = vi.hoisted(() => ({
   appService: {
     appPlatform: 'tauri',
     writeFile: vi.fn(),
@@ -21,16 +20,6 @@ vi.mock('@/hooks/useDefaultBookshelfCovers', () => ({
   useDefaultBookshelfCovers: () => ({ skeuomorphicCovers: false }),
 }));
 vi.mock('@/components/BookCover', () => ({ default: () => <span>Cover preview</span> }));
-vi.mock('@/components/metadata/CoverSearchDialog', () => ({
-  default: ({ onSelect }: { onSelect: (url: string, pageUrl: string) => Promise<void> }) => (
-    <button
-      onClick={() => void onSelect('https://images.example/cover.png', 'https://example.com/book')}
-    >
-      Select result
-    </button>
-  ),
-}));
-vi.mock('@/services/webBrowser/browserFetch', () => ({ browserFetch }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -61,24 +50,6 @@ const show = (locked = false) => {
 };
 
 describe('cover image search in metadata editor', () => {
-  it('stages the selected image and clears the previous blob before Save', async () => {
-    browserFetch.mockResolvedValue(
-      new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'content-type': 'image/png' } }),
-    );
-    const onFieldChange = show();
-    fireEvent.click(screen.getByRole('button', { name: 'Search Book Covers' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Select result' }));
-    await waitFor(() =>
-      expect(onFieldChange).toHaveBeenCalledWith('coverImageFile', '/cache/cover.png'),
-    );
-    expect(browserFetch).toHaveBeenCalledWith('https://images.example/cover.png', {
-      headers: { Referer: 'https://example.com/book' },
-    });
-    expect(onFieldChange).toHaveBeenCalledWith('coverImageBlobUrl', undefined);
-    expect(onFieldChange).toHaveBeenCalledWith('coverImageUrl', 'cached-cover');
-    expect(appService.writeFile).toHaveBeenCalled();
-  });
-
   it('disables search when the cover is locked', () => {
     show(true);
     expect(

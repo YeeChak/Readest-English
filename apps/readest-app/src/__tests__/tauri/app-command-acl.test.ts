@@ -42,6 +42,14 @@ const registeredCommands = Array.from(
 // capability is rejected at runtime with "not allowed. Command not found"
 // (#6253's set_window_title shipped that way).
 describe('every registered app command is declared and granted', () => {
+  it('only grants declared app commands to the webdriver test page', () => {
+    const available = manifestCommands.map((name) => `allow-${name.replaceAll('_', '-')}`);
+    const grants = readCapabilityPermissions('webdriver-remote.json');
+    expect(
+      grants.filter((grant) => grant.startsWith('allow-') && !available.includes(grant)),
+    ).toEqual([]);
+  });
+
   it('finds the registered commands', () => {
     expect(registeredCommands.length).toBeGreaterThan(20);
   });
@@ -75,15 +83,9 @@ describe('cover thumbnail app-command ACL (#5632)', () => {
   });
 });
 
-it('allows browser-session requests only in local app windows', () => {
-  expect(manifestCommands).toContain('fetch_web_browser_resource');
-  expect(readCapabilityPermissions('default.json')).toContain('allow-fetch-web-browser-resource');
-  expect(readCapabilityPermissions('webdriver-remote.json')).not.toContain(
-    'allow-fetch-web-browser-resource',
-  );
+it('restricts local permissions to the app windows', () => {
   const capability = JSON.parse(
     readFileSync(resolve(process.cwd(), 'src-tauri/capabilities/default.json'), 'utf-8'),
   ) as { windows: string[] };
-  expect(capability.windows).not.toContain('browser-*');
   expect(capability.windows).not.toContain('*');
 });

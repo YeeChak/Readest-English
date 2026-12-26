@@ -475,7 +475,7 @@ pub fn cached_thumbnail_for_path(path: &Path, ext: &str, size: u32) -> Result<Ve
     // Compute cache key by hashing file parts for stability without loading entire file
     let mut hasher = Context::new();
     hasher.consume(ext.as_bytes());
-    hasher.consume(&size.to_le_bytes());
+    hasher.consume(size.to_le_bytes());
 
     let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;

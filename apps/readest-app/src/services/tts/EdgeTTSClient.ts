@@ -55,11 +55,7 @@ export class EdgeTTSClient extends BufferedTTSClient {
       this.initialized = true;
       return true;
     }
-    if (
-      !isTauriAppPlatform() &&
-      this.controller?.isAuthenticated &&
-      (await this.#edgeProvider.init('https'))
-    ) {
+    if (!isTauriAppPlatform() && (await this.#edgeProvider.init('https'))) {
       this.initialized = true;
       return true;
     }
@@ -70,9 +66,6 @@ export class EdgeTTSClient extends BufferedTTSClient {
     if (this.provider instanceof CachingProvider) {
       this.initialized = true;
       return true;
-    }
-    if (!this.controller?.isAuthenticated) {
-      this.controller?.dispatchEvent(new CustomEvent('tts-need-auth'));
     }
     this.initialized = false;
     return false;

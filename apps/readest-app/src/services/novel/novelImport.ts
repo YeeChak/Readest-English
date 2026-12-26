@@ -1,25 +1,21 @@
 import { assertNovelUrlAllowed, renderNovelPage } from './renderNovelPage';
-import { bundleAssets, MAX_TOTAL_ASSET_BYTES } from '@/services/send/conversion/assetBundler';
+export { decodeHtmlBody } from './renderNovelPage';
+import { bundleAssets, MAX_TOTAL_ASSET_BYTES } from '@/services/epubConversion/assetBundler';
 import { Readability } from '@mozilla/readability';
 import { sanitizeHtml } from '@/utils/sanitize';
 import { detectLanguage } from '@/utils/lang';
 import { stubTranslation as _ } from '@/utils/misc';
-import { buildEpub } from '@/services/send/conversion/buildEpub';
-import { generateCoverSvg } from '@/services/send/conversion/coverGenerator';
-import { fetchAuthorImage } from '@/services/send/conversion/faviconFetcher';
+import { buildEpub } from '@/services/epubConversion/buildEpub';
+import { generateCoverSvg } from '@/services/epubConversion/coverGenerator';
+import { fetchAuthorImage } from '@/services/epubConversion/faviconFetcher';
 import {
   parsePageDocument,
   safeFileName,
   stableIdentifier,
   stripTags,
-} from '@/services/send/conversion/convertToEpub';
-import {
-  isLikelyBotBlock,
-  isTransientUpstreamError,
-  pageNavigateHeaders,
-} from '@/services/send/conversion/httpHeaders';
-import { ConversionError } from '@/services/send/conversion/types';
-import type { ConvertedBook, EpubChapter, EpubImage } from '@/services/send/conversion/types';
+} from '@/services/epubConversion/convertToEpub';
+import { ConversionError } from '@/services/epubConversion/types';
+import type { ConvertedBook, EpubChapter, EpubImage } from '@/services/epubConversion/types';
 import { parseChapterList, parseWorkMetadata } from './chapterList';
 import type { NovelChapterLink, NovelToc, WorkMetadata } from './chapterList';
 
@@ -57,9 +53,6 @@ export interface NovelDownloadOptions {
   identityKey?: string;
   fetchPage?: FetchPage;
   fetchCover?: FetchCover;
-  renderPage?: FetchPage;
-  /** Sign-in imports render every chapter, including sites with long public previews. */
-  renderChapters?: boolean;
   /** Runtime translator for text baked into the EPUB (failure placeholders).
    *  Strings are declared with `stubTranslation` so the i18n scanner sees
    *  them; pass the app's `_` to localize. */
@@ -130,116 +123,10 @@ const withTransientRetry =
     }
   };
 
-/**
- * The number of leading bytes scanned for a `<meta>` charset declaration.
- * Matches the prescan window browsers use for the same purpose.
- */
-const CHARSET_SNIFF_BYTES = 1024;
-
-/** `charset=` out of a `Content-Type` value, quoted or bare. */
-const charsetOf = (contentType: string | null | undefined): string | null =>
-  contentType?.match(/charset\s*=\s*['"]?([^'";,\s]+)/i)?.[1] ?? null;
-
-const decoderFor = (label: string | null): TextDecoder | null => {
-  if (!label) return null;
-  try {
-    return new TextDecoder(label, { ignoreBOM: false });
-  } catch {
-    // An unregistered label ("x-nonsense", a typo) — treat it as undeclared.
-    return null;
-  }
-};
-
-/**
- * `<meta charset=…>` or `<meta http-equiv=content-type content="…charset=…">`
- * from the head of the document. The window is parsed rather than pattern
- * matched, so a declaration sitting in a comment or a script string cannot be
- * mistaken for a real one and the parser handles attribute quoting for us.
- * Decoding it as windows-1252 first is safe: every encoding this matters for
- * is ASCII-compatible in its markup.
- */
-const sniffMetaCharset = (bytes: Uint8Array): string | null => {
-  const head = new TextDecoder('windows-1252').decode(bytes.subarray(0, CHARSET_SNIFF_BYTES));
-  const doc = new DOMParser().parseFromString(head, 'text/html');
-  for (const meta of doc.querySelectorAll('meta')) {
-    const declared = /^content-type$/i.test(meta.getAttribute('http-equiv') || '')
-      ? charsetOf(meta.getAttribute('content'))
-      : meta.getAttribute('charset');
-    const charset = declared?.trim();
-    if (charset) return charset;
-  }
-  return null;
-};
-
-/**
- * Decode a fetched page body the way a browser would.
- *
- * `Response.text()` always decodes as UTF-8 regardless of what the page says,
- * so it turns a legacy-encoded site into mojibake — and Chinese web-novel
- * sites overwhelmingly still serve GB2312/GBK, usually declaring it only in a
- * `<meta>` tag because the HTTP `Content-Type` carries no charset. Follow the
- * sniffing order that gets those pages right: BOM, then the response header,
- * then the `<meta>` prescan.
- */
-export function decodeHtmlBody(bytes: Uint8Array, contentType: string | null): string {
-  // A BOM outranks every declaration, and `TextDecoder` strips it for us.
-  const [b0, b1, b2] = bytes;
-  if (b0 === 0xff && b1 === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (b0 === 0xfe && b1 === 0xff) return new TextDecoder('utf-16be').decode(bytes);
-  if (b0 === 0xef && b1 === 0xbb && b2 === 0xbf) return new TextDecoder('utf-8').decode(bytes);
-
-  const declared = decoderFor(charsetOf(contentType)) ?? decoderFor(sniffMetaCharset(bytes));
-  if (declared) return declared.decode(bytes);
-
-  // Nothing declared. UTF-8 when the bytes actually are UTF-8; otherwise
-  // GB18030, which decodes every byte sequence and is what an undeclared
-  // legacy page on this part of the web almost always turns out to be.
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    return new TextDecoder('gb18030').decode(bytes);
-  }
-}
-
-/**
- * Fetch server-rendered chapters with the browser session and browser-shaped
- * headers. JavaScript-only chapters fall back to the native renderer; imports
- * started through sign-in render every chapter so public previews cannot win.
- */
-const defaultFetchPage: FetchPage = async (url, signal) => {
-  const { browserFetch: tauriFetch } = await import('@/services/webBrowser/browserFetch');
-  const res = await tauriFetch(url, {
-    headers: pageNavigateHeaders(),
-    signal,
-    redirect: 'follow',
-  });
-  if (!res.ok) {
-    if (isTransientUpstreamError(res.status)) {
-      throw new ConversionError(
-        `The site is temporarily unavailable (HTTP ${res.status}). Try again in a moment.`,
-        'fetch_transient',
-      );
-    }
-    throw new ConversionError(
-      isLikelyBotBlock(res.status)
-        ? `The site blocked the request (HTTP ${res.status}). Try again later.`
-        : `Could not fetch the page (HTTP ${res.status}).`,
-      'fetch_failed',
-    );
-  }
-  const body = new Uint8Array(await res.arrayBuffer());
-  return {
-    html: decodeHtmlBody(body, res.headers.get('content-type')),
-    finalUrl: res.url || url,
-  };
-};
-
 const defaultFetchCover: FetchCover = (url, referer) =>
   fetchAuthorImage(url, referer).catch(() => null);
 
 export interface FetchNovelTocOptions {
-  /** The chapter list captured after the user signs in and navigates. */
-  page?: FetchedPage;
   fetchPage?: FetchPage;
   signal?: AbortSignal;
 }
@@ -249,8 +136,8 @@ export async function fetchNovelToc(
   url: string,
   options: FetchNovelTocOptions = {},
 ): Promise<NovelToc> {
-  const fetchPage = withTransientRetry(options.fetchPage ?? defaultFetchPage);
-  const { html, finalUrl } = options.page ?? (await fetchPage(url, options.signal));
+  const fetchPage = withTransientRetry(options.fetchPage ?? renderNovelPage);
+  const { html, finalUrl } = await fetchPage(url, options.signal);
   assertNovelUrlAllowed(finalUrl);
   const toc = parseChapterList(html, finalUrl);
   if (!toc) {
@@ -370,7 +257,7 @@ export async function downloadNovel(
   sourceUrl: string,
   options: NovelDownloadOptions = {},
 ): Promise<NovelBook> {
-  const fetchPage = withTransientRetry(options.fetchPage ?? defaultFetchPage);
+  const fetchPage = withTransientRetry(options.fetchPage ?? renderNovelPage);
   const fetchCover = options.fetchCover ?? defaultFetchCover;
   const translate = options.translate ?? ((key: string) => key);
   const { onProgress, identityKey = sourceUrl } = options;
@@ -388,11 +275,6 @@ export async function downloadNovel(
     const images: EpubImage[][] = new Array(total);
     let remainingAssetBytes = MAX_TOTAL_ASSET_BYTES;
     let assetQueue: Promise<unknown> = Promise.resolve();
-    const renderPage =
-      options.renderPage ??
-      (!options.fetchPage
-        ? (url: string, signal?: AbortSignal) => renderNovelPage(url, signal, translate)
-        : undefined);
     let failures = 0;
     let done = 0;
     let cursor = 0;
@@ -421,33 +303,8 @@ export async function downloadNovel(
         let html: string | null = null;
         try {
           assertNovelUrlAllowed(link.url);
-          let page: FetchedPage;
-          let rendered = false;
-          try {
-            if (options.renderChapters && renderPage) {
-              page = await renderPage(link.url, signal);
-              rendered = true;
-            } else {
-              page = await fetchChapter(link.url);
-            }
-          } catch (err) {
-            if (
-              signal?.aborted ||
-              isNovelImportCancelled(err) ||
-              !renderPage ||
-              options.renderChapters ||
-              isTransientFetchError(err)
-            )
-              throw err;
-            page = await renderPage(link.url, signal);
-            rendered = true;
-          }
+          const page = await fetchChapter(link.url);
           html = extractChapterHtml(page.html, link.title, page.finalUrl);
-          if (html === null && renderPage && !rendered) {
-            assertNovelUrlAllowed(page.finalUrl);
-            page = await renderPage(page.finalUrl, signal);
-            html = extractChapterHtml(page.html, link.title, page.finalUrl);
-          }
           if (html !== null) {
             const content = html;
             const bundled = assetQueue.then(async () => {

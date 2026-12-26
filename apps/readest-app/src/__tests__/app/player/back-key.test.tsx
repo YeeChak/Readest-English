@@ -1,4 +1,8 @@
 // @vitest-environment happy-dom
+vi.mock('@/services/features/registry', () => ({ isFeatureEnabled: () => true }));
+vi.mock('@/services/opds/openOpdsAudiobook', () => ({
+  openOpdsAudiobookSession: mocks.openAudiobookSession,
+}));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import type { Book } from '@/types/book';
@@ -54,11 +58,6 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ envConfig: { getAppService: async () => appService }, appService }),
 }));
 
-vi.mock('@/services/audiobook/openAudiobook', () => ({
-  openAudiobookSession: mocks.openAudiobookSession,
-  loadAbsEpisodes: mocks.loadAbsEpisodes,
-}));
-
 vi.mock('@/services/tts/TTSSessionManager', () => ({
   ttsSessionManager: {
     getSessionByHash: mocks.getSessionByHash,
@@ -99,8 +98,8 @@ import PlayerPage from '@/app/player/page';
 
 const book: Book = {
   hash: 'h1',
-  format: 'ABS',
-  filePath: 'abs://srv1/item1',
+  format: 'OPDSAUDIO',
+  filePath: 'opdsaudio://srv1/item1',
   title: 'Pride and Prejudice',
   author: 'Jane Austen',
   createdAt: 0,

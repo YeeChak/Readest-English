@@ -51,6 +51,16 @@ function createMdxFile(xml: string, name = 'oald9.mdx'): File {
 }
 
 describe('importDictionaries — MDX header title', () => {
+  it('uses the filename stem for the MdxBuilder placeholder title', async () => {
+    const mdx = createMdxFile(
+      '<Dictionary Title="Title (No HTML code allowed)" Encoding="UTF-8"/>',
+      'etymonline.mdx',
+    );
+    const result = await importDictionaries(createMockFs(), [{ file: mdx }]);
+    expect(result.imported[0]?.name).toBe('etymonline');
+    expect(result.imported[0]?.unsupported).toBeUndefined();
+  });
+
   it('decodes XML entities in the title (#6018)', async () => {
     const fs = createMockFs();
     const mdx = createMdxFile(

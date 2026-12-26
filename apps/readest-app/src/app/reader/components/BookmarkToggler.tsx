@@ -23,12 +23,14 @@ interface BookmarkTogglerProps {
 const BookmarkToggler: React.FC<BookmarkTogglerProps> = ({ bookKey }) => {
   const _ = useTranslation();
   const { envConfig } = useEnv();
-  const { settings } = useSettingsStore();
+  const settings = useSettingsStore((s) => s.settings);
   const getConfig = useBookDataStore((s) => s.getConfig);
   const saveConfig = useBookDataStore((s) => s.saveConfig);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const updateBooknotes = useBookDataStore((s) => s.updateBooknotes);
-  const { getProgress, getViewState, setBookmarkRibbonVisibility } = useReaderStore();
+  const getProgress = useReaderStore((s) => s.getProgress);
+  const getViewState = useReaderStore((s) => s.getViewState);
+  const setBookmarkRibbonVisibility = useReaderStore((s) => s.setBookmarkRibbonVisibility);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const config = useBookConfig(bookKey);
   // Whether the shown page is bookmarked, worked out as the progress changes: a page turn

@@ -69,19 +69,6 @@
 
       <dict>
         <key>CFBundleTypeName</key>
-        <string>CBZ Archive</string>
-        <key>LSHandlerRank</key>
-        <string>Alternate</string>
-        <key>CFBundleTypeRole</key>
-        <string>Viewer</string>
-        <key>LSItemContentTypes</key>
-        <array>
-          <string>com.readest.cbz</string>
-        </array>
-      </dict>
-
-      <dict>
-        <key>CFBundleTypeName</key>
         <string>MOBI Document</string>
         <key>LSHandlerRank</key>
         <string>Alternate</string>
@@ -182,26 +169,6 @@
           </array>
           <key>public.mime-type</key>
           <string>application/xml</string>
-        </dict>
-      </dict>
-
-      <dict>
-        <key>UTTypeIdentifier</key>
-        <string>com.readest.cbz</string>
-        <key>UTTypeDescription</key>
-        <string>CBZ Archive</string>
-        <key>UTTypeConformsTo</key>
-        <array>
-          <string>public.archive</string>
-        </array>
-        <key>UTTypeTagSpecification</key>
-        <dict>
-          <key>public.filename-extension</key>
-          <array>
-            <string>cbz</string>
-          </array>
-          <key>public.mime-type</key>
-          <string>application/x-cbz</string>
         </dict>
       </dict>
 
@@ -328,26 +295,6 @@
           </array>
           <key>public.mime-type</key>
           <string>application/xml</string>
-        </dict>
-      </dict>
-
-      <dict>
-        <key>UTTypeIdentifier</key>
-        <string>com.readest.cbz</string>
-        <key>UTTypeDescription</key>
-        <string>CBZ Archive</string>
-        <key>UTTypeConformsTo</key>
-        <array>
-          <string>public.archive</string>
-        </array>
-        <key>UTTypeTagSpecification</key>
-        <dict>
-          <key>public.filename-extension</key>
-          <array>
-            <string>cbz</string>
-          </array>
-          <key>public.mime-type</key>
-          <string>application/x-cbz</string>
         </dict>
       </dict>
 

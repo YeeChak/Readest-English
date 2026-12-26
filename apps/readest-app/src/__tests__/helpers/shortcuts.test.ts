@@ -75,14 +75,6 @@ describe('Book start/end shortcuts (#5660)', () => {
   });
 });
 
-describe('Proofread selection shortcut (#4717)', () => {
-  it('binds alt+p alongside ctrl+p/cmd+p so it avoids the print conflict', async () => {
-    const shortcuts = await getDefaults();
-    expect(shortcuts.onProofreadSelection.keys).toContain('alt+p');
-    expect(shortcuts.onProofreadSelection.keys).toEqual(['ctrl+p', 'cmd+p', 'alt+p']);
-  });
-});
-
 describe('Translated text shortcuts (#8535)', () => {
   it('binds Shift+T and Alt/Opt+Shift+Up/Down', async () => {
     const { matchesShortcut } = await import('../../utils/shortcutKeys');
@@ -319,7 +311,6 @@ describe('Default bindings that always fire', () => {
     'onToggleNotebook',
     'onToggleScrollMode',
     'onToggleBookmark',
-    'onStartRSVP',
     'onToggleAutoScroll',
     'onOpenFontLayoutSettings',
     'onShowSearchBar',

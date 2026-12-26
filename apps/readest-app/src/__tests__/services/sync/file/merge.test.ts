@@ -142,6 +142,35 @@ describe('mergeBookConfig (LWW scalars + CRDT notes)', () => {
     const { config } = mergeBookConfig(local, r);
     expect(config.location).toBe('keepme');
   });
+
+  test('an untrimmed remote config cannot replace the device layout when progress changes', () => {
+    const phone = { defaultFontSize: 17, lineHeight: 1.6, marginLeftPx: 12, maxColumnCount: 1 };
+    const remote = envelope({
+      config: {
+        updatedAt: 100,
+        progress: [5, 10],
+        viewSettings: { defaultFontSize: 22, lineHeight: 1.8, marginLeftPx: 32, maxColumnCount: 2 },
+      },
+      referencePageCount: 210,
+      userStylesheets: {
+        userStylesheet: 'p { color: teal }',
+        userUIStylesheet: '',
+        userStylesheetsUpdatedAt: 80,
+      },
+    });
+    const { config } = mergeBookConfig({ updatedAt: 50, viewSettings: phone }, remote);
+    expect(config.progress).toEqual([5, 10]);
+    expect(config.viewSettings).toEqual({
+      ...phone,
+      referencePageCount: 210,
+      ...remote.userStylesheets,
+    });
+  });
+
+  test('an older remote cannot inject a layout when the book inherits device defaults', () => {
+    const remote = envelope({ config: { updatedAt: 50, viewSettings: { maxColumnCount: 2 } } });
+    expect(mergeBookConfig({ updatedAt: 100 }, remote).config.viewSettings).toBeUndefined();
+  });
 });
 
 describe('mergeBookConfig read-aloud packs', () => {

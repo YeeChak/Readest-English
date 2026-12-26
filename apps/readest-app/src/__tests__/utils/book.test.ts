@@ -287,7 +287,6 @@ describe('getBookDocPageCount (#6662)', () => {
     const sections = [{ size: 10 }, { size: 10 }, { size: 10, linear: 'no' }];
     expect(getBookDocPageCount(doc(sections, 'pre-paginated'), 'EPUB')).toBe(3);
     expect(getBookDocPageCount(doc(sections), 'PDF')).toBe(3);
-    expect(getBookDocPageCount(doc(sections), 'CBZ')).toBe(3);
   });
 
   it('is unknown when the document exposes no sections', () => {

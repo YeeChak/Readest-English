@@ -63,7 +63,6 @@ for (const path of [
   '@/app/reader/components/HeaderBar',
   '@/app/reader/components/annotator/Annotator',
   '@/app/reader/components/FootnotePopup',
-  '@/app/reader/components/handwriting/HandwritingOverlay',
   '@/app/reader/components/SectionInfo',
   '@/app/reader/components/HintInfo',
   '@/app/reader/components/sidebar/SearchResultsNav',

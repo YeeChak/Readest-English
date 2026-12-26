@@ -192,11 +192,11 @@ describe('OPDS feed checker', () => {
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Test</title>
   <entry>
-    <title>Comic</title>
-    <id>urn:test:cbz</id>
-    <link href="/dl/comic.cbz" type="application/vnd.comicbook+zip"
+    <title>Story</title>
+    <id>urn:test:md</id>
+    <link href="/dl/story.md" type="text/markdown"
           rel="http://opds-spec.org/acquisition"/>
-    <link href="/dl/comic.txt" type="text/plain"
+    <link href="/dl/story.txt" type="text/plain"
           rel="http://opds-spec.org/acquisition"/>
   </entry>
 </feed>`;
@@ -205,7 +205,7 @@ describe('OPDS feed checker', () => {
       const pub = feed.publications![0]!;
 
       const acqLink = getAcquisitionLink(pub);
-      expect(acqLink!.href).toBe('/dl/comic.cbz');
+      expect(acqLink!.href).toBe('/dl/story.md');
     });
 
     it('handles MIME type parameters when matching format priority', () => {
@@ -432,50 +432,6 @@ describe('OPDS feed checker', () => {
       expect(getAcquisitionLink(pub)!.href).toBe('/dl/book.azw3');
     });
 
-    it('prefers AZW over CBZ', () => {
-      const pub: OPDSPublication = {
-        metadata: { id: 'urn:test:azw-cbz', title: 'AZW vs CBZ' },
-        links: [
-          {
-            href: '/dl/book.cbz',
-            type: 'application/vnd.comicbook+zip',
-            rel: 'http://opds-spec.org/acquisition',
-            properties: {},
-          },
-          {
-            href: '/dl/book.azw',
-            type: 'application/vnd.amazon.ebook',
-            rel: 'http://opds-spec.org/acquisition',
-            properties: {},
-          },
-        ],
-        images: [],
-      };
-      expect(getAcquisitionLink(pub)!.href).toBe('/dl/book.azw');
-    });
-
-    it('prefers CBZ over TXT (other formats)', () => {
-      const pub: OPDSPublication = {
-        metadata: { id: 'urn:test:cbz-txt', title: 'CBZ vs TXT' },
-        links: [
-          {
-            href: '/dl/book.txt',
-            type: 'text/plain',
-            rel: 'http://opds-spec.org/acquisition',
-            properties: {},
-          },
-          {
-            href: '/dl/book.cbz',
-            type: 'application/vnd.comicbook+zip',
-            rel: 'http://opds-spec.org/acquisition',
-            properties: {},
-          },
-        ],
-        images: [],
-      };
-      expect(getAcquisitionLink(pub)!.href).toBe('/dl/book.cbz');
-    });
-
     // readest issue #5583: a Calibre entry that also carries KFX must not have
     // that picked over the EPUB sitting next to it.
     it('prefers EPUB over a format Readest cannot import', () => {
@@ -519,29 +475,6 @@ describe('OPDS feed checker', () => {
         images: [],
       };
       expect(getAcquisitionLink(pub)).toBeUndefined();
-    });
-
-    it('treats PDF and CBZ as the same tier (uses feed order to break ties)', () => {
-      const pub: OPDSPublication = {
-        metadata: { id: 'urn:test:pdf-cbz', title: 'PDF vs CBZ' },
-        links: [
-          {
-            href: '/dl/book.pdf',
-            type: 'application/pdf',
-            rel: 'http://opds-spec.org/acquisition',
-            properties: {},
-          },
-          {
-            href: '/dl/book.cbz',
-            type: 'application/vnd.comicbook+zip',
-            rel: 'http://opds-spec.org/acquisition',
-            properties: {},
-          },
-        ],
-        images: [],
-      };
-      // PDF is listed first, so it wins on tie.
-      expect(getAcquisitionLink(pub)!.href).toBe('/dl/book.pdf');
     });
 
     it('infers EPUB tier from href extension when MIME type is missing', () => {
@@ -770,16 +703,16 @@ describe('OPDS feed checker', () => {
       });
     });
 
-    // A BookOrbit entry offers its EPUB beside the audio, which it types as
+    // A Catalog entry offers its EPUB beside the audio, which it types as
     // octet-stream and names only in the title (#6224). The audio links ride
     // along so the import can pair the narration (#8684).
     it('carries the entry audio links, resolved, beside the ebook', () => {
       const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>urn:test:feed</id>
-  <title>BookOrbit</title>
+  <title>Catalog</title>
   <entry>
-    <id>urn:bookorbit:9</id>
+    <id>urn:catalog:9</id>
     <title>Paired Novel</title>
     <link href="/api/v1/opds/9/download?fileId=22" type="application/epub+zip"
           rel="http://opds-spec.org/acquisition" title="EPUB"/>
@@ -788,11 +721,11 @@ describe('OPDS feed checker', () => {
   </entry>
 </feed>`;
       const feed = getFeed(parseXML(xml)) as OPDSFeed;
-      const items = collectNewEntries(feed, new Set(), 'https://bookorbit.example.com/opds');
+      const items = collectNewEntries(feed, new Set(), 'https://catalog.example.com/opds');
       expect(items).toHaveLength(1);
       expect(items[0]!.acquisitionHref).toBe('/api/v1/opds/9/download?fileId=22');
       expect(items[0]!.audioHrefs).toEqual([
-        'https://bookorbit.example.com/api/v1/opds/9/download?fileId=23',
+        'https://catalog.example.com/api/v1/opds/9/download?fileId=23',
       ]);
     });
 

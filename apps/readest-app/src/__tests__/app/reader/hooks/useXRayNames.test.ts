@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FoliateView } from '@/types/view';
@@ -130,3 +131,5 @@ describe('useXRayNames (#8015)', () => {
     expect(h.markXRayNames).not.toHaveBeenCalled();
   });
 });
+
+setFeatureEnabled('xray', true);

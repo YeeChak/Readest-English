@@ -118,7 +118,6 @@ describe('BooknoteItem', () => {
     ['Highlight', {}],
     ['Highlight', { style: 'underline' as const }],
     ['Note', { note: 'my thought' }],
-    ['Drawing', { type: 'ink' as const, style: undefined, color: undefined, text: '' }],
   ])('marks the item with a %s icon at its start', (kind, overrides) => {
     renderItem(makeItem(overrides));
     const badge = screen.getByRole('img', { name: kind });

@@ -14,33 +14,33 @@ beforeEach(() => {
 
 describe('runtime config on a cached page load', () => {
   // A web build's cached chunks can run before /runtime-config.js, and modules
-  // such as utils/supabase.ts read the config as they load. They fell back to
-  // the build's defaults: Readest Cloud instead of the server's own Supabase.
+  // such as services/environment.ts read the config as they load. They fell back to
+  // the build's defaults: Readest Cloud instead of the server's own API.
   test('a module that loads before the script gets the config the last load saved', async () => {
-    vi.stubEnv('SUPABASE_PUBLIC_URL', 'https://supabase.self-hosted.test');
+    vi.stubEnv('API_BASE_URL', 'https://api.self-hosted.test');
     await runConfigScript();
     // The next page load, before its /runtime-config.js has run.
     delete window.__READEST_RUNTIME_CONFIG;
 
-    expect(getRuntimeConfig()?.supabaseUrl, "the server's Supabase URL").toBe(
-      'https://supabase.self-hosted.test',
+    expect(getRuntimeConfig()?.apiBaseUrl, "the server's API URL").toBe(
+      'https://api.self-hosted.test',
     );
   });
 
   test("the script's config wins once it runs", async () => {
-    vi.stubEnv('SUPABASE_PUBLIC_URL', 'https://old.self-hosted.test');
+    vi.stubEnv('API_BASE_URL', 'https://old.self-hosted.test');
     await runConfigScript();
-    vi.stubEnv('SUPABASE_PUBLIC_URL', 'https://new.self-hosted.test');
+    vi.stubEnv('API_BASE_URL', 'https://new.self-hosted.test');
     await runConfigScript();
 
-    expect(getRuntimeConfig()?.supabaseUrl).toBe('https://new.self-hosted.test');
+    expect(getRuntimeConfig()?.apiBaseUrl).toBe('https://new.self-hosted.test');
   });
 
   // The Tauri build is a static export with no /runtime-config.js.
   test('the Tauri build reads no saved config', () => {
     localStorage.setItem(
       'readest-runtime-config',
-      JSON.stringify({ supabaseUrl: 'https://supabase.self-hosted.test' }),
+      JSON.stringify({ apiBaseUrl: 'https://api.self-hosted.test' }),
     );
     vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
 

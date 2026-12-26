@@ -76,8 +76,7 @@ const Popup = ({
   onDismiss?: () => void;
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [adjustedPosition, setAdjustedPosition] = useState(position);
-  const [childrenHeight, setChildrenHeight] = useState(height || minHeight || 0);
+  const [childrenHeight, setChildrenHeight] = useState(minHeight || 0);
 
   useKeyDownActions({ onCancel: onDismiss, elementRef: containerRef, enabled: isOpen });
 
@@ -94,8 +93,9 @@ const Popup = ({
   availableHeight = Math.max(0, availableHeight);
   maxHeight = Math.min(maxHeight || availableHeight, availableHeight);
 
+  const trackHeight = isOpen && !!trianglePosition && !!position && !height;
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (!trackHeight || !containerRef.current) return;
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         // Measure the border box: contentRect is the content box, which
@@ -105,10 +105,7 @@ const Popup = ({
         // flips triangleHidden, hiding the white inner triangle behind the
         // black outer one (solid black triangle on e-ink).
         const newHeight = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-        if (newHeight !== childrenHeight) {
-          setChildrenHeight(newHeight);
-          return;
-        }
+        setChildrenHeight(newHeight);
       }
     });
 
@@ -116,39 +113,30 @@ const Popup = ({
     return () => {
       resizeObserver.disconnect();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [trackHeight]);
 
-  useEffect(() => {
-    if (!containerRef.current) return;
-    if (!position || !trianglePosition || position.dir !== 'up') {
-      setAdjustedPosition(position);
-      return;
-    }
-    const containerHeight = childrenHeight || containerRef.current.offsetHeight;
-    const newPosition = {
-      ...position,
-      point: {
-        ...position.point,
-        y: Math.max(minTop, trianglePosition.point.y - containerHeight),
-      },
-    };
-    setAdjustedPosition(newPosition);
-  }, [position, trianglePosition, minTop, childrenHeight]);
+  // Apply each anchor or size update in the same render, including streaming text.
+  const popupHeight = height
+    ? Math.max(minHeight ?? 0, Math.min(height, maxHeight || height))
+    : childrenHeight;
+  const left = position?.point.x ?? -999;
+  const top =
+    position?.dir === 'up' && trianglePosition
+      ? Math.max(minTop, trianglePosition.point.y - popupHeight)
+      : (position?.point.y ?? -999);
 
   const triangleSize = 7;
   const outerTriangleStyles = getTriangleStyles(trianglePosition, triangleSize, 0);
   const innerTriangleStyles = getTriangleStyles(trianglePosition, triangleSize, -1);
 
-  const popupHeight = height ?? childrenHeight;
   const triangleHidden = !!(
-    adjustedPosition &&
+    position &&
     trianglePosition &&
     isPointInRect(trianglePosition.point, {
-      left: adjustedPosition.point.x,
-      top: adjustedPosition.point.y,
-      right: adjustedPosition.point.x + width,
-      bottom: adjustedPosition.point.y + popupHeight,
+      left,
+      top,
+      right: left + width,
+      bottom: top + popupHeight,
     })
   );
 
@@ -191,8 +179,8 @@ const Popup = ({
           height: height ? `${height}px` : 'auto',
           minHeight: minHeight ? `${minHeight}px` : 'none',
           maxHeight: maxHeight ? `${maxHeight}px` : 'none',
-          left: `${adjustedPosition ? adjustedPosition.point.x : -999}px`,
-          top: `${adjustedPosition ? adjustedPosition.point.y : -999}px`,
+          left,
+          top,
           ...additionalStyle,
         }}
       >

@@ -1,0 +1,281 @@
+/* Shared chrome. Keep font metrics, geometry and animation out of book documents. */
+:root {
+  --ui-accent: var(--ui-selected-ink, var(--color-base-content));
+  --ui-tint: var(--ui-selected-fill, var(--color-base-200));
+  --ui-line: color-mix(in srgb, var(--color-base-content) 12%, transparent);
+  --ui-shadow: 0 2px 5px rgb(0 0 0 / 5%), 0 12px 36px rgb(0 0 0 / 14%);
+}
+
+html:not([data-eink='true']) {
+  .popup-container,
+  .menu-container {
+    background-color: var(--color-base-100);
+    border-color: var(--ui-line);
+    border-radius: 0.875rem;
+    box-shadow: var(--ui-shadow);
+  }
+
+  .popup-triangle-inner {
+    color: var(--color-base-100);
+  }
+
+  .menu-container,
+  .modal-box.settings-content,
+  .transfer-panel {
+    box-shadow:
+      0 0 0 1px var(--ui-line),
+      var(--ui-shadow);
+  }
+
+  .dict-spark,
+  .dict-speak {
+    color: var(--ui-accent);
+  }
+
+  .dict-speak[aria-pressed='true'],
+  .ui-switcher button[aria-pressed='true'],
+  .ui-current,
+  .dialog-tabs button[aria-pressed='true'],
+  .dict-level-current {
+    background: var(--ui-tint);
+    color: var(--ui-accent);
+    border-color: transparent;
+    box-shadow: none;
+  }
+
+  .dialog-tabs button[aria-pressed='true'] {
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--ui-line);
+  }
+
+  .dict-context {
+    background: color-mix(in srgb, var(--color-primary) 5%, var(--color-base-100));
+  }
+
+  .dict-source[aria-pressed='true'] {
+    color: var(--ui-accent);
+  }
+
+  .library-search:focus,
+  .settings-content :is(.input, .textarea, .select):focus-visible {
+    border-color: var(--ui-accent);
+    box-shadow: 0 0 0 2px var(--ui-tint);
+  }
+}
+
+.ui-switcher {
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--ui-line);
+  padding-bottom: 0.25rem;
+}
+
+.ui-switcher > button {
+  min-height: 2.5rem;
+  border-radius: 0.625rem;
+  padding: 0.25rem;
+}
+
+/* Keep keyboard focus visible inside scrolling menus and short toolbars. */
+:is(
+    .titlebar,
+    .ui-switcher,
+    .transfer-panel,
+    .menu-container,
+    .settings-content,
+    .popup-container,
+    .header-tools-start,
+    .header-tools-end,
+    .dictionary-sources
+  )
+  :is(button, [role='button'], [role='menuitem']):focus-visible,
+.dictionary-sources div:has(> select:focus-visible) {
+  outline: 2px solid var(--color-base-content);
+  outline-offset: -2px;
+}
+
+.dictionary-sources {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-base-100);
+  border-bottom: 1px solid var(--ui-line);
+}
+
+.dict-source {
+  position: relative;
+  min-height: 2.5rem;
+  color: color-mix(in srgb, var(--color-base-content) 78%, transparent);
+}
+
+.dict-source[aria-pressed='true'] {
+  font-weight: 600;
+}
+
+.dict-source[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  inset-inline: 15%;
+  bottom: 0;
+  height: 2px;
+  background: currentColor;
+}
+
+.dict-context [data-dict-content] {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* Suppress generated headings only when the exact word is already in the header. */
+.dict-context [data-same-word='true'] > hgroup > h1,
+/* Compact settings share the same buttons and active panel as desktop. */
+.preferences-window .preferences-actions {
+  flex-shrink: 0;
+}
+
+.preferences-picker:focus-within {
+  outline: 2px solid var(--color-base-content);
+}
+
+@media (max-width: 639px) {
+  .preferences-window .preferences-body {
+    padding-inline: clamp(0.75rem, 4vw, 1.5rem);
+  }
+  .preferences-window .dialog-tabs button {
+    flex-direction: column;
+    height: 3.25rem;
+    min-width: 3.25rem;
+    max-width: 7rem;
+    gap: 0.2rem;
+    font-size: 0.75rem;
+    padding-inline: 0.375rem;
+  }
+  .preferences-window .dialog-tabs button span {
+    max-width: 100%;
+  }
+  .preferences-window .dialog-tabs {
+    height: 3.5rem;
+    gap: 0.125rem;
+  }
+  .preferences-window .preferences-next {
+    width: 2.75rem;
+    height: 3rem;
+  }
+}
+
+@media (min-width: 900px) and (min-height: 500px) and (pointer: fine) {
+  .modal-box.preferences-window {
+    display: grid;
+    grid-template-columns: 11.5rem minmax(0, 1fr);
+    grid-template-rows: 3.75rem minmax(0, 1fr);
+    width: min(54rem, 92vw);
+    max-width: none;
+    height: min(42rem, 84dvh) !important;
+    bottom: auto !important;
+  }
+  .preferences-window > .dialog-header,
+  .preferences-window .preferences-head,
+  .preferences-window .preferences-nav {
+    display: contents;
+  }
+  .preferences-window .preferences-caption,
+  .preferences-window .preferences-actions {
+    display: flex;
+    align-items: center;
+    padding-inline: 1.5rem;
+    font-weight: 600;
+    font-size: 1rem;
+    grid-row: 1;
+  }
+  .preferences-window .preferences-caption {
+    grid-column: 1;
+    font-size: 1.125rem;
+  }
+  .preferences-window .preferences-actions {
+    grid-column: 2;
+    justify-content: space-between;
+    padding-inline: 2rem 1rem;
+  }
+  .preferences-window .preferences-section,
+  .preferences-window .dialog-tabs button span {
+    display: block;
+  }
+  .preferences-window .preferences-caption,
+  .preferences-window .dialog-tabs {
+    background-color: var(--color-base-100);
+    border-inline-end: 1px solid var(--ui-line);
+  }
+  .preferences-window .dialog-tabs {
+    grid-area: 2 / 1;
+    flex-direction: column;
+    align-items: stretch;
+    height: auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 0.75rem 1rem;
+  }
+  .preferences-window .dialog-tabs button {
+    justify-content: flex-start;
+    flex-shrink: 1;
+    min-height: 2rem;
+    height: 2.625rem;
+    gap: 0.75rem;
+    padding-inline: 0.75rem;
+    border-radius: 0.625rem;
+    font-size: 0.875rem;
+  }
+  .preferences-window .preferences-next {
+    display: none;
+  }
+  .preferences-window .preferences-body {
+    grid-area: 2 / 2;
+    padding-inline: 2rem;
+    min-width: 0;
+    min-height: 0;
+    margin-block: 0 1rem;
+  }
+}
+
+/* The panel name is already in the desktop title or phone picker. */
+@media (max-width: 639px), (min-width: 900px) and (min-height: 500px) and (pointer: fine) {
+  .preferences-window .integration-intro {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .preferences-window .integration-intro h2 {
+    display: none;
+  }
+}
+[data-dict-content][data-same-word='true'] > h1:has(+ .dict-shadow-host) {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .transfer-panel .btn-circle,
+  .transfer-panel .btn-sm {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .ui-switcher > button,
+  .dict-source {
+    min-height: 2.75rem;
+  }
+}
+
+@media (hover: hover) {
+  html:not([data-eink='true']) .dict-source:hover {
+    background-color: color-mix(in srgb, var(--color-base-content) 5%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-eink='true']) :is(.dialog-tabs button, .dict-source, .library-search) {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+}

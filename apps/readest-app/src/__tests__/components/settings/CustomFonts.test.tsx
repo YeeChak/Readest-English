@@ -24,17 +24,8 @@ vi.mock('@/hooks/useFileSelector', () => ({
 vi.mock('@/helpers/settings', () => ({
   saveViewSettings: vi.fn(),
 }));
-vi.mock('@/services/sync/replicaBinaryUpload', () => ({
-  queueReplicaBinaryUpload: vi.fn(),
-  queueReplicaBinaryDownload: vi.fn(async () => 'transfer-1'),
-  queueReplicaBinaryDelete: vi.fn(),
-}));
 vi.mock('@/services/sync/file/runLibrarySync', () => ({
   runFileFontDownload: vi.fn(async () => false),
-}));
-vi.mock('@/services/sync/replicaPublish', () => ({
-  publishReplicaUpsert: vi.fn(),
-  publishReplicaDelete: vi.fn(),
 }));
 
 import CustomFonts from '@/components/settings/CustomFonts';
@@ -42,7 +33,6 @@ import { useCustomFontStore } from '@/store/customFontStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTransferStore } from '@/store/transferStore';
 import { saveViewSettings } from '@/helpers/settings';
-import { queueReplicaBinaryDownload } from '@/services/sync/replicaBinaryUpload';
 import { runFileFontDownload } from '@/services/sync/file/runLibrarySync';
 import { eventDispatcher } from '@/utils/event';
 import type { CustomFont } from '@/styles/fonts';
@@ -83,31 +73,17 @@ describe('CustomFonts download on demand', () => {
     expect(screen.getByRole('img', { name: 'Download from Cloud' })).not.toBeNull();
   });
 
-  it('downloads every missing weight of the tapped family and selects it', async () => {
-    const bold = cloudFont({ id: 'inter-bold', contentId: 'hash-bold', name: 'Inter Bold' });
-    useCustomFontStore.setState({ fonts: [cloudFont(), bold] });
-    render(<CustomFonts bookKey='' onBack={vi.fn()} />);
-
-    fireEvent.click(screen.getByText('Inter'));
-
-    await waitFor(() => expect(saveViewSettings).toHaveBeenCalled());
-    expect(vi.mocked(queueReplicaBinaryDownload).mock.calls.map(([, f]) => f.name)).toEqual([
-      'Inter Regular',
-      'Inter Bold',
-    ]);
-    expect(saveViewSettings).toHaveBeenCalledWith({}, '', 'sansSerifFont', 'Inter');
-  });
-
   it('shows progress while the family is downloading', () => {
     useCustomFontStore.setState({ fonts: [cloudFont()] });
-    useTransferStore.getState().addReplicaTransfer('font', 'hash-regular', 'Inter', 'download');
+    vi.mocked(runFileFontDownload).mockReturnValueOnce(new Promise(() => {}));
     render(<CustomFonts bookKey='' onBack={vi.fn()} />);
+    fireEvent.click(screen.getByText('Inter'));
 
     expect(screen.getByRole('status', { name: 'Downloading…' })).not.toBeNull();
     expect(screen.queryByRole('img', { name: 'Download from Cloud' })).toBeNull();
   });
 
-  it('downloads from a file sync backend before Readest Cloud (#7793)', async () => {
+  it('downloads from a file sync backend on demand (#7793)', async () => {
     vi.mocked(runFileFontDownload).mockResolvedValueOnce(true);
     useCustomFontStore.setState({ fonts: [cloudFont()] });
     render(<CustomFonts bookKey='' onBack={vi.fn()} />);
@@ -119,23 +95,10 @@ describe('CustomFonts download on demand', () => {
       env.envConfig,
       expect.objectContaining({ contentId: 'hash-regular' }),
     );
-    expect(queueReplicaBinaryDownload).not.toHaveBeenCalled();
-  });
-
-  it('prefers Readest Cloud over a backend with Sync Custom Fonts off (#7965)', async () => {
-    useCustomFontStore.setState({ fonts: [cloudFont()] });
-    render(<CustomFonts bookKey='' onBack={vi.fn()} />);
-
-    fireEvent.click(screen.getByText('Inter'));
-
-    await waitFor(() => expect(saveViewSettings).toHaveBeenCalled());
-    expect(queueReplicaBinaryDownload).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(runFileFontDownload).mock.calls.map(([, , off]) => off)).toEqual([undefined]);
   });
 
   it('fetches a listed font from a backend with Sync Custom Fonts off when nothing else can (#7965)', async () => {
     vi.mocked(runFileFontDownload).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    vi.mocked(queueReplicaBinaryDownload).mockResolvedValueOnce(null);
     useCustomFontStore.setState({ fonts: [cloudFont()] });
     render(<CustomFonts bookKey='' onBack={vi.fn()} />);
 
@@ -190,7 +153,6 @@ describe('CustomFonts download on demand', () => {
         }),
       )
       .mockReturnValueOnce(new Promise(() => {}));
-    vi.mocked(queueReplicaBinaryDownload).mockResolvedValueOnce(null);
     const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
     useCustomFontStore.setState({ fonts: [cloudFont()] });
     render(<CustomFonts bookKey='' onBack={vi.fn()} />);
@@ -209,7 +171,6 @@ describe('CustomFonts download on demand', () => {
 
     expect(screen.queryByRole('img', { name: 'Download from Cloud' })).toBeNull();
     fireEvent.click(screen.getByText('Inter'));
-    expect(queueReplicaBinaryDownload).not.toHaveBeenCalled();
     expect(saveViewSettings).toHaveBeenCalledWith({}, '', 'sansSerifFont', 'Inter');
   });
 });

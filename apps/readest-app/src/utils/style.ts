@@ -298,16 +298,25 @@ const getEinkSelectionStyles = () => {
   `;
 };
 
-// Chromium's default selection colors force near-black text (on blue when
-// focused, on grey when not), unreadable on a dark page — most visibly on the
-// selection a lookup popup holds while it has focus (#6503). Setting only the
-// background keeps each element's own text color, and pdf.js's transparent
-// text layer stays transparent.
-const getDarkSelectionStyles = (primary: string) => `
+// WebView paints line backgrounds over the previous line's descenders.
+// The paginator blends one path for the whole range. Keep a translucent
+// native fallback for PDF, footnotes and frames without an overlay.
+const getSelectionStyles = (primary: string, dark: boolean) => {
+  const tint = `color-mix(in srgb, ${dark ? `${primary} 40%` : '#00a6df 31%'}, transparent)`;
+  return `
+    :root {
+      --rd-selection-tint: ${tint};
+      --rd-selection-blend: ${dark ? 'screen' : 'multiply'};
+    }
     ::selection {
-      background: color-mix(in srgb, ${primary} 40%, transparent);
+      background: ${tint};
+    }
+    :root[data-rd-selection-overlay]::selection,
+    :root[data-rd-selection-overlay] *::selection {
+      background: transparent;
     }
   `;
+};
 
 const getDialogueHighlightStyles = (viewSettings: ViewSettings, themeCode: ThemeCode) => {
   // Background and text are independent switches; off means the default
@@ -411,7 +420,7 @@ const getColorStyles = (
     ${texturedFootnote && !overrideColor ? 'html' : 'html, body'} {
       color: ${fg};
     }
-    ${isEink ? getEinkSelectionStyles() : isDarkMode ? getDarkSelectionStyles(primary) : ''}
+    ${isEink ? getEinkSelectionStyles() : getSelectionStyles(primary, isDarkMode)}
     html[has-background], body[has-background] {
       --background-set: var(--theme-bg-color);
     }

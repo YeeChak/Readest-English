@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { DocumentLoader, getFileExtFromMimeType } from '@/libs/document';
+import { DocumentLoader } from '@/libs/document';
 
 // One Markdown file with its images in a zip (#8341), or a TextPack: a zipped
 // TextBundle (textbundle.org), whose text is `text.md` beside `assets/`.
@@ -193,9 +193,5 @@ describe('DocumentLoader Markdown zip', () => {
     const { book, format } = await new DocumentLoader(file).open();
     expect(format).toBe('EPUB');
     expect(book.metadata.title).toBe('An EPUB');
-  });
-
-  it('keeps application/zip downloads as comics', () => {
-    expect(getFileExtFromMimeType('application/zip')).toBe('cbz');
   });
 });

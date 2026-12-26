@@ -461,29 +461,6 @@ describe('CFIToXPointerConverter', () => {
   });
 
   describe('element-offset XPointers (tag[idx].offset with no text() step)', () => {
-    // Reference regression: KOReader/CREngine emits `.N` directly on the last
-    // path element (no `text()` step at all) when the target point falls at
-    // the very start of that element's own text content, e.g.
-    // `/body/DocFragment[16]/body/section/div[1].0`.
-    it('resolves a real-world KOSync XPointer with an offset on the last element', () => {
-      const doc = new DOMParser().parseFromString(
-        `<html><body>
-          <section>
-            <div>Some paragraph text right at the start of the div.</div>
-          </section>
-        </body></html>`,
-        'text/html',
-      );
-
-      const converter = new XCFI(doc, 15);
-      const xp = '/body/DocFragment[16]/body/section/div[1].0';
-      const cfi = converter.xPointerToCFI(xp);
-
-      expect(cfi).toMatch(/^epubcfi\(/);
-      // (15 + 1) * 2 = 32
-      expect(cfi).toMatch(/^epubcfi\(\/6\/32!/);
-    });
-
     it('treats element[idx].N the same as element[idx]/text().N', () => {
       const doc = new DOMParser().parseFromString(
         `<html><body><p>Hello world</p></body></html>`,

@@ -21,6 +21,45 @@ beforeEach(() => {
 });
 
 describe('provider file history', () => {
+  test('resolves only older file failures for the same provider, path and operation', () => {
+    const store = useTransferStore.getState();
+    const path = '/Readest/book1/config.json';
+    const failed = store.addFileTransfer('gdrive', path, 'upload');
+    const separate = [
+      store.addFileTransfer('gdrive', path, 'download'),
+      store.addFileTransfer('s3', path, 'upload'),
+      store.addFileTransfer('gdrive', '/Readest/book2/config.json', 'upload'),
+      store.addTransfer('book1', 'Book', 'upload'),
+    ];
+    for (const id of [failed, ...separate]) store.setTransferStatus(id, 'failed', 'Offline');
+    const ok = store.addFileTransfer('gdrive', path, 'upload');
+    store.setTransferStatus(ok, 'completed');
+    expect(store.getFailedTransfers().map((t) => t.id)).toEqual(separate);
+    expect(useTransferStore.getState().transfers[failed]).toMatchObject({
+      status: 'failed',
+      error: 'Offline',
+      recoveredAt: expect.any(Number),
+    });
+    store.clearCompleted();
+    expect(store.getQueueStats().failed).toBe(4);
+  });
+
+  test('recovers persisted history in either order without masking a more recent failure', () => {
+    const store = useTransferStore.getState();
+    const id = store.addFileTransfer('gdrive', '/Readest/library.json', 'download');
+    const row = useTransferStore.getState().transfers[id]!;
+    store.restoreTransfers(
+      {
+        latest: { ...row, id: 'latest', status: 'failed', completedAt: 30 },
+        success: { ...row, id: 'success', status: 'completed', completedAt: 20 },
+        earlier: { ...row, id: 'earlier', status: 'failed', completedAt: 10 },
+      },
+      false,
+    );
+    expect(store.getFailedTransfers().map((t) => t.id)).toEqual(['latest']);
+    expect(useTransferStore.getState().transfers['earlier']?.recoveredAt).toBe(20);
+  });
+
   test('file log entries cannot be retried or consume queue slots', () => {
     const store = useTransferStore.getState();
     const id = store.addFileTransfer('s3', '/Readest/library.json', 'download');
@@ -52,6 +91,7 @@ describe('provider file history', () => {
     const id = store.addFileTransfer('s3', '/Readest/library.json', 'upload');
     store.restoreTransfers(useTransferStore.getState().transfers, false);
     expect(useTransferStore.getState().transfers[id]).toMatchObject({ status: 'cancelled' });
+    expect(store.getQueueStats().failed).toBe(0);
     expect(store.getPendingTransfers()).toEqual([]);
   });
 });
@@ -531,132 +571,27 @@ describe('transferStore', () => {
   });
 
   // ── kind discriminator ───────────────────────────────────────────
-  describe('replica transfers', () => {
-    test('addTransfer defaults kind to "book"', () => {
-      const id = useTransferStore.getState().addTransfer('h1', 'B1', 'upload');
-      expect(useTransferStore.getState().transfers[id]!.kind).toBe('book');
-    });
-
-    test('addReplicaTransfer creates a kind="replica" item with replicaKind/replicaId', () => {
-      const id = useTransferStore
-        .getState()
-        .addReplicaTransfer('dictionary', 'dict-content-hash', 'Webster', 'upload');
-      const t = useTransferStore.getState().transfers[id]!;
-      expect(t.kind).toBe('replica');
-      expect(t.replicaKind).toBe('dictionary');
-      expect(t.replicaId).toBe('dict-content-hash');
-      expect(t.bookTitle).toBe('Webster');
-      expect(t.bookHash).toBe('');
-      expect(t.type).toBe('upload');
-      expect(t.status).toBe('pending');
-    });
-
-    test('addReplicaTransfer accepts custom priority and isBackground', () => {
-      const id = useTransferStore
-        .getState()
-        .addReplicaTransfer('dictionary', 'd1', 'D1', 'download', {
-          priority: 1,
-          isBackground: true,
-        });
-      const t = useTransferStore.getState().transfers[id]!;
-      expect(t.priority).toBe(1);
-      expect(t.isBackground).toBe(true);
-    });
-
-    test('addReplicaTransfer stores replicaFiles + replicaBase + computes totalBytes', () => {
-      const id = useTransferStore
-        .getState()
-        .addReplicaTransfer('dictionary', 'd1', 'Webster', 'upload', {
-          files: [
-            { logical: 'webster.mdx', lfp: 'd1/webster.mdx', byteSize: 1000 },
-            { logical: 'webster.mdd', lfp: 'd1/webster.mdd', byteSize: 2500 },
-          ],
-          base: 'Dictionaries',
-        });
-      const t = useTransferStore.getState().transfers[id]!;
-      expect(t.replicaFiles).toHaveLength(2);
-      expect(t.replicaBase).toBe('Dictionaries');
-      expect(t.totalBytes).toBe(3500);
-    });
-
-    test('getReplicaTransfer finds replica items by (replicaKind, replicaId, type)', () => {
-      const id = useTransferStore.getState().addReplicaTransfer('dictionary', 'd1', 'D1', 'upload');
-      const found = useTransferStore.getState().getReplicaTransfer('dictionary', 'd1', 'upload');
-      expect(found?.id).toBe(id);
-    });
-
-    test('getReplicaTransfer returns undefined for completed/failed transfers', () => {
-      const id = useTransferStore.getState().addReplicaTransfer('dictionary', 'd1', 'D1', 'upload');
-      useTransferStore.getState().setTransferStatus(id, 'completed');
-      expect(
-        useTransferStore.getState().getReplicaTransfer('dictionary', 'd1', 'upload'),
-      ).toBeUndefined();
-    });
-
-    test('getReplicaTransfer ignores book transfers', () => {
-      useTransferStore.getState().addTransfer('book-hash', 'Book', 'upload');
-      expect(
-        useTransferStore.getState().getReplicaTransfer('dictionary', 'book-hash', 'upload'),
-      ).toBeUndefined();
-    });
-
-    test('getTransferByBookHash ignores replica transfers (defensive against bookHash="" collisions)', () => {
-      useTransferStore.getState().addReplicaTransfer('dictionary', 'd1', 'D1', 'upload');
-      expect(useTransferStore.getState().getTransferByBookHash('', 'upload')).toBeUndefined();
-    });
-
-    test('different replicaKinds with same replicaId are distinct', () => {
-      const idA = useTransferStore
-        .getState()
-        .addReplicaTransfer('dictionary', 'shared-hash', 'Dict', 'upload');
-      const idB = useTransferStore
-        .getState()
-        .addReplicaTransfer('font', 'shared-hash', 'Font', 'upload');
-      expect(idA).not.toBe(idB);
-      expect(
-        useTransferStore.getState().getReplicaTransfer('dictionary', 'shared-hash', 'upload')!.id,
-      ).toBe(idA);
-      expect(
-        useTransferStore.getState().getReplicaTransfer('font', 'shared-hash', 'upload')!.id,
-      ).toBe(idB);
-    });
-
-    test('clearAll removes book and replica transfers alike', () => {
-      useTransferStore.getState().addTransfer('h1', 'B1', 'upload');
-      useTransferStore.getState().addReplicaTransfer('dictionary', 'd1', 'D1', 'upload');
-      useTransferStore.getState().clearAll();
-      expect(Object.keys(useTransferStore.getState().transfers)).toHaveLength(0);
-    });
-
-    test('getQueueStats counts both book and replica transfers', () => {
-      useTransferStore.getState().addTransfer('h1', 'B1', 'upload');
-      useTransferStore.getState().addReplicaTransfer('dictionary', 'd1', 'D1', 'upload');
-      expect(useTransferStore.getState().getQueueStats().total).toBe(2);
-      expect(useTransferStore.getState().getQueueStats().pending).toBe(2);
-    });
-
-    test('restoreTransfers fills kind="book" for legacy persisted rows missing the field', () => {
-      const legacy = {
-        legacy1: {
-          id: 'legacy1',
-          bookHash: 'h',
-          bookTitle: 'Old',
-          type: 'upload',
-          status: 'pending',
-          progress: 0,
-          totalBytes: 0,
-          transferredBytes: 0,
-          transferSpeed: 0,
-          retryCount: 0,
-          maxRetries: 3,
-          createdAt: 1,
-          priority: 10,
-          isBackground: false,
-        } as unknown as TransferItem,
-      };
-      useTransferStore.getState().restoreTransfers(legacy, false);
-      expect(useTransferStore.getState().transfers['legacy1']!.kind).toBe('book');
-    });
+  test('restoreTransfers fills kind="book" for legacy persisted rows missing the field', () => {
+    const legacy = {
+      legacy1: {
+        id: 'legacy1',
+        bookHash: 'h',
+        bookTitle: 'Old',
+        type: 'upload',
+        status: 'pending',
+        progress: 0,
+        totalBytes: 0,
+        transferredBytes: 0,
+        transferSpeed: 0,
+        retryCount: 0,
+        maxRetries: 3,
+        createdAt: 1,
+        priority: 10,
+        isBackground: false,
+      } as unknown as TransferItem,
+    };
+    useTransferStore.getState().restoreTransfers(legacy, false);
+    expect(useTransferStore.getState().transfers['legacy1']!.kind).toBe('book');
   });
 
   // ── selectActiveBookDownloadProgress ─────────────────────────────
@@ -729,12 +664,12 @@ describe('transferStore', () => {
       expect(select(live, stale)).toEqual({ h1: 12 });
     });
 
-    test('ignores uploads, deletes and replica transfers', () => {
+    test('ignores uploads, deletes and file transfers', () => {
       expect(
         select(
           row({ id: 'a', bookHash: 'up', type: 'upload' }),
           row({ id: 'b', bookHash: 'del', type: 'delete' }),
-          row({ id: 'c', bookHash: 'rep', kind: 'replica' }),
+          row({ id: 'c', bookHash: 'rep', kind: 'file' }),
         ),
       ).toEqual({});
     });

@@ -23,7 +23,41 @@ const createFs = (overrides: Partial<FileSystem> = {}) =>
     ...overrides,
   }) as unknown as FileSystem;
 
-describe('importDictionaries — files picked on Android', () => {
+describe('importDictionaries — native file copies', () => {
+  it('reports folder progress per bundle, including all its companions', async () => {
+    const onProgress = vi.fn();
+    const files = ['first.mdx', 'first.mdd', 'first.1.mdd', 'second.mdx'].map((name) => ({
+      ...picked(name),
+      groupKey: name.split('.')[0],
+    }));
+    await importDictionaries(createFs(), files, [], onProgress);
+    expect(onProgress.mock.calls).toEqual([
+      [{ stage: 'importing', completed: 0, total: 2 }],
+      [{ stage: 'importing', completed: 1, total: 2 }],
+      [{ stage: 'importing', completed: 2, total: 2 }],
+    ]);
+  });
+
+  it('copies desktop paths without reading the original files in JS', async () => {
+    const fs = createFs();
+    const files = ['big.mdx', 'big.1.mdd'].map((name) => ({ name, path: `/dict/${name}` }));
+    const { imported } = await importDictionaries(fs, files);
+    const dir = imported[0]!.bundleDir;
+    expect(vi.mocked(fs.copyFile).mock.calls).toEqual([
+      ['/dict/big.mdx', 'None', `${dir}/big.mdx`, 'Dictionaries'],
+      ['/dict/big.1.mdd', 'None', `${dir}/big.1.mdd`, 'Dictionaries'],
+    ]);
+    expect(fs.openFile).not.toHaveBeenCalledWith(expect.anything(), 'None');
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('falls back to reading and writing if the filesystem lacks copyFile', async () => {
+    const fs = createFs({ copyFile: undefined });
+    await importDictionaries(fs, [picked('big.mdx')]);
+    expect(fs.openFile).toHaveBeenCalledWith(uriOf('big.mdx'), 'None');
+    expect(fs.writeFile).toHaveBeenCalledOnce();
+  });
+
   it('copies each picked file once, straight into the bundle', async () => {
     const fs = createFs();
 

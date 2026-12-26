@@ -22,8 +22,6 @@ import BookStatsSection from '@/components/stats/BookStatsSection';
 const env = vi.hoisted(() => ({ appService: {}, envConfig: {} }));
 const db = vi.hoisted(() => ({ open: vi.fn() }));
 const sync = vi.hoisted(() => ({
-  user: null as object | null,
-  pullStats: vi.fn(),
   deleteBookStats: vi.fn(),
 }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => env }));
@@ -32,13 +30,6 @@ vi.mock('@/hooks/useTranslation', () => ({
     p ? s.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String(p[k] ?? '')) : s,
 }));
 vi.mock('@/services/statistics/statisticsDb', () => ({ StatisticsDb: db }));
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: sync.user }) }));
-vi.mock('@/services/sync/syncCategories', () => ({ isSyncCategoryEnabled: () => true }));
-vi.mock('@/services/statistics/statsSync', () => ({
-  pullStats: sync.pullStats,
-  deleteBookStats: sync.deleteBookStats,
-}));
-vi.mock('@/libs/sync', () => ({ SyncClient: class SyncClient {} }));
 vi.mock('@/helpers/settings', () => ({ saveSysSettings: vi.fn() }));
 
 // Each test drives the whole Reading Statistics dialog: its charts, the list
@@ -59,10 +50,11 @@ const entry = (md5: string, title: string, seconds: number): BookStats => ({
 // A fake StatisticsDb whose books disappear once deleteBookStats ran for them.
 const fakeDb = (books: BookStats[]) => {
   let left = books;
-  sync.deleteBookStats.mockImplementation(async (_db, _client, gone: { bookMd5: string }[]) => {
-    left = left.filter((b) => !gone.some((g) => g.bookMd5 === b.md5));
+  sync.deleteBookStats.mockImplementation(async (hash: string) => {
+    left = left.filter((b) => hash !== b.md5);
   });
   const fake = {
+    deleteBook: sync.deleteBookStats,
     getQuarterHourDurations: async () => [],
     getBookQuarterHourDurations: async () => [],
     getReadingSpeedSamples: async () => [],
@@ -82,8 +74,6 @@ const fakeDb = (books: BookStats[]) => {
 };
 
 beforeEach(() => {
-  sync.user = null;
-  sync.pullStats.mockReset().mockResolvedValue(undefined);
   sync.deleteBookStats.mockReset();
 });
 afterEach(() => cleanup());
@@ -101,7 +91,7 @@ const deleteFromPage = async (row: number) => {
 };
 
 describe('Statistics by Book', () => {
-  it('lists every book with its reading time and deletes one on this device when signed out', async () => {
+  it('lists every book with its reading time and deletes one on this device', async () => {
     const fake = fakeDb([entry('a', 'Dune', 12_000), entry('b', 'Dune (old copy)', 600)]);
     await openBooksPage();
     expect(await screen.findByText('Dune')).toBeTruthy();
@@ -113,9 +103,7 @@ describe('Statistics by Book', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => expect(screen.queryByText('Dune (old copy)')).toBeNull());
-    expect(sync.deleteBookStats).toHaveBeenCalledWith(fake, null, [
-      { bookMd5: 'b', title: 'Dune (old copy)', authors: 'Author' },
-    ]);
+    expect(sync.deleteBookStats).toHaveBeenCalledWith('b');
     // back on the list, read again
     expect(await screen.findByText('Dune')).toBeTruthy();
     // the totals on the main page are read again
@@ -123,7 +111,7 @@ describe('Statistics by Book', () => {
   });
 
   it('deletes several selected books at once (#7812)', async () => {
-    const fake = fakeDb([
+    fakeDb([
       entry('a', 'Dune', 600),
       entry('b', 'Dune (copy 1)', 60),
       entry('c', 'Dune (copy 2)', 60),
@@ -144,11 +132,7 @@ describe('Statistics by Book', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => expect(screen.queryByText('Dune (copy 1)')).toBeNull());
-    expect(sync.deleteBookStats).toHaveBeenCalledTimes(1);
-    expect(sync.deleteBookStats).toHaveBeenCalledWith(fake, null, [
-      { bookMd5: 'b', title: 'Dune (copy 1)', authors: 'Author' },
-      { bookMd5: 'c', title: 'Dune (copy 2)', authors: 'Author' },
-    ]);
+    expect(sync.deleteBookStats.mock.calls).toEqual([['b'], ['c']]);
     expect(screen.queryByText('Dune (copy 2)')).toBeNull();
     // back to the list, out of selection
     expect(screen.queryByRole('checkbox')).toBeNull();
@@ -171,19 +155,6 @@ describe('Statistics by Book', () => {
     expect(sync.deleteBookStats).not.toHaveBeenCalled();
   });
 
-  it('deletes on every device through the sync server when stats sync is on', async () => {
-    sync.user = { id: 'u' };
-    fakeDb([entry('a', 'Dune', 600)]);
-    await openBooksPage();
-    await screen.findByText('Dune');
-    await deleteFromPage(0);
-    const alert = await screen.findByRole('alert');
-    expect(within(alert).getByText(/removed from all your devices/)).toBeTruthy();
-    fireEvent.click(within(alert).getByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(sync.deleteBookStats).toHaveBeenCalled());
-    expect(sync.deleteBookStats.mock.calls[0]![1]?.constructor.name).toBe('SyncClient');
-  });
-
   it('keeps the book and says so when the deletion fails', async () => {
     fakeDb([entry('a', 'Dune', 600)]);
     sync.deleteBookStats.mockRejectedValue(new Error('offline'));
@@ -203,27 +174,6 @@ describe('Statistics by Book', () => {
     );
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText('Dune')).toBeTruthy();
-  });
-
-  it('adds the books the dialog’s pull brings in while the page is open', async () => {
-    sync.user = { id: 'u' };
-    const books = [entry('a', 'Dune', 600)];
-    fakeDb(books);
-    let finishPull = () => {};
-    sync.pullStats.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          finishPull = () => {
-            books.push(entry('b', 'Foundation', 300));
-            resolve();
-          };
-        }),
-    );
-    await openBooksPage();
-    expect(await screen.findByText('Dune')).toBeTruthy();
-    expect(screen.queryByText('Foundation')).toBeNull();
-    await act(async () => finishPull());
-    expect(await screen.findByText('Foundation')).toBeTruthy();
   });
 
   it('says the list failed to load rather than that there are no statistics', async () => {

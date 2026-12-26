@@ -48,7 +48,7 @@ export const FontLayoutPanel: React.FC<FontLayoutPanelProps> = ({
   insetStyle,
 }) => {
   const _ = useTranslation();
-  const { envConfig, appService } = useEnv();
+  const { envConfig } = useEnv();
   const { getView, getViewSettings, setHoveredBookKey } = useReaderStore();
   const { setSettingsDialogBookKey, setSettingsDialogOpen, setRequestedPanel } = useSettingsStore();
   const viewSettings = getViewSettings(bookKey);
@@ -125,15 +125,7 @@ export const FontLayoutPanel: React.FC<FontLayoutPanelProps> = ({
   );
 
   return (
-    <div
-      className={classes}
-      style={{
-        bottom: appService?.isAndroidApp
-          ? `calc(env(safe-area-inset-bottom) + 64px)`
-          : bottomOffset,
-        ...insetStyle,
-      }}
-    >
+    <div className={classes} style={{ bottom: bottomOffset, ...insetStyle }}>
       <Slider
         label={_('Font Size')}
         initialValue={viewSettings?.defaultFontSize ?? FONT_SIZE_LIMITS.DEFAULT}
@@ -175,7 +167,7 @@ export const FontLayoutPanel: React.FC<FontLayoutPanelProps> = ({
           tucked closer. `self-end` follows `dir`, so it mirrors in RTL. */}
       <button
         type='button'
-        className='btn btn-ghost btn-sm text-base-content/70 -mt-4 h-8 min-h-8 gap-1.5 self-end px-2 font-normal'
+        className='btn btn-ghost btn-sm text-base-content/70 -mt-4 min-h-[44px] gap-1.5 self-end px-2 font-normal'
         onClick={handleOpenSettings}
       >
         <PiGear size={16} />

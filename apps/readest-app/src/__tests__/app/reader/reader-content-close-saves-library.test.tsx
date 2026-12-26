@@ -56,7 +56,6 @@ vi.mock('@/utils/window', () => ({
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({ label: 'main', close: vi.fn() }),
 }));
-vi.mock('@/utils/discord', () => ({ clearDiscordPresence: vi.fn() }));
 vi.mock('@/app/reader/components/sidebar/SideBar', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/notebook/Notebook', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/notebook/NotebookTransitionAlert', () => ({
@@ -66,7 +65,6 @@ vi.mock('@/app/reader/components/BooksGrid', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/audiobook/AudiobookPairingDialog', () => ({
   default: () => null,
 }));
-vi.mock('@/app/reader/components/hardcover/HardcoverLinkDialog', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/pagebound/PageboundLinkDialog', () => ({ default: () => null }));
 vi.mock('@/components/localsend/LocalSendManager', () => ({ default: () => null }));
 vi.mock('@/components/settings/SettingsDialog', () => ({ default: () => null }));

@@ -367,7 +367,7 @@ export const getPosition = (
     // Multi-page selection: both ends are off the visible page, but the middle
     // may cross it. Anchor to the last on-screen line so the popup tracks the
     // visible part of the selection.
-    const v = rects.filter((r) => inFrame(midX(r), midY(r))).at(-1);
+    const v = rects.findLast((r) => inFrame(midX(r), midY(r)));
     if (v) {
       return {
         point: constrainPointWithinRect(
@@ -385,7 +385,8 @@ export const getPosition = (
   if (!endInView) return start;
   if (avoidDir === 'down') return start;
   if (avoidDir === 'up') return end;
-  return start.point.y > window.innerHeight - end.point.y ? start : end;
+  // Both anchors are relative to the safe area of this reading pane.
+  return start.point.y > rect.bottom - rect.top - end.point.y ? start : end;
 };
 
 // Whether a popup `sizePx` deep fits beyond the triangle on its side, within
@@ -420,6 +421,31 @@ export const placeToolbar = (
     return { position: free, shared: false };
   }
   return { position: free.dir === avoidDir ? free : place(null), shared: true };
+};
+
+// A large lookup panel fits beside one column on a tablet. Use the whole
+// selection, not just its first line, to keep the passage readable.
+export const getLookupSideAnchor = (
+  passage: Rect,
+  frame: Rect,
+  width: number,
+  padding: number,
+): Position | undefined => {
+  const left = passage.left - frame.left;
+  const right = frame.right - passage.right;
+  const y = (passage.top + passage.bottom) / 2 - frame.top;
+  const gap = 12;
+  if (
+    left < 0 ||
+    right < 0 ||
+    y < padding ||
+    y > frame.bottom - frame.top - padding ||
+    Math.max(left, right) < width + padding + gap + 6
+  )
+    return;
+  return left > right
+    ? { dir: 'left', point: { x: left - gap, y } }
+    : { dir: 'right', point: { x: passage.right - frame.left + gap, y } };
 };
 
 // The popup will be positioned based on the triangle position and the direction

@@ -1,3 +1,4 @@
+import ReadingGestureSection from './ReadingGestureSection';
 import React, { useEffect, useRef, useState } from 'react';
 import { MdOutlineScreenRotation } from 'react-icons/md';
 import { IoPhoneLandscapeOutline, IoPhonePortraitOutline } from 'react-icons/io5';
@@ -33,7 +34,6 @@ import AnnotationToolbarCustomizer from './AnnotationToolbarCustomizer';
 import { DEFAULT_ANNOTATION_TOOLBAR_ITEMS } from '@/utils/annotationToolbar';
 import { canShareText } from '@/utils/share';
 import { useEinkRefreshSupported } from '@/hooks/useEinkRefreshSupported';
-import { optInTelemetry, optOutTelemetry } from '@/utils/telemetry';
 import KeyboardShortcutsSettings from './KeyboardShortcutsSettings';
 
 // Mirrors `TraySettings` in src-tauri/src/windows/tray.rs.
@@ -86,9 +86,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
   );
   const [copyToNotebook, setCopyToNotebook] = useState(viewSettings.copyToNotebook);
   const [copyWithCitation, setCopyWithCitation] = useState(viewSettings.copyWithCitation);
-  const [showInstantDrawButton, setShowInstantDrawButton] = useState(
-    viewSettings.showInstantDrawButton,
-  );
   const [showToolbarCustomizer, setShowToolbarCustomizer] = useState(false);
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
   const [animated, setAnimated] = useState(viewSettings.animated);
@@ -198,7 +195,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
   const [allowScript, setAllowScript] = useState(viewSettings.allowScript);
   const [isAutoCheckUpdates, setIsAutoCheckUpdates] = useState(settings.autoCheckUpdates);
   const [isNightlyChannel, setIsNightlyChannel] = useState(settings.updateChannel === 'nightly');
-  const [isTelemetryEnabled, setIsTelemetryEnabled] = useState(settings.telemetryEnabled);
 
   const resetToDefaults = useResetViewSettings();
   const pageTurnerResetRef = useRef<() => void>(() => {});
@@ -262,7 +258,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
       keepSelectionAfterLookup: setKeepSelectionAfterLookup,
       copyToNotebook: setCopyToNotebook,
       copyWithCitation: setCopyWithCitation,
-      showInstantDrawButton: setShowInstantDrawButton,
     });
     saveViewSettings(
       envConfig,
@@ -552,19 +547,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [copyWithCitation]);
 
-  useEffect(() => {
-    if (showInstantDrawButton === viewSettings.showInstantDrawButton) return;
-    saveViewSettings(
-      envConfig,
-      bookKey,
-      'showInstantDrawButton',
-      showInstantDrawButton,
-      false,
-      false,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showInstantDrawButton]);
-
   const toggleAutoCheckUpdates = () => {
     const newValue = !isAutoCheckUpdates;
     saveSysSettings(envConfig, 'autoCheckUpdates', newValue);
@@ -575,17 +557,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
     const newValue = !isNightlyChannel;
     saveSysSettings(envConfig, 'updateChannel', newValue ? 'nightly' : 'stable');
     setIsNightlyChannel(newValue);
-  };
-
-  const toggleTelemetry = () => {
-    const newValue = !isTelemetryEnabled;
-    saveSysSettings(envConfig, 'telemetryEnabled', newValue);
-    setIsTelemetryEnabled(newValue);
-    if (newValue) {
-      optInTelemetry();
-    } else {
-      optOutTelemetry();
-    }
   };
 
   const getQuickActionOptions = () => {
@@ -631,6 +602,8 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
 
   return (
     <div className='my-4 w-full space-y-6'>
+      <ReadingGestureSection bookKey={bookKey} />
+
       <BoxedList title={_('Scroll')} data-setting-id='settings.control.scrolledMode'>
         <SettingsSwitchRow
           label={_('Scrolled Mode')}
@@ -776,12 +749,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
             data-setting-id='settings.control.keepSelectionAfterLookup'
           />
         )}
-        <SettingsSwitchRow
-          label={_('Show Instant Draw Button')}
-          checked={showInstantDrawButton}
-          onChange={() => setShowInstantDrawButton(!showInstantDrawButton)}
-          data-setting-id='settings.control.showInstantDrawButton'
-        />
         <SettingsSwitchRow
           label={_('Copy to Notebook')}
           checked={copyToNotebook}
@@ -1036,15 +1003,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
           checked={allowScript}
           disabled={bookData?.book?.format !== 'EPUB'}
           onChange={() => setAllowScript(!allowScript)}
-        />
-      </BoxedList>
-
-      <BoxedList title={_('Privacy')} data-setting-id='settings.control.telemetry'>
-        <SettingsSwitchRow
-          label={_('Help improve Readest')}
-          description={isTelemetryEnabled ? _('Sharing anonymized statistics') : ''}
-          checked={isTelemetryEnabled}
-          onChange={toggleTelemetry}
         />
       </BoxedList>
     </div>

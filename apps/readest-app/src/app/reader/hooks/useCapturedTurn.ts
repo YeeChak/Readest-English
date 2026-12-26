@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { FoliateView } from '@/types/view';
 import { ViewSettings } from '@/types/book';
 import { useBookDataStore } from '@/store/bookDataStore';
@@ -15,8 +16,17 @@ import {
 import { getInitializedAppService, isTauriAppPlatform } from '@/services/environment';
 import { detectViewTransitionGroup } from '@/utils/viewTransition';
 import { TURN_GESTURE_LEFT_INSET_ATTRIBUTE } from '../utils/brightnessGesture';
-import { isLayeredTurnTouchActive, setLayeredTurnTouchClaimed } from '../utils/iframeEventHandlers';
+import {
+  isLayeredTurnTouchActive,
+  isWordHoldTouch,
+  setLayeredTurnTouchClaimed,
+} from '../utils/iframeEventHandlers';
 import { CapturedPageTurn, CapturedTurnStyle, type CapturedTurnHost } from '../utils/capturedTurn';
+import {
+  clearTapLookupHighlight,
+  hasTapLookupHighlight,
+  onTapLookupCleared,
+} from '../utils/tapLookupHighlight';
 import { NativePageTurn, type NativePaperResult } from '../utils/nativePageTurn';
 import { RetainedPageTurn } from '../utils/retainedPageTurn';
 import { PageTurnBuffer } from '../utils/pageTurnBuffer';
@@ -179,7 +189,7 @@ interface DragState {
 const RELEASE_VELOCITY_WINDOW_MS = 90;
 const RELEASE_PAUSE_THRESHOLD_MS = 80;
 const SLIDE_RELEASE_PROJECTION_MS = 240;
-const PREPARED_CAPTURE_DELAY_MS = 160;
+const PREPARED_CAPTURE_DELAY_MS = 80;
 const PREPARED_CAPTURE_CHROME_DELAY_MS = 360;
 const NATIVE_LIFT_GRACE_MS = 250;
 const DOM_MOVE_GRACE_MS = 50;
@@ -238,15 +248,13 @@ const waitForPdfRedraw = (renderer: EventTarget) =>
     renderer.addEventListener('create-overlayer', done);
   });
 
-// Whether the visible section's document holds a non-collapsed selection —
-// the same condition the paginator's native swipe bows out on (#onTouchMove
-// selection gate), mirrored for the captured-turn interceptor.
-const hasActiveSelection = (view: FoliateView) => {
-  const { renderer } = view;
-  const doc = renderer.getContents().find((c) => c.index === renderer.primaryIndex)?.doc;
-  const selection = doc?.getSelection();
-  return !!selection && selection.rangeCount > 0 && !selection.isCollapsed;
-};
+// A selection can belong to either section in a spread.
+const selectedDocument = (view: FoliateView) =>
+  view.renderer.getContents().find(({ doc }) => {
+    const selection = doc?.getSelection();
+    return selection && selection.rangeCount > 0 && !selection.isCollapsed;
+  })?.doc;
+const hasActiveSelection = (view: FoliateView) => !!selectedDocument(view);
 
 /**
  * Drives the captured page turns (readest#555) on Tauri platforms: wraps
@@ -256,7 +264,14 @@ const hasActiveSelection = (view: FoliateView) => {
  * paginator's own animations when the native capture is unavailable.
  */
 export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<FoliateView | null>) => {
-  const { getViewSettings, setHoveredBookKey } = useReaderStore();
+  const { getViewSettings, setHoveredBookKey } = useReaderStore(
+    useShallow((s) => ({
+      getViewSettings: s.getViewSettings,
+      setHoveredBookKey: s.setHoveredBookKey,
+      // Publishing the view after assigning viewRef.current must still run the setup effect.
+      view: s.viewStates[bookKey]?.view,
+    })),
+  );
   const getBookData = useBookDataStore((s) => s.getBookData);
   const controllerRef = useRef<CapturedPageTurn | null>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -458,6 +473,11 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
           ?.querySelector<HTMLElement>('foliate-view') ?? null,
       onBeforeCapture: () => {
         restoreToolbarOnCancelRef.current = useReaderStore.getState().hoveredBookKey === bookKey;
+        if (hasTapLookupHighlight(bookKey)) {
+          clearTapLookupHighlight(bookKey);
+          return waitForPaint();
+        }
+        return undefined;
       },
       capture: (rect) =>
         bufferedPagesEnabled() ? pageBuffer.capture(rect) : captureWebviewRegion(rect),
@@ -496,9 +516,10 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       // pixels can never be replayed by a later turn. A programmatic turn
       // checks the narrower gate it started under.
       isCaptureAllowed: () =>
-        programmaticTurnsInFlightRef.current.size > 0
+        !document.hidden &&
+        (programmaticTurnsInFlightRef.current.size > 0
           ? !isProgrammaticTurnBlockedByOverlay()
-          : !isCapturedSurfaceBlockedByOverlay(),
+          : !isCapturedSurfaceBlockedByOverlay()),
       isPreviewAllowed: () => {
         const state = useReaderStore.getState().viewStates[bookKey];
         return !state?.ttsEnabled && !state?.autoScrollEnabled;
@@ -627,7 +648,10 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     let prepareNotBefore = 0;
     let cleanedUp = false;
     let fontsSettledUnderTouch = false;
+    let stopWaiting: (() => void) | undefined;
     const cancelPreparedCaptureSchedule = () => {
+      stopWaiting?.();
+      stopWaiting = undefined;
       if (prepareTimer !== null) clearTimeout(prepareTimer);
       if (prepareRaf) cancelAnimationFrame(prepareRaf);
       if (preparePaintRaf) cancelAnimationFrame(preparePaintRaf);
@@ -658,8 +682,22 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
           // The observer below schedules a fresh post-paint surface after the
           // last covering dialog or popup has left the composited page.
           if (isPreparedSurfaceBlockedByOverlay()) return;
-          if (hasActiveSelection(view!)) {
-            schedulePreparedCapture(PREPARED_CAPTURE_CHROME_DELAY_MS);
+          const selected = selectedDocument(view!);
+          if (selected || hasTapLookupHighlight(bookKey)) {
+            // A pinned lookup or long selection can remain open for minutes.
+            // Resume on dismissal instead of waking two animation frames every 360 ms.
+            const resume = () => schedulePreparedCapture(PREPARED_CAPTURE_CHROME_DELAY_MS);
+            if (selected) {
+              const changed = () => {
+                if (selected.getSelection()?.isCollapsed !== false) resume();
+              };
+              selected.addEventListener('selectionchange', changed);
+              stopWaiting = () => selected.removeEventListener('selectionchange', changed);
+            } else {
+              stopWaiting = onTapLookupCleared((key) => {
+                if (key === bookKey) resume();
+              });
+            }
             return;
           }
           // Do not ask the native webview to capture while a tap, selection,
@@ -801,7 +839,11 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     // Coalesce the renderer's noisy lifecycle into one post-paint capture and
     // discard any result whose generation changed while native work ran.
     const handleCapturedSurfaceChange = (event: Event) => {
-      if (observeRenderedSurfaces() || event.type !== 'relocate') invalidatePagePixels();
+      const unchangedPreload =
+        event.type === 'stabilized' &&
+        (event as CustomEvent<{ preloadUnchanged?: boolean }>).detail?.preloadUnchanged === true;
+      if (observeRenderedSurfaces() || (event.type !== 'relocate' && !unchangedPreload))
+        invalidatePagePixels();
       invalidateAndSchedulePreparedCapture();
     };
     observeRenderedSurfaces();
@@ -910,6 +952,16 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
         prepareNotBefore = 0;
         invalidatePagePixels();
         controller.invalidatePreparedCapture();
+        if (dragRef.current) void controller.endDrag(false).catch(() => {});
+        controller.releasePreparedCapture();
+        dragRef.current = null;
+        gestureIntentRef.current = null;
+        gestureClaimed.current = false;
+        turnOwnsTouch.current = false;
+        view.renderer.scrollLocked = false;
+        view.renderer.removeAttribute(NATIVE_PROGRAMMATIC_TURN_ATTRIBUTE);
+        setLayeredTurnGestureActive(bookKey, false);
+        setLayeredTurnTouchClaimed(bookKey, false);
       } else {
         schedulePreparedCapture();
       }
@@ -1130,6 +1182,7 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       if (useReaderStore.getState().viewStates[bookKey]?.autoScrollEnabled) return false;
 
       if (detail.phase === 'start') {
+        clearTapLookupHighlight(bookKey);
         cancelPreparedCaptureScheduleRef.current?.();
         // A replacement touch also releases a lease left behind by a WebView
         // that omitted the previous touchend.
@@ -1240,8 +1293,9 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
           // selection gate), so the captured turn must as well. The claim
           // latch keeps a handle drag from morphing into a turn during a
           // transient mid-drag deselect.
-          const selectionActive = hasActiveSelection(currentView);
+          const selectionActive = isWordHoldTouch(bookKey) || hasActiveSelection(currentView);
           if (gestureClaimed.current || selectionActive) {
+            gestureClaimed.current = true;
             const shouldInvalidate = selectionActive && gestureIntentRef.current !== null;
             gestureIntentRef.current = null;
             if (shouldInvalidate) controller.invalidatePreparedCapture();

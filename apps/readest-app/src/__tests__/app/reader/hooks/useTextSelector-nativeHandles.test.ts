@@ -73,6 +73,14 @@ vi.mock('@/utils/misc', async (importActual) => {
 });
 
 import { useTextSelector } from '@/app/reader/hooks/useTextSelector';
+import {
+  beginLayeredTurnTouch,
+  cancelLayeredTurnTouch,
+  endLayeredTurnTouch,
+  isWordHoldTouch,
+  setLayeredTurnTouchClaimed,
+} from '@/app/reader/utils/iframeEventHandlers';
+import { eventDispatcher } from '@/utils/event';
 import type { TextSelection } from '@/utils/sel';
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -81,6 +89,7 @@ const setup = (
   getAnnotationText: (range: Range) => Promise<string> = async (range) => range.toString(),
 ) => {
   const setSelection = vi.fn();
+  const dismissForNewPress = vi.fn();
   const noop = vi.fn();
   const hook = renderHook(() =>
     useTextSelector(
@@ -91,9 +100,10 @@ const setup = (
       noop,
       getAnnotationText,
       noop,
+      dismissForNewPress,
     ),
   );
-  return { ...hook, setSelection };
+  return { ...hook, setSelection, dismissForNewPress };
 };
 
 /** A section iframe with `text` selected, as a touch long-press would leave it. */
@@ -195,6 +205,482 @@ describe('suppressNativeSelectionHandles', () => {
     await flush();
 
     expect(setSelection).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(['touch', 'pen'])('Android %s word hold', (pointerType) => {
+  afterEach(() => {
+    cancelLayeredTurnTouch('book-1');
+    vi.useRealTimers();
+  });
+
+  const start = (replacing = false) => {
+    vi.useFakeTimers();
+    h.appService.isAndroidApp = true;
+    h.osPlatform = 'android';
+    const page = makeSelectedPage('winter comes');
+    h.contents = [page];
+    const { doc, win } = page;
+    const target = doc.querySelector('span')!;
+    const highlights = new Map<string, unknown>();
+    Object.defineProperty(win, 'CSS', { value: { highlights } });
+    Object.defineProperty(win, 'Highlight', { value: class {} });
+    const sel = doc.getSelection()!;
+    if (replacing) h.view.deselect.mockImplementationOnce(() => sel.removeAllRanges());
+    else sel.removeAllRanges();
+    Object.defineProperty(doc, 'caretPositionFromPoint', {
+      value: (x: number) => ({ offsetNode: target.firstChild, offset: x > 50 ? 12 : 2 }),
+    });
+    win.Range.prototype.getClientRects = () =>
+      [new DOMRect(0, 0, 50, 20)] as unknown as DOMRectList;
+    const { result, setSelection } = setup();
+    const down = {
+      target,
+      button: 0,
+      isPrimary: true,
+      pointerType,
+      clientX: 10,
+      clientY: 10,
+    } as unknown as PointerEvent;
+    result.current.handlePointerDown(doc, 0, down);
+    beginLayeredTurnTouch('book-1');
+    result.current.handleTouchStart();
+    return { result, setSelection, doc, sel, highlights };
+  };
+
+  test('previews at 420 ms without stealing a native hold and supplies handles at release', async () => {
+    const { result, setSelection, highlights, sel } = start();
+    vi.advanceTimersByTime(419);
+    expect(highlights.size).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(highlights.size).toBe(1);
+    expect(sel.isCollapsed).toBe(true);
+    expect(setSelection).not.toHaveBeenCalled();
+    const end = new TouchEvent('touchend', { cancelable: true });
+    result.current.handleTouchEnd(end);
+    expect(highlights.size).toBe(0);
+    expect(sel.toString()).toBe('winter');
+    expect(end.defaultPrevented).toBe(true);
+    await Promise.resolve();
+    expect(setSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'winter',
+        handlesSuppressed: true,
+      }),
+    );
+  });
+
+  test('holds a word through pointerup until touchend', async () => {
+    const { result, doc, sel, highlights, setSelection } = start();
+    vi.advanceTimersByTime(420);
+    expect(highlights.size).toBe(1);
+    await result.current.handlePointerUp(doc, 0, { pointerType } as PointerEvent);
+    result.current.handleTouchEnd();
+    await Promise.resolve();
+    expect(sel.toString()).toBe('winter');
+    expect(setSelection).toHaveBeenCalledOnce();
+  });
+
+  test('a held pointer can extend the word', () => {
+    const { result, doc, sel } = start();
+    const win = doc.defaultView as Window & typeof globalThis;
+    win.frameElement!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+    win.Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 50, 20);
+    vi.advanceTimersByTime(420);
+    result.current.handleNativeTouchMove(95, 10, doc);
+    expect(sel.toString()).toBe('winter comes');
+  });
+
+  test('a new hold can replace a previous selection without turning the page', () => {
+    const { result, doc, sel, highlights } = start(true);
+    const win = doc.defaultView as Window & typeof globalThis;
+    win.frameElement!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+    win.Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 50, 20);
+    expect(sel.isCollapsed).toBe(true);
+    vi.advanceTimersByTime(420);
+    expect(highlights.size).toBe(1);
+    expect(isWordHoldTouch('book-1')).toBe(true);
+    result.current.handleNativeTouchMove(16, 10, doc);
+    expect(isWordHoldTouch('book-1')).toBe(true);
+    result.current.handleNativeTouchMove(95, 10, doc);
+    expect(sel.toString()).toBe('winter comes');
+    result.current.handleTouchEnd();
+    endLayeredTurnTouch('book-1');
+    beginLayeredTurnTouch('book-1');
+    expect(isWordHoldTouch('book-1')).toBe(false);
+  });
+
+  test.each([
+    'DOM',
+    'bridge',
+  ])('uses the %s release when a drag finishes between move samples', async (source) => {
+    const { result, doc, sel } = start(true);
+    const win = doc.defaultView as Window & typeof globalThis;
+    win.frameElement!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+    win.Range.prototype.getBoundingClientRect = function () {
+      return this.collapsed ? new DOMRect() : new DOMRect(0, 0, 50, 20);
+    };
+    vi.advanceTimersByTime(420);
+    if (source === 'DOM') {
+      const end = new TouchEvent('touchend', { cancelable: true });
+      Object.defineProperties(end, {
+        currentTarget: { value: doc },
+        changedTouches: { value: [{ clientX: 95, clientY: 10 }] },
+      });
+      result.current.handleTouchEnd(end);
+    } else {
+      result.current.setNativeTouchPoint(95, 10);
+      result.current.handleTouchEnd();
+    }
+    const release = result.current.handlePointerUp(doc, 0);
+    await vi.advanceTimersByTimeAsync(80);
+    await release;
+    expect(sel.toString()).toBe('winter comes');
+  });
+
+  test('a claimed short swipe cannot preview a word when the finger pauses', () => {
+    const { result, doc, sel, highlights } = start();
+    result.current.handleNativeTouchMove(16, 10, doc);
+    setLayeredTurnTouchClaimed('book-1', true);
+    vi.advanceTimersByTime(500);
+    expect(highlights.size).toBe(0);
+    result.current.handleTouchEnd();
+    expect(sel.isCollapsed).toBe(true);
+  });
+
+  test('a turn claimed after the preview does not publish a selection on release', () => {
+    const { result, sel, highlights, setSelection } = start();
+    vi.advanceTimersByTime(420);
+    expect(highlights.size).toBe(1);
+    setLayeredTurnTouchClaimed('book-1', true);
+    endLayeredTurnTouch('book-1');
+    const end = new TouchEvent('touchend', { cancelable: true });
+    result.current.handleTouchEnd(end);
+    expect(highlights.size).toBe(0);
+    expect(sel.isCollapsed).toBe(true);
+    expect(end.defaultPrevented).toBe(false);
+    expect(setSelection).not.toHaveBeenCalled();
+  });
+
+  test('a shorter tap stays available for pagination', () => {
+    const { result, sel } = start();
+    vi.advanceTimersByTime(350);
+    const end = new TouchEvent('touchend', { cancelable: true });
+    result.current.handleTouchEnd(end);
+    vi.advanceTimersByTime(150);
+    expect(sel.isCollapsed).toBe(true);
+    expect(end.defaultPrevented).toBe(false);
+  });
+
+  test('moving before the hold cancels selection even when the finger stops', () => {
+    const { result, doc, sel } = start();
+    result.current.handleNativeTouchMove(35, 10, doc);
+    vi.advanceTimersByTime(500);
+    expect(sel.isCollapsed).toBe(true);
+    const end = new TouchEvent('touchend', { cancelable: true });
+    result.current.handleTouchEnd(end);
+    expect(end.defaultPrevented).toBe(false);
+  });
+});
+
+describe('Android paginated selection dismissal', () => {
+  beforeEach(() => {
+    h.appService = { isAndroidApp: true, isMobile: true };
+    h.osPlatform = 'android';
+  });
+
+  const primary = (doc: Document, pointerType = 'touch') =>
+    ({ pointerType, isPrimary: true, button: 0, target: doc.body }) as unknown as PointerEvent;
+
+  test.each([
+    'touch',
+    'pen',
+  ])('a new %s press clears the opposite page before touchstart', (kind) => {
+    const left = makeSelectedPage('left', 1);
+    const right = makeSelectedPage('right', 2);
+    left.doc.getSelection()!.removeAllRanges();
+    h.contents = [left, right];
+    h.view.deselect.mockImplementationOnce(() => right.doc.getSelection()!.removeAllRanges());
+    const { result, dismissForNewPress } = setup();
+    result.current.handlePointerDown(left.doc, 1, primary(left.doc, kind));
+    expect(right.doc.getSelection()!.isCollapsed).toBe(true);
+    expect(dismissForNewPress).toHaveBeenCalledOnce();
+    result.current.handleTouchStart();
+    result.current.handleTouchEnd();
+    const click = vi
+      .mocked(eventDispatcher.onSync)
+      .mock.calls.find(([type]) => type === 'iframe-single-click')![1]!;
+    const tap = new CustomEvent('iframe-single-click', { detail: { bookKey: 'book-1' } });
+    expect(click(tap)).toBe(true);
+    expect(click(tap)).toBe(false);
+  });
+
+  test('a new press during handle replacement cancels the old selection and preview', async () => {
+    const page = makeSelectedPage('old');
+    const clear = vi.fn();
+    h.contents = [Object.assign(page, { overlayer: { previewSelection: () => clear } })];
+    const { result, dismissForNewPress, setSelection } = setup();
+    const pending = result.current.suppressNativeSelectionHandles(0);
+    expect(page.doc.getSelection()!.rangeCount).toBe(0);
+    result.current.handlePointerDown(page.doc, 0, primary(page.doc));
+    expect(dismissForNewPress).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+    await pending;
+    expect(page.doc.getSelection()!.rangeCount).toBe(0);
+    expect(setSelection).not.toHaveBeenCalled();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  test('a control, secondary touch or handle drag leaves the range alone', () => {
+    const page = makeSelectedPage('selected');
+    h.contents = [page];
+    const { result, dismissForNewPress } = setup();
+    const down = primary(page.doc);
+    const button = page.doc.createElement('button');
+    result.current.handlePointerDown(page.doc, 0, { ...down, target: button } as PointerEvent);
+    result.current.handlePointerDown(page.doc, 0, { ...down, isPrimary: false } as PointerEvent);
+    result.current.handleSelectionHandleDrag(true);
+    result.current.handlePointerDown(page.doc, 0, down);
+    expect(dismissForNewPress).not.toHaveBeenCalled();
+    expect(h.view.deselect).not.toHaveBeenCalled();
+  });
+});
+
+describe('Android hyphenated paragraph selection (#1553)', () => {
+  test('a dictionary dismissal survives focus returning to the book after touchend', () => {
+    h.appService = { isAndroidApp: true, isMobile: true };
+    h.osPlatform = 'android';
+    const page = makeSelectedPage('telephone');
+    h.contents = [page];
+    const { result } = setup();
+    result.current.handleShowPopup(true);
+    result.current.handlePointerDown(page.doc, 0, { pointerType: 'touch' } as PointerEvent);
+    result.current.handleTouchStart();
+    result.current.handleTouchEnd();
+    page.doc.getSelection()!.removeAllRanges();
+    result.current.handleShowPopup(false);
+    window.dispatchEvent(new Event('blur'));
+    const click = vi
+      .mocked(eventDispatcher.onSync)
+      .mock.calls.find(([type]) => type === 'iframe-single-click')![1]!;
+    const event = new CustomEvent('iframe-single-click', { detail: { bookKey: 'book-1' } });
+    expect(click(event)).toBe(true);
+    expect(click(event)).toBe(false);
+  });
+
+  test.each([
+    true,
+    false,
+  ])('a tap clears the other frame even after lookup (toolbar active: %s)', (active) => {
+    h.appService = { isAndroidApp: true, isMobile: true };
+    h.osPlatform = 'android';
+    const left = makeSelectedPage('Contents', 1);
+    const right = makeSelectedPage('Winner of the Nobel Prize', 2);
+    left.doc.getSelection()!.removeAllRanges();
+    h.contents = [left, right];
+    h.view.deselect.mockImplementationOnce(() => right.doc.getSelection()!.removeAllRanges());
+    const { result } = setup();
+    result.current.isTextSelected.current = active;
+    result.current.handlePointerDown(left.doc, 1, { pointerType: 'touch' } as PointerEvent);
+    result.current.handleSelectionchange(left.doc, 1);
+    expect(result.current.isTextSelected.current).toBe(false);
+    const click = vi
+      .mocked(eventDispatcher.onSync)
+      .mock.calls.find(([type]) => type === 'iframe-single-click')![1]!;
+    const tap = (bookKey: string) =>
+      click(new CustomEvent('iframe-single-click', { detail: { bookKey } }));
+    expect(tap('book-2')).toBe(false);
+    expect(right.doc.getSelection()!.rangeCount).toBe(1);
+    expect(tap('book-1')).toBe(true);
+    expect(right.doc.getSelection()!.rangeCount).toBe(0);
+    expect(tap('book-1')).toBe(false);
+  });
+
+  const sentence = 'Now, as it turned out, this was easier than anyone had expected.';
+  const startDrag = (end: DOMRect) => {
+    h.appService = { isAndroidApp: true, isMobile: true };
+    h.osPlatform = 'android';
+    const page = makeSelectedPage(sentence + ' Some hy\u00adphenated text.');
+    const { doc, win, index } = page;
+    h.contents = [page];
+    win.frameElement!.getBoundingClientRect = () => new DOMRect(30, 40, 600, 800);
+    const node = doc.querySelector('span')!.firstChild!;
+    const sel = doc.getSelection()!;
+    const native = sel.getRangeAt(0);
+    native.setStart(node, 0);
+    native.setEnd(node, 3);
+    // The full text probe sees a generated hyphen after the first line.
+    win.Range.prototype.getClientRects = () =>
+      [new DOMRect(0, 0, 300, 20), new DOMRect(300, 0, 6, 20), end] as unknown as DOMRectList;
+    win.Range.prototype.getBoundingClientRect = function () {
+      return this.collapsed ? new DOMRect(end.right, end.top, 0, end.height) : end;
+    };
+    const caret = doc.createRange();
+    caret.setStart(node, sentence.indexOf('had') + 1);
+    caret.collapse(true);
+    doc.caretRangeFromPoint = vi.fn(() => caret);
+    const { result, setSelection } = setup();
+    result.current.handleTouchStart();
+    result.current.handleSelectionchange(doc, index);
+    native.setEnd(node, sentence.length);
+    const release = async () => {
+      result.current.handleTouchEnd();
+      await result.current.handlePointerUp(doc, index);
+      expect(setSelection.mock.calls.at(-1)?.[0]).toMatchObject({ handlesSuppressed: true });
+    };
+    return { doc, node, sel, native, result, release, setSelection };
+  };
+
+  test('keeps the native range including punctuation when the finger is near its end', async () => {
+    const { doc, sel, native, result, release } = startDrag(new DOMRect(0, 80, 170, 20));
+    result.current.handleNativeTouchMove(150, 130, doc);
+    await release();
+    expect(sel.toString()).toBe(sentence);
+    expect(sel.getRangeAt(0)).toBe(native);
+  });
+
+  test('catches up at release when a mid-paragraph drag misses the last move', async () => {
+    h.appService = { isAndroidApp: true, isMobile: true };
+    h.osPlatform = 'android';
+    const page = makeSelectedPage('print shop to pick me up. The guy is obviously poor');
+    const { doc, win } = page;
+    h.contents = [page];
+    win.frameElement!.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+    win.Range.prototype.getBoundingClientRect = function () {
+      return this.collapsed ? new DOMRect(240, 60, 0, 24) : new DOMRect(10, 60, 45, 24);
+    };
+    const node = doc.querySelector('span')!.firstChild!;
+    const sel = doc.getSelection()!;
+    const range = sel.getRangeAt(0);
+    range.setStart(node, 6);
+    range.setEnd(node, 10);
+    const { result } = setup();
+    result.current.handleTouchStart();
+    result.current.handleSelectionchange(doc, 0);
+    range.setEnd(node, 29);
+    const caret = doc.createRange();
+    caret.setStart(node, 40);
+    caret.collapse(true);
+    doc.caretRangeFromPoint = () => caret;
+    result.current.setNativeTouchPoint(325, 72);
+    result.current.handleTouchEnd();
+    await result.current.handlePointerUp(doc, 0);
+    expect(sel.toString()).toBe('shop to pick me up. The guy is obviously');
+  });
+
+  test.each([
+    new DOMRect(0, 200, 170, 20),
+    new DOMRect(0, 80, 330, 20),
+  ])('repairs a distant extent using the last finite release point in iframe CSS pixels (%j)', async (end) => {
+    vi.stubGlobal('devicePixelRatio', 2);
+    try {
+      const { doc, sel, result, release } = startDrag(end);
+      result.current.handleNativeTouchMove(100, 100, doc);
+      result.current.setNativeTouchPoint(300, 260);
+      result.current.setNativeTouchPoint(Number.NaN, 0);
+      result.current.setNativeTouchPoint(0, Infinity);
+      await release();
+      expect(doc.caretRangeFromPoint).toHaveBeenCalledWith(120, 90);
+      expect(sel.toString()).toBe(sentence.slice(0, sentence.indexOf(' expected')));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('restores a jumped base even without a finger position', async () => {
+    const { native, node, sel, release } = startDrag(new DOMRect(0, 80, 170, 20));
+    native.setStart(node, sentence.indexOf('anyone'));
+    await release();
+    expect(sel.toString()).toBe(sentence);
+  });
+
+  test.each([
+    false,
+    true,
+  ])('a backward drag into the heading retains only the first word (overshoot: %s)', async (overshoot) => {
+    const { doc, sel, native, result, release } = startDrag(
+      new DOMRect(0, overshoot ? 10 : 200, 170, 20),
+    );
+    const heading = doc.createElement('h1');
+    heading.textContent = 'About the Book';
+    doc.body.prepend(heading);
+    if (overshoot) native.setStart(heading.firstChild!, 10);
+    const caret = doc.createRange();
+    caret.setStart(heading.firstChild!, 11);
+    caret.collapse(true);
+    doc.caretRangeFromPoint = () => caret;
+    result.current.handleNativeTouchMove(150, 60, doc);
+    await release();
+    expect(sel.toString()).toBe('BookNow');
+  });
+
+  test.each([
+    false,
+    true,
+  ])('keeps both chapters in reading order (after turn: %s)', async (turned) => {
+    const { doc, result, setSelection } = startDrag(new DOMRect(0, 80, 170, 20));
+    const next = makeSelectedPage('Richard Feynman was', 1);
+    next.doc.getSelection()!.removeAllRanges();
+    h.contents.push(next);
+    if (turned) {
+      doc.defaultView!.frameElement!.getBoundingClientRect = () => new DOMRect(-610, 0, 600, 800);
+    }
+    const x = turned ? 30 : 650;
+    next.win.frameElement!.getBoundingClientRect = () => new DOMRect(x, 40, 600, 800);
+    const caret = next.doc.createRange();
+    caret.setStart(next.doc.querySelector('span')!.firstChild!, 10);
+    caret.collapse(true);
+    next.doc.caretRangeFromPoint = () => caret;
+    result.current.handleNativeTouchMove(x + 100, 90, next.doc);
+    result.current.handleTouchEnd();
+    await result.current.handlePointerUp(next.doc, 1);
+    expect(setSelection.mock.calls.at(-1)?.[0]).toMatchObject({
+      text: doc.body.textContent + ' Richard Feynman',
+      handlesSuppressed: true,
+      segments: [{ index: 0 }, { index: 1 }],
+    });
+
+    // The new end handle must still have access to the previous chapter.
+    const start = doc.querySelector('span')!.firstChild!;
+    const anchor = { doc, index: 0, pos: { node: start, offset: 0 } };
+    result.current.handleTouchStart();
+    caret.setStart(next.doc.querySelector('span')!.firstChild!, 3);
+    caret.collapse(true);
+    await result.current.dragSelectionTo(anchor, { x: x + 55, y: 90 }, false);
+    result.current.handleTouchEnd();
+    await result.current.handlePointerUp(next.doc, 1);
+    await result.current.dragSelectionTo(anchor, { x: x + 55, y: 90 }, true);
+    expect(setSelection.mock.calls.at(-1)?.[0].text).toBe(doc.body.textContent + ' Richard');
+    if (!turned) {
+      await result.current.dragSelectionTo(anchor, { x: 150, y: 130 }, true);
+      expect(next.doc.getSelection()!.rangeCount).toBe(0);
+      expect(setSelection.mock.calls.at(-1)?.[0].segments).toBeUndefined();
+    }
+  });
+
+  test('extends a stuck first word on the secondary page and publishes its own handles', async () => {
+    const { doc, sel, native, node, result, setSelection } = startDrag(new DOMRect(0, 80, 170, 20));
+    const left = makeSelectedPage('Contents', 5);
+    left.doc.getSelection()!.removeAllRanges();
+    h.contents.unshift(left);
+    native.setEnd(node, 3);
+    result.current.handleNativeTouchMove(150, 130, left.doc);
+    expect(sel.toString()).toBe(sentence.slice(0, sentence.indexOf(' expected')));
+    // The last native move was throttled. The release is still within the
+    // normal word-snapping tolerance but now points at the next word.
+    const end = doc.createRange();
+    end.setStart(node, sentence.indexOf('expected') + 2);
+    end.collapse(true);
+    doc.caretRangeFromPoint = vi.fn(() => end);
+    result.current.setNativeTouchPoint(190, 130);
+    result.current.handleTouchEnd();
+    await result.current.handlePointerUp(left.doc, left.index);
+    expect(sel.toString()).toBe(sentence.slice(0, -1));
+    expect(setSelection.mock.calls.at(-1)?.[0]).toMatchObject({
+      index: 0,
+      handlesSuppressed: true,
+    });
+    expect(left.doc.getSelection()!.rangeCount).toBe(0);
   });
 });
 

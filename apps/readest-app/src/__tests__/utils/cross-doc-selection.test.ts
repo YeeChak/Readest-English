@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   applyCrossDocSegments,
   buildCrossDocSegments,
@@ -103,6 +103,20 @@ describe('crossDocSelection', () => {
   });
 
   describe('getCaretPositionInText', () => {
+    it('stops measuring when the point is already in the measured vertical span', () => {
+      const a = makePage({ left: 0, top: 0, right: 400, bottom: 400 }, ['a', 'b', 'c'], 0);
+      const win = a.iframe.contentWindow as Window & typeof globalThis;
+      const probe = vi.fn(() => new DOMRect(0, 10, 50, 10));
+      win.Range.prototype.getBoundingClientRect = probe;
+      win.Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+      a.doc.caretPositionFromPoint = () => ({ offsetNode: textNode(a.doc, 0), offset: 1 }) as never;
+      expect(getCaretPositionInText(a.doc, 20, 20)).toEqual({
+        node: textNode(a.doc, 0),
+        offset: 1,
+      });
+      expect(probe).toHaveBeenCalledOnce();
+    });
+
     it('clamps a point above or below all glyphs to the text start/end, else asks the browser', () => {
       const a = makePage({ left: 0, top: 0, right: 400, bottom: 400 }, ['first', 'last'], 0);
       const win = a.iframe.contentWindow as Window & typeof globalThis;
@@ -149,6 +163,22 @@ describe('crossDocSelection', () => {
     it('is null for a page without text', () => {
       const a = makePage({ left: 0, top: 0, right: 1, bottom: 1 }, [], 0);
       expect(getDocTextBounds(a.doc)).toBeNull();
+    });
+
+    it('follows live nested text edges across whitespace and empty wrappers', () => {
+      document.body.innerHTML =
+        ' <article><p><b>first</b> middle <i>last</i> </p><aside> </aside></article> ';
+      const first = document.querySelector('b')!.firstChild!;
+      const last = document.querySelector('i')!.firstChild!;
+      expect(getDocTextBounds(document)).toEqual({
+        start: { node: first, offset: 0 },
+        end: { node: last, offset: 4 },
+      });
+
+      document.querySelector('p')!.replaceChildren(first);
+      expect(getDocTextBounds(document)?.end).toEqual({ node: first, offset: 5 });
+      first.textContent = ' ';
+      expect(getDocTextBounds(document)).toBeNull();
     });
   });
 
@@ -240,6 +270,29 @@ describe('crossDocSelection', () => {
       expect(b.doc.getSelection()!.anchorNode).toBe(textNode(b.doc, 0));
       expect(b.doc.getSelection()!.anchorOffset).toBe(3);
       expect(stale.doc.getSelection()!.rangeCount).toBe(0);
+    });
+
+    it('skips unchanged ranges but applies a change of direction or offset', () => {
+      const a = makePage(rect, ['alpha'], 1);
+      const empty = makePage(rect, ['other'], 2);
+      const node = textNode(a.doc, 0);
+      const start = { node, offset: 1 };
+      const end = { node, offset: 4 };
+      const segment = { doc: a.doc, index: 1, start, end };
+      const backward = { doc: a.doc, index: 1, pos: end };
+      const sel = a.doc.getSelection()!;
+      const set = vi.spyOn(sel, 'setBaseAndExtent');
+      const clear = vi.spyOn(empty.doc.getSelection()!, 'removeAllRanges');
+      applyCrossDocSegments([segment], [a, empty], backward);
+      applyCrossDocSegments([segment], [a, empty], backward);
+      expect(set).toHaveBeenCalledOnce();
+      expect(clear).not.toHaveBeenCalled();
+      applyCrossDocSegments([segment], [a, empty]);
+      expect(set).toHaveBeenCalledTimes(2);
+      expect(sel.anchorOffset).toBe(1);
+      applyCrossDocSegments([{ ...segment, end: { node, offset: 5 } }], [a, empty]);
+      expect(set).toHaveBeenCalledTimes(3);
+      expect(sel.focusOffset).toBe(5);
     });
   });
 

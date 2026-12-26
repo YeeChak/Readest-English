@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
+import { beforeEach as enableModuleBeforeEach } from 'vitest';
+enableModuleBeforeEach(() => setFeatureEnabled('xray', true));
 /**
  * CustomDictionaries — system-dictionary exclusivity lock.
  *
@@ -26,16 +29,19 @@ import type { CustomTranslator } from '@/types/translation';
 // registry) reads `isSystemDictionarySupported`, so toggling these flips both
 // the row visibility and the lock gate the component now relies on.
 const platform = vi.hoisted(() => ({
-  token: 'token' as string | null,
   supported: false,
   available: false,
-  premium: true,
   ios: false,
   android: false,
+  desktop: false,
 }));
 const mocks = vi.hoisted(() => ({
   importDictionaries: vi.fn(),
   selectFiles: vi.fn(),
+  selectDirectory: vi.fn(),
+  readDirectory: vi.fn(),
+  selectTree: vi.fn(),
+  listDirectoryFiles: vi.fn(),
   getAppService: vi.fn(),
   getLookupApps: vi.fn(),
   setLookupApp: vi.fn(),
@@ -56,6 +62,9 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({
     appService: {
       importDictionaries: mocks.importDictionaries,
+      isDesktopApp: platform.desktop,
+      selectDirectory: mocks.selectDirectory,
+      readDirectory: mocks.readDirectory,
       isIOSApp: platform.ios,
       isAndroidApp: platform.android,
     },
@@ -63,22 +72,13 @@ vi.mock('@/context/EnvContext', () => ({
   }),
 }));
 
-vi.mock('@/context/AuthContext', () => ({
-  useAuth: () => ({ token: platform.token, user: null }),
+vi.mock('@/utils/bridge', () => ({
+  selectDirectory: mocks.selectTree,
+  listDirectoryFiles: mocks.listDirectoryFiles,
 }));
-
-vi.mock('@/utils/access', () => ({
-  getSignedInToken: () => platform.token,
-  isCustomTranslatorAllowed: () => platform.premium,
-  isSelfHosted: () => false,
-}));
-
-vi.mock('@/hooks/useFileSelector', () => ({
+vi.mock('@/hooks/useFileSelector', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useFileSelector')>()),
   useFileSelector: () => ({ selectFiles: mocks.selectFiles }),
-}));
-
-vi.mock('@/services/sync/replicaBinaryUpload', () => ({
-  queueDictionaryBinaryUpload: vi.fn(),
 }));
 
 const LOCKED_TITLE = 'Disable System Dictionary first to change this.';
@@ -116,12 +116,15 @@ const getToggles = (container: HTMLElement) =>
   Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"].toggle-sm'));
 
 beforeEach(() => {
-  platform.token = 'token';
   platform.supported = false;
   platform.available = false;
-  platform.premium = true;
   platform.ios = false;
   platform.android = false;
+  platform.desktop = false;
+  mocks.selectDirectory.mockReset();
+  mocks.readDirectory.mockReset();
+  mocks.selectTree.mockReset();
+  mocks.listDirectoryFiles.mockReset();
   mocks.getLookupApps.mockReset().mockResolvedValue([]);
   mocks.setLookupApp.mockReset().mockResolvedValue(true);
   useCustomTranslatorStore.setState({ translators: [], loaded: true });
@@ -380,6 +383,159 @@ describe('CustomDictionaries — Android lookup app (#4937)', () => {
   });
 });
 
+describe('CustomDictionaries — folder import', () => {
+  beforeEach(() => {
+    seedSettings({ providerOrder: [], providerEnabled: {}, webSearches: [] });
+    mocks.importDictionaries.mockResolvedValue({ imported: [], replacements: [], orphanFiles: [] });
+  });
+
+  it('hides the folder picker on web', () => {
+    render(<CustomDictionaries onBack={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Import Folder' })).toBeNull();
+  });
+
+  it('imports a Windows folder with normalized groups and filters fallback scan results', async () => {
+    platform.desktop = true;
+    mocks.selectDirectory.mockResolvedValue('D:\\Dicts\\');
+    mocks.readDirectory.mockResolvedValue([
+      { path: 'Oxford.MDX' },
+      { path: '英语\\朗文\\lm6.css' },
+      { path: '英语\\朗文\\Longman.mdx' },
+      { path: 'notes.txt' },
+    ]);
+    render(<CustomDictionaries onBack={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Folder' }));
+    await waitFor(() => expect(mocks.importDictionaries).toHaveBeenCalledOnce());
+    expect(mocks.readDirectory).toHaveBeenCalledWith(
+      'D:\\Dicts\\',
+      'None',
+      expect.arrayContaining(['mdx', 'mdd', 'css', 'dz']),
+    );
+    expect(mocks.importDictionaries).toHaveBeenCalledWith(
+      [
+        { path: 'D:\\Dicts\\Oxford.MDX', name: 'Oxford.MDX', groupKey: '' },
+        { path: 'D:\\Dicts\\英语\\朗文\\lm6.css', name: 'lm6.css', groupKey: '英语/朗文' },
+        { path: 'D:\\Dicts\\英语\\朗文\\Longman.mdx', name: 'Longman.mdx', groupKey: '英语/朗文' },
+      ],
+      [],
+      expect.any(Function),
+    );
+    expect(mocks.selectFiles).not.toHaveBeenCalled();
+  });
+
+  it('passes opaque SAF document URIs with display names to the importer', async () => {
+    platform.android = true;
+    mocks.selectTree.mockResolvedValue({ uri: 'content://tree/42' });
+    mocks.listDirectoryFiles.mockResolvedValue({
+      files: [{ uri: 'content://doc/7', name: 'Book.mdx', relativeDir: '英语/朗文', size: 12 }],
+    });
+    render(<CustomDictionaries onBack={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Folder' }));
+    await waitFor(() => expect(mocks.importDictionaries).toHaveBeenCalledOnce());
+    expect(mocks.listDirectoryFiles).toHaveBeenCalledWith(
+      'content://tree/42',
+      expect.arrayContaining(['mdx', 'mdd', 'css', 'dz']),
+      4,
+    );
+    expect(mocks.importDictionaries).toHaveBeenCalledWith(
+      [{ path: 'content://doc/7', name: 'Book.mdx', groupKey: '英语/朗文' }],
+      [],
+      expect.any(Function),
+    );
+  });
+
+  it('shows folder progress and prevents concurrent imports until the batch ends', async () => {
+    platform.desktop = true;
+    mocks.selectDirectory.mockResolvedValue('/dict');
+    mocks.readDirectory.mockResolvedValue([{ path: 'one.mdx' }, { path: 'two.mdx' }]);
+    let finish!: () => void;
+    mocks.importDictionaries.mockImplementation(
+      (_files, _existing, progress) =>
+        new Promise((resolve) => {
+          finish = () => resolve({ imported: [], replacements: [], orphanFiles: [] });
+          progress({ stage: 'importing', completed: 1, total: 2 });
+        }),
+    );
+    render(<CustomDictionaries onBack={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Folder' }));
+    expect(await screen.findByRole('button', { name: 'Importing… 50%' })).toMatchObject({
+      disabled: true,
+    });
+    expect(screen.getByRole('button', { name: 'Import Dictionary' })).toMatchObject({
+      disabled: true,
+    });
+    expect(screen.getByRole('progressbar')).toMatchObject({ value: 50, max: 100 });
+    await act(async () => finish());
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it('shows an Android picker error and re-enables the folder button', async () => {
+    platform.android = true;
+    mocks.selectTree.mockResolvedValue({ cancelled: true, error: 'Permission denied' });
+    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+    render(<CustomDictionaries onBack={() => {}} />);
+    const button = screen.getByRole('button', { name: 'Import Folder' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      'toast',
+      expect.objectContaining({
+        type: 'error',
+        message: 'Failed to import dictionary: Permission denied',
+      }),
+    );
+    expect(button).toMatchObject({ disabled: false });
+    expect(mocks.listDirectoryFiles).not.toHaveBeenCalled();
+    expect(mocks.importDictionaries).not.toHaveBeenCalled();
+  });
+
+  it('keeps iOS paths intact and includes compound dictionary extensions', async () => {
+    platform.ios = true;
+    mocks.selectDirectory.mockResolvedValue('/My Files/词典');
+    mocks.readDirectory.mockResolvedValue([
+      { path: 'en/dict/one.index' },
+      { path: 'en/dict/one.dict.dz' },
+      { path: '.hidden/other.mdx' },
+    ]);
+    render(<CustomDictionaries onBack={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Folder' }));
+    await waitFor(() => expect(mocks.importDictionaries).toHaveBeenCalledOnce());
+    expect(mocks.importDictionaries).toHaveBeenCalledWith(
+      [
+        { path: '/My Files/词典/en/dict/one.index', name: 'one.index', groupKey: 'en/dict' },
+        { path: '/My Files/词典/en/dict/one.dict.dz', name: 'one.dict.dz', groupKey: 'en/dict' },
+      ],
+      [],
+      expect.any(Function),
+    );
+  });
+
+  it('reports an empty folder but stays silent on cancellation', async () => {
+    platform.ios = true;
+    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+    mocks.selectDirectory.mockResolvedValueOnce('').mockResolvedValueOnce('/Dicts');
+    mocks.readDirectory.mockResolvedValue([]);
+    render(<CustomDictionaries onBack={() => {}} />);
+    const button = screen.getByRole('button', { name: 'Import Folder' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(dispatch).not.toHaveBeenCalledWith('toast', expect.anything());
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      'toast',
+      expect.objectContaining({
+        type: 'info',
+        message: 'No supported dictionary files found in this folder',
+      }),
+    );
+    expect(mocks.importDictionaries).not.toHaveBeenCalled();
+  });
+});
+
 describe('CustomDictionaries — import progress', () => {
   it('shows the Yomitan indexing percentage while a ZIP import is running', async () => {
     seedSettings({ providerOrder: [], providerEnabled: {}, webSearches: [] });
@@ -471,40 +627,6 @@ describe('CustomDictionaries — auto-play pronunciation (#6265)', () => {
   });
 });
 
-describe('CustomDictionaries — Readest Cloud AI', () => {
-  const only = (id: string): DictionarySettings => ({
-    providerOrder: [id],
-    providerEnabled: { [id]: false },
-    webSearches: [],
-  });
-
-  it.each([
-    [BUILTIN_PROVIDER_IDS.xray, /without spoilers, using Readest Cloud AI\./],
-    [BUILTIN_PROVIDER_IDS.context, /in your translation target language, using Readest Cloud AI\./],
-  ])('%s can be switched on without premium or an AI translator', (id, description) => {
-    platform.premium = false;
-    seedSettings(only(id));
-    const { container } = render(<CustomDictionaries onBack={() => {}} />);
-    expect(getToggles(container)[0]!.disabled).toBe(false);
-    expect(screen.queryByText('Premium', { exact: true })).toBeNull();
-    expect(screen.getByText(description)).toBeTruthy();
-    expect(screen.queryByRole('combobox', { name: 'AI Translator' })).toBeNull();
-  });
-
-  it.each([
-    BUILTIN_PROVIDER_IDS.xray,
-    BUILTIN_PROVIDER_IDS.context,
-  ])('%s asks a reader to sign in to use it', (id) => {
-    platform.premium = false;
-    platform.token = null;
-    seedSettings(only(id));
-    const { container } = render(<CustomDictionaries onBack={() => {}} />);
-    expect(getToggles(container)[0]!.disabled).toBe(true);
-    expect(screen.getByText('Sign in to use it.')).toBeTruthy();
-    expect(screen.queryByText(/using Readest Cloud AI/)).toBeNull();
-  });
-});
-
 describe('CustomDictionaries — context dictionary (#5544)', () => {
   const llm = (id: string): CustomTranslator => ({
     id,
@@ -519,24 +641,13 @@ describe('CustomDictionaries — context dictionary (#5544)', () => {
     webSearches: [],
   };
 
-  it('asks Readest Cloud until an OpenAI-compatible translator exists', () => {
+  it('describes how to configure an AI translator', () => {
     seedSettings(contextSettings);
     const { container } = render(<CustomDictionaries onBack={() => {}} />);
     expect(screen.getAllByText('Context Dictionary').length).toBeGreaterThan(0);
-    expect(getToggles(container)[0]!.disabled).toBe(false);
-    expect(screen.queryByText(/Add an OpenAI-compatible translator/)).toBeNull();
+    expect(getToggles(container)[0]!.disabled).toBe(true);
+    expect(screen.getByText(/Add an OpenAI-compatible translator/)).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'AI Translator' })).toBeNull();
-  });
-
-  it("asks Readest Cloud, not the reader's own translator, without premium", () => {
-    platform.premium = false;
-    useCustomTranslatorStore.setState({ translators: [llm('a')], loaded: true });
-    seedSettings(contextSettings);
-    render(<CustomDictionaries onBack={() => {}} />);
-    expect(screen.queryByRole('combobox', { name: 'AI Translator' })).toBeNull();
-    expect(
-      screen.getByText(/in your translation target language, using Readest Cloud AI\./),
-    ).toBeTruthy();
   });
 
   it('saves custom dictionary instructions and an output limit independently of translation', async () => {

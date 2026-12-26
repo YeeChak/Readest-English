@@ -110,15 +110,24 @@ export class WebSpeechClient implements TTSClient {
     }
     await new Promise<void>((resolve) => {
       let settled = false;
+      const changed = () => {
+        if (this.#synth.getVoices().length) populateVoices();
+      };
       const populateVoices = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.#voices = this.#synth.getVoices().map((voice) => {
-          const webSpeechVoice = voice as WebSpeechVoice;
-          webSpeechVoice.id = voice.voiceURI || voice.name;
-          return webSpeechVoice;
-        });
+        this.#synth.removeEventListener?.('voiceschanged', changed);
+        if (this.#synth.onvoiceschanged === changed) this.#synth.onvoiceschanged = null;
+        this.#voices = this.#synth
+          .getVoices()
+          .slice()
+          .sort((a, b) => Number(b.localService) - Number(a.localService))
+          .map((voice) => {
+            const webSpeechVoice = voice as WebSpeechVoice;
+            webSpeechVoice.id = voice.voiceURI || voice.name;
+            return webSpeechVoice;
+          });
         // console.log('Voices', this.#voices);
         resolve();
       };
@@ -136,8 +145,10 @@ export class WebSpeechClient implements TTSClient {
 
       if (this.#synth.getVoices().length > 0) {
         populateVoices();
+      } else if (this.#synth.addEventListener) {
+        this.#synth.addEventListener('voiceschanged', changed);
       } else if (this.#synth.onvoiceschanged !== undefined) {
-        this.#synth.onvoiceschanged = populateVoices;
+        this.#synth.onvoiceschanged = changed;
       } else {
         console.warn('Voiceschanged event not supported.');
         populateVoices();
@@ -276,7 +287,7 @@ export class WebSpeechClient implements TTSClient {
       .map(
         (voice) =>
           ({
-            id: voice.voiceURI,
+            id: voice.id,
             name: voice.name,
             lang: voiceLang(voice),
           }) as TTSVoice,
@@ -292,11 +303,15 @@ export class WebSpeechClient implements TTSClient {
       voice.disabled = !this.initialized;
     });
 
+    const local = new Set(this.#voices.filter((v) => v.localService).map((v) => v.id));
+    const compare = TTSUtils.sortVoicesPreferLocaleFunc(locale);
     const voicesGroup: TTSVoicesGroup = {
       id: 'web-speech-api',
       name: 'Web TTS',
       engine: this.name,
-      voices: voices.sort(TTSUtils.sortVoicesPreferLocaleFunc(locale)),
+      voices: voices.sort(
+        (a, b) => Number(local.has(b.id)) - Number(local.has(a.id)) || compare(a, b),
+      ),
       disabled: !this.initialized || voices.length === 0,
     };
     return [voicesGroup];

@@ -1,3 +1,4 @@
+import { startVisibleInterval } from '@/app/reader/hooks/useCurrentTime';
 import { useEffect, useRef, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
 import { getBatteryInfo } from 'tauri-plugin-device-info-api';
@@ -65,9 +66,7 @@ export function useCurrentBatteryStatus(enabled: boolean) {
         console.error('Failed to fetch battery info:', error);
       }
     };
-    fetchBatteryInfo();
-    const interval = setInterval(fetchBatteryInfo, 60_000);
-    return () => clearInterval(interval);
+    return startVisibleInterval(fetchBatteryInfo, 60_000, true);
   }, [appService, enabled]);
 
   return batteryLevel;

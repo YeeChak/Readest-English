@@ -55,6 +55,74 @@ describe('iframeEventHandlers click gestures', () => {
     vi.restoreAllMocks();
   });
 
+  test.each([
+    ['mouse', 'double-click', true, 1, false, 400, false],
+    ['mouse', 'double-click', false, 2, false, 5, true],
+    ['mouse', 'double-click', false, 1, true, 5, true],
+    ['mouse', 'single-click', false, 1, false, 400, true],
+    ['mouse', 'single-click', true, 1, false, 5, false],
+    ['mouse', 'alt-click', true, 1, false, 400, false],
+    ['touch', 'double-click', true, 1, false, 400, true],
+    ['touch', 'double-click', true, 1, false, 12, false],
+    ['pen', 'double-click', false, 1, false, 12, false],
+    ['pen', 'double-click', false, 1, false, 1010, false],
+    ['pen', 'double-click', true, 1, false, 12, false],
+    ['pen', 'double-click', true, 1, false, 400, true],
+    ['touch', 'single-click', false, 1, false, 400, false],
+  ] as const)('lookup for %s in %s mode, tap=%s clicks=%i alt=%s x=%i', async (pointerType, desktopLookupMode, tapToLookup, count, altKey, clientX, lookup) => {
+    const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
+    const { useLearningUiStore: ui } = await import('@/store/learningUiStore');
+    const { eventDispatcher } = await import('@/utils/event');
+    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+    const previous = ui.getState();
+    ui.setState({
+      desktopLookupMode,
+      tapToLookup,
+      altClickLookup: true,
+    });
+    const target = document.createElement('p');
+    target.textContent = 'Jones';
+    const range = document.createRange();
+    range.setStart(target.firstChild!, 1);
+    const original = document.caretRangeFromPoint;
+    document.caretRangeFromPoint = () => range;
+    try {
+      vi.spyOn(document, 'createRange').mockImplementation(() =>
+        Object.assign(range.cloneRange(), {
+          getClientRects: () => [new DOMRect(clientX, 95, 50, 15)],
+        }),
+      );
+      for (let i = 0; i < count; i++) {
+        const event = Object.assign(mouseEvent({ target, clientX, altKey }), { pointerType });
+        handleMousedown('book-1', event);
+        handleMouseup('book-1', event);
+        handleClick('book-1', { current: false }, false, event);
+        vi.advanceTimersByTime(100);
+      }
+      vi.advanceTimersByTime(260);
+      expect(dispatch.mock.calls.filter(([type]) => type === 'wordlens-dictionary')).toHaveLength(
+        lookup ? 1 : 0,
+      );
+      expect(postedTypes(postSpy)).not.toContain('iframe-double-click');
+      if (lookup) expect(postedTypes(postSpy)).not.toContain('iframe-single-click');
+    } finally {
+      ui.setState(previous);
+      document.caretRangeFromPoint = original;
+    }
+  });
+
+  test('a default finger tap on a Word Lens gloss still posts a reading click', async () => {
+    const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
+    const target = document.createElement('ruby');
+    target.className = 'wl-gloss';
+    target.textContent = 'Jones';
+    const event = Object.assign(mouseEvent({ target, clientX: 400 }), { pointerType: 'touch' });
+    handleMousedown('book-1', event);
+    handleMouseup('book-1', event);
+    handleClick('book-1', { current: true }, false, event);
+    expect(postedTypes(postSpy)).toContain('iframe-single-click');
+  });
+
   test('double-click then drag (button held) does not post iframe-single-click (#4524)', async () => {
     const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
     const doubleClickDisabled = { current: false };
@@ -62,7 +130,7 @@ describe('iframeEventHandlers click gestures', () => {
     // First click of the double-click: full down/up/click cycle.
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, false, false, mouseEvent());
+    handleClick('book-1', doubleClickDisabled, false, mouseEvent());
 
     // The second click begins shortly after and is HELD while the user drags
     // to extend the native word selection — so only mousedown fires, no
@@ -84,7 +152,7 @@ describe('iframeEventHandlers click gestures', () => {
 
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, false, false, mouseEvent());
+    handleClick('book-1', doubleClickDisabled, false, mouseEvent());
 
     vi.advanceTimersByTime(260);
 
@@ -93,9 +161,10 @@ describe('iframeEventHandlers click gestures', () => {
 
   test('a single click carries its main-window position, for ink hit-testing', async () => {
     const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
+    let left = 40;
     const view = {
       frameElement: {
-        getBoundingClientRect: () => ({ left: 40, top: 30, width: 200, height: 400 }),
+        getBoundingClientRect: () => ({ left, top: 30, width: 200, height: 400 }),
       },
       innerWidth: 200,
       innerHeight: 400,
@@ -103,13 +172,66 @@ describe('iframeEventHandlers click gestures', () => {
 
     handleMousedown('book-1', mouseEvent({ view }));
     handleMouseup('book-1', mouseEvent({ view }));
-    handleClick('book-1', { current: false }, false, false, mouseEvent({ view }));
+    handleClick('book-1', { current: false }, false, mouseEvent({ view }));
+    left -= 200; // The preceding turn commits while double-click detection waits.
     vi.advanceTimersByTime(260);
 
     const msg = postSpy.mock.calls
       .map((call: unknown[]) => call[0] as Record<string, unknown>)
       .find((m: Record<string, unknown>) => m['type'] === 'iframe-single-click');
     expect(msg).toMatchObject({ windowX: 140, windowY: 130 });
+  });
+
+  test.each([
+    'touch',
+    'pen',
+  ])('applies the same visible bottom margin to standard %s taps in a taller iframe', async (pointerType) => {
+    const { handleClick, handleMousedown, handleMouseup } = await importHandlers();
+    const { useLearningUiStore: ui } = await import('@/store/learningUiStore');
+    const { eventDispatcher } = await import('@/utils/event');
+    const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
+    const previous = ui.getState();
+    ui.setState({ tapToLookup: true });
+    const pane = document.createElement('div');
+    const frame = document.createElement('iframe');
+    pane.append(frame);
+    document.body.append(pane);
+    try {
+      pane.getBoundingClientRect = () => new DOMRect(40, 80, 1120, 700);
+      frame.getBoundingClientRect = () => new DOMRect(40, 180, 1120, 1400);
+      const doc = frame.contentDocument!;
+      Object.defineProperties(doc.defaultView!, {
+        innerWidth: { value: 1120 },
+        innerHeight: { value: 1400 },
+      });
+      const target = doc.createElement('p');
+      target.textContent = 'Jones';
+      const range = doc.createRange();
+      range.setStart(target.firstChild!, 1);
+      doc.caretRangeFromPoint = vi.fn(() => range);
+      vi.spyOn(doc, 'createRange').mockImplementation(() =>
+        Object.assign(range.cloneRange(), {
+          getClientRects: () => [new DOMRect(285, 540, 50, 15)],
+        }),
+      );
+      // The frame starts 100px below the pane, so y=544 lands at 92%.
+      for (const clientY of [543, 544]) {
+        const event = Object.assign(mouseEvent({ target, clientX: 290, clientY }), {
+          pointerType,
+        });
+        handleMousedown('book-1', event);
+        handleMouseup('book-1', event);
+        handleClick('book-1', { current: true }, false, event);
+        vi.advanceTimersByTime(300);
+      }
+      expect(dispatch.mock.calls.filter(([type]) => type === 'wordlens-dictionary')).toHaveLength(
+        1,
+      );
+      expect(postedTypes(postSpy)).toContain('iframe-single-click');
+    } finally {
+      ui.setState(previous);
+      pane.remove();
+    }
   });
 
   test('a plain double-click posts iframe-double-click and not iframe-single-click', async () => {
@@ -119,13 +241,13 @@ describe('iframeEventHandlers click gestures', () => {
     // First click.
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, false, false, mouseEvent());
+    handleClick('book-1', doubleClickDisabled, false, mouseEvent());
 
     // Second click lands quickly (no drag): a complete down/up/click cycle.
     vi.advanceTimersByTime(100);
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, false, false, mouseEvent({ target: document.body }));
+    handleClick('book-1', doubleClickDisabled, false, mouseEvent({ target: document.body }));
 
     vi.advanceTimersByTime(260);
 
@@ -140,11 +262,11 @@ describe('iframeEventHandlers click gestures', () => {
 
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, false, false, mouseEvent());
+    handleClick('book-1', doubleClickDisabled, false, mouseEvent());
     vi.advanceTimersByTime(100);
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, false, false, mouseEvent({ target: document.body }));
+    handleClick('book-1', doubleClickDisabled, false, mouseEvent({ target: document.body }));
     // Selecting the word blocks the thread for half a second (the first jieba
     // lookup in a Chinese book on Android), so the first click's timer runs late.
     vi.setSystemTime(Date.now() + 500);
@@ -166,7 +288,7 @@ describe('iframeEventHandlers click gestures', () => {
     for (let i = 0; i < 2; i++) {
       handleMousedown('book-1', mouseEvent({ target }));
       handleMouseup('book-1', mouseEvent({ target }));
-      handleClick('book-1', doubleClickDisabled, false, false, mouseEvent({ target }));
+      handleClick('book-1', doubleClickDisabled, false, mouseEvent({ target }));
       vi.advanceTimersByTime(100);
     }
 
@@ -188,7 +310,7 @@ describe('iframeEventHandlers click gestures', () => {
       const doc = frame.contentDocument!;
       const targets = [setup(doc)].flat();
       doc.addEventListener('click', (event) =>
-        handleClick('book-1', { current: false }, false, false, event),
+        handleClick('book-1', { current: false }, false, event),
       );
       for (const target of targets) {
         handleMousedown('book-1', mouseEvent({ target }));
@@ -469,13 +591,12 @@ describe('single-tap opens image gallery / table zoom in reflowable books (#4584
     handlers: Awaited<ReturnType<typeof importHandlers>>,
     isFixedLayout: boolean,
     target: EventTarget | null,
-    isComicBook = false,
   ) => {
     const { handleClick, handleMousedown, handleMouseup } = handlers;
     const doubleClickDisabled = { current: false };
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', doubleClickDisabled, isFixedLayout, isComicBook, mouseEvent({ target }));
+    handleClick('book-1', doubleClickDisabled, isFixedLayout, mouseEvent({ target }));
     vi.advanceTimersByTime(260);
   };
 
@@ -529,7 +650,7 @@ describe('single-tap opens image gallery / table zoom in reflowable books (#4584
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
     handleClickCapture('book-1', click);
-    handleClick('book-1', { current: false }, false, false, click);
+    handleClick('book-1', { current: false }, false, click);
     vi.advanceTimersByTime(260);
 
     const types = postedMessages().map((m) => m['type']);
@@ -779,7 +900,7 @@ describe('a tap on a name the X-Ray underlines', () => {
     document.body.append(paragraph);
     handleMousedown('book-1', mouseEvent());
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', { current: false }, false, false, mouseEvent({ target: paragraph }));
+    handleClick('book-1', { current: false }, false, mouseEvent({ target: paragraph }));
     vi.advanceTimersByTime(260);
     return dispatch;
   };
@@ -1007,13 +1128,7 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleTouchEnd('book-1', touchEvent([], [released]));
     handleMousedown('book-1', mouseEvent({ screenX: 160, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 160, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: true },
-      false,
-      false,
-      mouseEvent({ screenX: 160, screenY: 300 }),
-    );
+    handleClick('book-1', { current: true }, false, mouseEvent({ screenX: 160, screenY: 300 }));
     vi.advanceTimersByTime(0);
 
     const singleClicks = postSpy.mock.calls
@@ -1051,16 +1166,36 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleTouchEnd('book-1', touchEvent([], [end]));
     handleMousedown('book-1', mouseEvent({ screenX: 120, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 120, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: false },
-      false,
-      false,
-      mouseEvent({ screenX: 120, screenY: 300 }),
-    );
+    handleClick('book-1', { current: false }, false, mouseEvent({ screenX: 120, screenY: 300 }));
     vi.advanceTimersByTime(300);
 
     expect(postedTypes(postSpy)).not.toContain('iframe-single-click');
+  });
+
+  test('a held word suppresses the WebView compatibility click even without a drag', async () => {
+    vi.useFakeTimers();
+    const {
+      handleClick,
+      handleMousedown,
+      handleMouseup,
+      handleTouchStart,
+      handleTouchEnd,
+      reserveTouchForWord,
+      isWordHoldTouch,
+    } = await importHandlers();
+    const start = touchPoint(200, 300);
+    handleTouchStart('book-1', touchEvent([start]));
+    reserveTouchForWord('book-1');
+    expect(isWordHoldTouch('book-1')).toBe(true);
+    handleTouchEnd('book-1', touchEvent([], [start]));
+    handleMousedown('book-1', mouseEvent({ screenX: 200, screenY: 300 }));
+    handleMouseup('book-1', mouseEvent({ screenX: 200, screenY: 300 }));
+    const click = mouseEvent({ screenX: 200, screenY: 300 });
+    handleClick('book-1', { current: false }, false, click);
+    vi.advanceTimersByTime(300);
+    expect(postedTypes(postSpy)).not.toContain('iframe-single-click');
+    expect(click.preventDefault).toHaveBeenCalled();
+    expect(isWordHoldTouch('book-1')).toBe(false);
   });
 
   test('a layered turn claimed below 15px suppresses its synthesized click', async () => {
@@ -1085,7 +1220,7 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleMousedown('book-1', mouseEvent({ screenX: 194, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 194, screenY: 300 }));
     const click = mouseEvent({ screenX: 194, screenY: 300 });
-    handleClick('book-1', { current: false }, false, false, click);
+    handleClick('book-1', { current: false }, false, click);
     vi.advanceTimersByTime(300);
 
     expect(postedTypes(postSpy)).not.toContain('iframe-single-click');
@@ -1113,13 +1248,7 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleTouchEnd('book-1', touchEvent([], [end]));
     handleMousedown('book-1', mouseEvent({ screenX: 194, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 194, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: true },
-      false,
-      false,
-      mouseEvent({ screenX: 194, screenY: 300 }),
-    );
+    handleClick('book-1', { current: true }, false, mouseEvent({ screenX: 194, screenY: 300 }));
     setLayeredTurnTouchClaimed('book-1', true);
     vi.advanceTimersByTime(0);
 
@@ -1137,13 +1266,7 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleTouchEnd('book-1', touchEvent([], [end]));
     handleMousedown('book-1', mouseEvent({ screenX: 120, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 120, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: false },
-      false,
-      false,
-      mouseEvent({ screenX: 120, screenY: 300 }),
-    );
+    handleClick('book-1', { current: false }, false, mouseEvent({ screenX: 120, screenY: 300 }));
     vi.advanceTimersByTime(300);
 
     expect(postedTypes(postSpy)).not.toContain('iframe-single-click');
@@ -1159,13 +1282,7 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleTouchEnd('book-1', touchEvent([], [point]));
     handleMousedown('book-1', mouseEvent({ screenX: 200, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 200, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: false },
-      false,
-      false,
-      mouseEvent({ screenX: 200, screenY: 300 }),
-    );
+    handleClick('book-1', { current: false }, false, mouseEvent({ screenX: 200, screenY: 300 }));
     vi.advanceTimersByTime(300);
 
     expect(postedTypes(postSpy)).toContain('iframe-single-click');
@@ -1187,24 +1304,12 @@ describe('iframeEventHandlers touch forwarding', () => {
     handleTouchEnd('book-1', touchEvent([], [tapPoint]));
     handleMousedown('book-1', mouseEvent({ screenX: 210, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 210, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: true },
-      false,
-      false,
-      mouseEvent({ screenX: 210, screenY: 300 }),
-    );
+    handleClick('book-1', { current: true }, false, mouseEvent({ screenX: 210, screenY: 300 }));
     vi.advanceTimersByTime(0);
 
     handleMousedown('book-1', mouseEvent({ screenX: 120, screenY: 300 }));
     handleMouseup('book-1', mouseEvent({ screenX: 120, screenY: 300 }));
-    handleClick(
-      'book-1',
-      { current: true },
-      false,
-      false,
-      mouseEvent({ screenX: 120, screenY: 300 }),
-    );
+    handleClick('book-1', { current: true }, false, mouseEvent({ screenX: 120, screenY: 300 }));
     vi.advanceTimersByTime(0);
 
     const singleClicks = postSpy.mock.calls
@@ -1315,7 +1420,7 @@ describe('image viewer gesture (#7145)', () => {
     handleMousedown('book-1', mouseEvent());
     vi.advanceTimersByTime(holdMs);
     handleMouseup('book-1', mouseEvent());
-    handleClick('book-1', { current: false }, isFixedLayout, false, mouseEvent({ target }));
+    handleClick('book-1', { current: false }, isFixedLayout, mouseEvent({ target }));
     vi.advanceTimersByTime(260);
   };
 
@@ -1435,7 +1540,7 @@ describe('image viewer gesture (#7145)', () => {
     const capture = (event: MouseEvent) =>
       handlers.handleClickCapture('book-1', event, isFixedLayout);
     const bubble = (event: MouseEvent) =>
-      handlers.handleClick('book-1', { current: false }, isFixedLayout, false, event);
+      handlers.handleClick('book-1', { current: false }, isFixedLayout, event);
     // Foliate installs its bubble listener before the reader's load listeners.
     document.addEventListener('click', navigate);
     document.addEventListener('click', capture, true);

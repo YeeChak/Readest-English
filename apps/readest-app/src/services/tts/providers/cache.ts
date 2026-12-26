@@ -10,6 +10,7 @@
 import { md5 } from 'js-md5';
 import type { TTSWordBoundary } from '@/libs/edgeTTS';
 import type { TTSVoice } from '../types';
+import { PrefetchPool } from './prefetchPool';
 import type {
   PrefetchOptions,
   SpeechProvider,
@@ -95,10 +96,12 @@ export class CachingProvider implements SpeechProvider {
   readonly #store: TTSCacheStore;
   // Dedups whole get-or-synthesize flows: the playback scheduler and the
   // preloader routinely race the same sentence.
-  readonly #inflight = new Map<string, Promise<SpeechSynthesisResult>>();
+  // Only the inner provider limits concurrency and retries. Each cache reader
+  // can withdraw independently, even when playback joins a background preload.
+  readonly #inflight = new PrefetchPool<SpeechSynthesisResult>(Infinity, 0);
   readonly #recent = new Map<string, SpeechSynthesisResult>();
   // The request behind each in-flight key, for #onImported.
-  readonly #inflightReqs = new Map<string, SpeechSynthesisRequest>();
+  readonly #inflightReqs = new Map<string, { req: SpeechSynthesisRequest }>();
   #recentBytes = 0;
   // Present only for a windowed inner provider: callers feature-detect it to
   // choose windowed prefetch over synthesizing preloads.
@@ -194,10 +197,11 @@ export class CachingProvider implements SpeechProvider {
             .catch(() => new Set<string>()) // Unreadable store: treat as uncached.
         : null;
     for (const req of reqs) {
+      if (signal.aborted) return;
       const key = this.#key(req);
       // Already being filled: still forwarded, so the provider can raise a
       // preload's priority once its paragraph starts.
-      if (this.#inflight.has(key)) {
+      if (this.#inflightReqs.has(key)) {
         uncached.push(req);
         continue;
       }
@@ -206,6 +210,7 @@ export class CachingProvider implements SpeechProvider {
       } else {
         try {
           const cached = this.#recent.get(key) ?? (await this.#store.get(key));
+          if (signal.aborted) return;
           if (cached) {
             this.#remember(key, cached);
             options?.onDelivered?.(req, { audio: cached.audio, boundaries: cached.boundaries });
@@ -236,21 +241,22 @@ export class CachingProvider implements SpeechProvider {
       return this.#inner.synthesize(req, signal, options);
     }
     const key = this.#key(req);
-    const pending = this.#inflight.get(key);
-    if (pending) {
-      // Joiners get their own buffer: decodeAudioData detaches its input.
-      return pending.then((result) => ({ ...result, audio: result.audio.slice(0) }));
-    }
-    const promise = this.#getOrSynthesize(key, req, signal, options);
-    this.#inflight.set(key, promise);
-    this.#inflightReqs.set(key, req);
-    try {
-      return await promise;
-    } finally {
-      // Always cleared — a failed slot must not poison the retry path.
-      this.#inflight.delete(key);
-      this.#inflightReqs.delete(key);
-    }
+    const result = await this.#inflight.request(
+      key,
+      'current',
+      async (sharedSignal) => {
+        const slot = { req };
+        this.#inflightReqs.set(key, slot);
+        try {
+          return await this.#getOrSynthesize(key, req, sharedSignal, options);
+        } finally {
+          if (this.#inflightReqs.get(key) === slot) this.#inflightReqs.delete(key);
+        }
+      },
+      signal,
+    );
+    // decodeAudioData detaches its input.
+    return { ...result, audio: result.audio.slice(0) };
   }
 
   async #getOrSynthesize(
@@ -288,7 +294,7 @@ export class CachingProvider implements SpeechProvider {
   // provider need not synthesize the ones still in flight.
   #onImported(keys: string[]): void {
     for (const key of keys) {
-      const req = this.#inflightReqs.get(key);
+      const req = this.#inflightReqs.get(key)?.req;
       if (!req) continue;
       void this.#store
         .get(key)

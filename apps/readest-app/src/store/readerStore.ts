@@ -12,14 +12,7 @@ import {
 import { Insets } from '@/types/misc';
 import { EnvConfigType } from '@/services/environment';
 import { FoliateView } from '@/types/view';
-import { isAbsEbook } from '@/utils/audiobook';
-import { partialMD5 } from '@/utils/md5';
 import { DocumentLoader, TOCItem } from '@/libs/document';
-import {
-  isPseStreamFileName,
-  openPseStreamBook,
-  parsePseStreamFileName,
-} from '@/services/opds/pseStream';
 import type { FileSystem } from '@/types/system';
 import { isFeedBookUrl, parseFeedBookUrl } from '@/services/rss/feedBookUrl';
 import { openFeedBookDoc } from '@/services/rss/feedReader';
@@ -37,7 +30,6 @@ import { BookData, useBookDataStore } from './bookDataStore';
 import { useLibraryStore } from './libraryStore';
 import { clearBookProgress, getBookProgress, setBookProgress } from './readerProgressStore';
 import { uniqueId } from '@/utils/misc';
-import { getWidePages, type WidePagesOptions } from '@/utils/spread';
 
 interface ViewState {
   /* Unique key for each book view */
@@ -57,7 +49,6 @@ interface ViewState {
      session-only, never persisted. Drives the View menu checkmark. */
   autoScrollEnabled: boolean;
   /* True while drawing mode is on for this view; session-only. */
-  drawingEnabled: boolean;
   syncing: boolean;
   gridInsets: Insets | null;
   /* True while the reader is showing a position requested by an external
@@ -91,7 +82,6 @@ interface ReaderStore {
   setParagraphBar: (bar: { bookKey: string; height: number } | null) => void;
   setBookmarkRibbonVisibility: (key: string, visible: boolean) => void;
   setTTSEnabled: (key: string, enabled: boolean) => void;
-  setDrawingEnabled: (key: string, enabled: boolean) => void;
   setAutoScrollEnabled: (key: string, enabled: boolean) => void;
   setIsLoading: (key: string, loading: boolean) => void;
   setIsSyncing: (key: string, syncing: boolean) => void;
@@ -216,14 +206,6 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       delete viewStates[key];
       return { viewStates };
     });
-    // A streamed ABS ebook reads through a RemoteFile that authenticates with
-    // a short-lived access token, so its cached BookDoc must not outlive the
-    // last open view: the next open resolves the stream afresh against the
-    // store's current token. Local books keep their cache for instant reopens.
-    const id = key.split('-')[0]!;
-    if (Object.keys(get().viewStates).some((k) => k.split('-')[0] === id)) return;
-    const book = useLibraryStore.getState().getBookByHash(id);
-    if (book && isAbsEbook(book)) useBookDataStore.getState().clearBookData(id);
   },
   getViewState: (key: string) => get().viewStates[key] || null,
   // Closed books keep their keys but drop their view states; failed ones load again.
@@ -258,7 +240,6 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
           ribbonVisible: false,
           ttsEnabled: false,
           autoScrollEnabled: false,
-          drawingEnabled: false,
           syncing: false,
           gridInsets: null,
           previewMode: false,
@@ -277,7 +258,6 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
         );
         throw new Error('Book not found');
       }
-      const isPseStream = !!book.url && isPseStreamFileName(book.url);
       const isFeed = !!book.url && isFeedBookUrl(book.url);
       let bookDoc = bookData?.bookDoc;
       let docFormat = bookData?.docFormat;
@@ -296,20 +276,9 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       // Avoid an unhandled rejection if the open path throws before the
       // annotation section below ever awaits this import.
       annotationImportPromise.catch(() => undefined);
-      // A comic's wide pages are cached in its config: those an open measured,
-      // and those found as streamed pages load.
-      const makeWidePages = (config: BookConfig): WidePagesOptions => ({
-        known: config.widePages,
-        onFound: (ids) => useBookDataStore.getState().setConfig(id, { widePages: ids }),
-      });
-      if (!bookDoc || (!isPseStream && !isFeed && !file) || reload) {
+      if (!bookDoc || (!isFeed && !file) || reload) {
         console.log('Loading book', key);
-        if (isPseStream) {
-          const data = parsePseStreamFileName(book.url!);
-          const doc = await openPseStreamBook(data, makeWidePages(await configPromise));
-          bookDoc = doc.book;
-          file = null;
-        } else if (isFeed) {
+        if (isFeed) {
           const { feedUrl } = parseFeedBookUrl(book.url!);
           // AppService publicly exposes the readFile/writeFile/exists surface of FileSystem.
           const fs = appService as unknown as FileSystem;
@@ -327,29 +296,12 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
             }),
           ]);
           file = content.file;
-          const config = await configPromise;
           const doc = await new DocumentLoader(file, {
             nativeFilePath: nativeFilePath ?? undefined,
-            widePages: makeWidePages(config),
           }).open();
           bookDoc = doc.book;
           docFormat = doc.format;
-          if (doc.format === 'CBZ') config.widePages = getWidePages(bookDoc.sections);
         }
-      }
-      // KOReader keys a book by its file's partial MD5, but an Audiobookshelf
-      // ebook's hash comes from its abs:// path: keep the file's own id with
-      // the book for KOReader Sync (#7088). Hashed on every open, since the
-      // server can replace an item's file, and waited for only briefly: a
-      // stalled range read must not keep the book from opening.
-      if (file && isAbsEbook(book)) {
-        const hashing = partialMD5(file).then(
-          (hash) => {
-            book.metadata!.absFileHash = hash;
-          },
-          (err) => console.warn('Failed to hash the Audiobookshelf ebook', err),
-        );
-        await Promise.race([hashing, new Promise((resolve) => setTimeout(resolve, 5000))]);
       }
       const config = await configPromise;
       // Import annotations from third-party readers on first open. The
@@ -457,7 +409,6 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
             ribbonVisible: false,
             ttsEnabled: false,
             autoScrollEnabled: false,
-            drawingEnabled: false,
             syncing: false,
             gridInsets: null,
             previewMode: false,
@@ -482,7 +433,6 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
             ribbonVisible: false,
             ttsEnabled: false,
             autoScrollEnabled: false,
-            drawingEnabled: false,
             syncing: false,
             gridInsets: null,
             previewMode: false,
@@ -606,9 +556,6 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
 
   setTTSEnabled: (key: string, enabled: boolean) =>
     set((state) => withViewState(state, key, { ttsEnabled: enabled })),
-
-  setDrawingEnabled: (key: string, enabled: boolean) =>
-    set((state) => withViewState(state, key, { drawingEnabled: enabled })),
 
   setAutoScrollEnabled: (key: string, enabled: boolean) =>
     set((state) => withViewState(state, key, { autoScrollEnabled: enabled })),

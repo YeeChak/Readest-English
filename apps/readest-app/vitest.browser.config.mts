@@ -14,6 +14,8 @@ const env = { ...loadEnvFile('.env'), ...loadEnvFile('.env.web') };
 const RESIZE_OBSERVER_NOTICE = /ResizeObserver loop/;
 
 export default defineConfig({
+  // Browser dependency optimization must not replace an active unit run's modules.
+  cacheDir: 'node_modules/.vite-browser',
   plugins: [tsconfigPaths(), react()],
   define: {
     'process.env': JSON.stringify(env),
@@ -31,7 +33,6 @@ export default defineConfig({
   },
   optimizeDeps: {
     include: [
-      '@supabase/supabase-js',
       '@tauri-apps/plugin-fs',
       '@tauri-apps/plugin-http',
       '@tauri-apps/api/path',
@@ -51,7 +52,6 @@ export default defineConfig({
       'iso-639-2',
       'iso-639-3',
       'js-md5',
-      'jwt-decode',
       'uuid',
     ],
     exclude: [

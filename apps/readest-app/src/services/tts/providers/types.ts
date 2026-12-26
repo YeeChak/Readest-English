@@ -41,18 +41,12 @@ export class SpeechSynthesisPermanentError extends Error {
   }
 }
 
-// A failure that ends the whole session (or download): retrying or skipping
-// cannot help, e.g. the daily synthesis quota is used up. The buffered client
-// stops at once instead of retrying or skipping ahead.
 export class SpeechSynthesisFatalError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = 'SpeechSynthesisFatalError';
   }
 }
-
-// The fatal error's message when the daily synthesis quota is used up.
-export const DAILY_QUOTA_EXCEEDED = 'DAILY_QUOTA_EXCEEDED';
 
 // Who a prefetch serves: live listening or a chapter download. Windowed
 // providers admit and size the two differently.

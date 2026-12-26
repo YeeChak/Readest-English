@@ -1,5 +1,12 @@
+import { startVisibleInterval } from '@/app/reader/hooks/useCurrentTime';
 import React, { useMemo, useState } from 'react';
 import clsx from 'clsx';
+import { englishIndex, levels } from '@/data/englishCoreLexicon';
+import { getMasteryLevel } from '@/services/vocabulary/mastery';
+import { useLearningUiStore } from '@/store/learningUiStore';
+import { getDueQueue } from '@/services/vocabulary/fsrs';
+import { FsrsReviewSession } from './FsrsReviewSession';
+import { BookVocabAnalytics } from './BookVocabAnalytics';
 import { MdArrowDropDown, MdSearch, MdSort } from 'react-icons/md';
 import { IoMdCloseCircle } from 'react-icons/io';
 import {
@@ -28,6 +35,7 @@ import {
   listBooks,
   listLanguages,
   type VocabularySort,
+  vocabularyKind,
 } from '@/services/vocabulary/filter';
 import { toAnkiText, toCsv } from '@/services/vocabulary/export';
 import type { VocabularyState } from '@/services/vocabulary/types';
@@ -114,6 +122,77 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
   const _ = useTranslation();
   const { appService } = useEnv();
   const entries = useVocabularyStore((s) => s.entries);
+  const [tab, setTab] = useState('Wordbook');
+  const [level, setLevel] = useState('');
+  const goal = useLearningUiStore((s) => s.dailyReviewGoal);
+  const [now, setNow] = useState(Date.now);
+  React.useEffect(() => {
+    return startVisibleInterval(() => setNow(Date.now()), 30000);
+  }, []);
+  const [kind, setKind] = useState('');
+  const due = useMemo(
+    () =>
+      getDueQueue(
+        Object.values(entries).filter((e) => !kind || vocabularyKind(e) === kind),
+        Math.max(now, Date.now()),
+        { maxNew: 20, maxReview: goal },
+      ).length,
+    [entries, goal, now, kind],
+  );
+  const tabs = (
+    <>
+      <div className='ui-switcher mb-3 flex shrink-0'>
+        {[
+          { name: 'Wordbook', label: _('Wordbook') },
+          { name: 'Review', label: _('Study Review') },
+          { name: 'Analytics', label: _('Analytics') },
+        ].map(({ name, label }) => (
+          <button
+            key={name}
+            type='button'
+            aria-pressed={tab === name}
+            onClick={() => setTab(name)}
+            className='min-w-0 flex-1 text-sm aria-pressed:font-semibold [overflow-wrap:anywhere]'
+          >
+            {label}
+            {name === 'Review' && (
+              <span className='ms-1 rounded-full bg-base-content/[0.06] tabular-nums px-2 text-xs'>
+                {due}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      {tab !== 'Analytics' && (
+        <div className='mb-2 flex shrink-0 gap-1 overflow-x-auto'>
+          {[
+            { value: '', label: _('All') },
+            { value: 'word', label: _('Words') },
+            { value: 'expression', label: _('Expressions') },
+            { value: 'note', label: _('Notes') },
+          ].map(({ value, label }) => {
+            return (
+              <button
+                type='button'
+                className={clsx(
+                  'btn btn-ghost btn-sm shrink-0 rounded-lg pointer-coarse:min-h-10',
+                  kind === value && 'ui-current eink-bordered font-semibold',
+                )}
+                key={value}
+                aria-pressed={kind === value}
+                onClick={() => {
+                  if (kind !== value) setSelectedId(null);
+                  setKind(value);
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
   const [state, setState] = useState<VocabularyState | undefined>();
   const [bookGroup, setBookGroup] = useState<ReturnType<typeof listBookGroups>[number]>();
   const [lang, setLang] = useState('');
@@ -171,9 +250,22 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
         : byBook,
     [byBook, profileId, ankiProfiles],
   );
+  const matching = useMemo(
+    () =>
+      byProfile.filter(
+        (e) =>
+          (!kind || vocabularyKind(e) === kind) &&
+          (!level ||
+            getMasteryLevel(e) === level ||
+            (e.cefr ??
+              (/^(en|und)(-|$)/.test(e.lang) ? englishIndex.get(e.key)?.cefr : undefined)) ===
+              level),
+      ),
+    [byProfile, level, kind],
+  );
   const shown = useMemo(
-    () => (state ? byProfile.filter((e) => e.state === state) : byProfile),
-    [byProfile, state],
+    () => (state ? matching.filter((e) => e.state === state) : matching),
+    [matching, state],
   );
   const selected = selectedId ? entries[selectedId] : undefined;
   const detail = selected && !selected.deletedAt ? selected : undefined;
@@ -193,8 +285,31 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
     { value: 'za', label: _('Alphabetical Z-A') },
   ];
 
+  const exportMarkdown = async () => {
+    try {
+      const { mergeReadFrogEvents } = await import('@/services/vocabulary/readFrogBridge');
+      const { renderReadFrogMarkdownNote, noteFilename } = await import(
+        '@/services/vocabulary/readFrogMarkdown'
+      );
+      const { zipSync, strToU8 } = await import('fflate');
+      mergeReadFrogEvents();
+      await useVocabularyStore.getState().flush();
+      const files: Record<string, Uint8Array> = {};
+      for (const item of shown) {
+        const e = useVocabularyStore.getState().entries[item.id]!;
+        const name = noteFilename(e.word);
+        files[files[name] ? e.readFrogItemId + '-' + name : name] = strToU8(
+          renderReadFrogMarkdownNote(e),
+        );
+      }
+      await appService?.saveFile('read-frog-markdown.zip', zipSync(files).buffer, {
+        mimeType: 'application/zip',
+      });
+    } catch (err) {
+      eventDispatcher.dispatch('toast', { type: 'warning', message: String(err) });
+    }
+  };
   const exportAs = async (format: 'csv' | 'anki') => {
-    if (format === 'anki' && !anki.guardFileExport()) return;
     const content =
       format === 'csv' ? toCsv(shown) : toAnkiText(shown, await anki.fileExportEntries(shown));
     const filename = format === 'csv' ? 'readest-vocabulary.csv' : 'readest-vocabulary-anki.txt';
@@ -235,14 +350,29 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
     )
   );
 
+  if (tab !== 'Wordbook')
+    return (
+      <div className='flex h-full min-h-0 flex-col'>
+        {tabs}
+        {tab === 'Review' ? <FsrsReviewSession key={kind} kind={kind} /> : <BookVocabAnalytics />}
+      </div>
+    );
   if (all.every((e) => e.deletedAt)) {
     return (
-      <div className='flex h-full flex-col items-center justify-center gap-4 px-6 py-12 text-center'>
+      <div className='flex h-full flex-col gap-4 text-center'>
+        {tabs}
         {panel || (
           <>
             <p className='not-eink:opacity-70 text-sm'>
               {_('Words you look up while reading appear here.')}
             </p>
+            <MenuItem
+              label={_('Export Markdown')}
+              Icon={PiDownloadSimple}
+              transient
+              disabled={!shown.length}
+              onClick={() => void exportMarkdown()}
+            />
             {anki.available && (
               <button
                 type='button'
@@ -250,9 +380,6 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
                 onClick={() => void anki.openImport()}
               >
                 {_('Import from Anki')}
-                {anki.premiumBadge && (
-                  <span className='badge badge-sm badge-ghost'>{anki.premiumBadge}</span>
-                )}
               </button>
             )}
           </>
@@ -263,6 +390,7 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
 
   return (
     <div className='flex h-full min-h-0 flex-col'>
+      {tabs}
       <div className='flex items-center gap-2 pb-3'>
         <label className='eink-bordered bg-base-200 not-eink:focus-within:bg-base-300/60 eink:focus-within:ring-2 eink:focus-within:ring-base-content flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5'>
           <MdSearch aria-hidden='true' className='text-base-content/50 h-5 w-5 shrink-0' />
@@ -339,7 +467,6 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
             />
             <MenuItem
               label={_('Export to Anki')}
-              description={anki.premiumBadge}
               Icon={PiCardsThree}
               transient
               disabled={!shown.length}
@@ -348,7 +475,6 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
             {anki.available && (
               <MenuItem
                 label={_('Import Anki Deck...')}
-                description={anki.premiumBadge}
                 Icon={PiDownloadSimple}
                 transient
                 onClick={() => void anki.openImport()}
@@ -357,7 +483,6 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
             {anki.available && (
               <MenuItem
                 label={_('Anki Card Profiles...')}
-                description={anki.premiumBadge}
                 Icon={PiCards}
                 transient
                 onClick={() => void anki.openProfiles()}
@@ -366,7 +491,6 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
             {/* Everywhere: the file export puts the entries on its cards too. */}
             <MenuItem
               label={_('Dictionary for Anki Cards...')}
-              description={anki.premiumBadge}
               Icon={PiBookOpenText}
               transient
               onClick={() => void anki.openEntryPicker()}
@@ -432,11 +556,24 @@ const VocabularyView: React.FC<VocabularyViewProps> = ({ onOpenBook }) => {
         aria-label={_('Filter')}
         className='no-scrollbar -mx-4 flex scroll-px-4 items-center gap-2 overflow-x-auto px-4 pb-3 sm:-mx-6 sm:scroll-px-6 sm:px-6'
       >
+        <select
+          aria-label='CEFR / Mastery'
+          className='min-h-10 rounded-full bg-base-content/[0.045] px-3 text-xs'
+          value={level}
+          onChange={(e) => setLevel(e.target.value)}
+        >
+          <option value=''>CEFR / Mastery</option>
+          {[...levels, 'new', 'learning', 'familiar', 'mastered'].map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
         {stateFilters.map((f) => {
           const active = state === f.state;
           const count = f.state
-            ? byProfile.filter((e) => e.state === f.state).length
-            : byProfile.length;
+            ? matching.filter((e) => e.state === f.state).length
+            : matching.length;
           return (
             <button
               key={f.label}

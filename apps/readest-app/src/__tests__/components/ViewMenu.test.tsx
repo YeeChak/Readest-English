@@ -122,7 +122,10 @@ vi.mock('@/services/constants', () => ({
 vi.mock('@/utils/style', () => ({ getStyles: vi.fn() }));
 vi.mock('@/utils/nav', () => ({ navigateToLogin: vi.fn() }));
 vi.mock('@/app/reader/hooks/useCapturedTurn', () => ({ applyPageTurnAttributes: vi.fn() }));
-vi.mock('@/utils/config', () => ({ getMaxInlineSize: () => 720 }));
+vi.mock('@/utils/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/config')>()),
+  getMaxInlineSize: () => 720,
+}));
 vi.mock('@/utils/ambientLight', () => ({ nextThemeMode: (mode: string) => mode }));
 vi.mock('@/utils/window', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/window')>()),
@@ -266,7 +269,7 @@ describe('ViewMenu gapless scrolling (#7219)', () => {
   it('removes the page gap without changing horizontal scrolling', () => {
     render(<ViewMenu bookKey='book-1' />);
 
-    fireEvent.click(screen.getByText('Webtoon Mode'));
+    fireEvent.click(screen.getByText('Hide Page Gaps'));
 
     expect(mockView.renderer.setAttribute).toHaveBeenCalledWith('scroll-gap', '0');
     expect(currentViewSettings.scrolledDirection).toBe('horizontal');
@@ -289,7 +292,7 @@ describe('ViewMenu gapless scrolling (#7219)', () => {
     currentViewSettings.scrolled = false;
     render(<ViewMenu bookKey='book-1' />);
 
-    fireEvent.click(screen.getByText('Webtoon Mode'));
+    fireEvent.click(screen.getByText('Hide Page Gaps'));
 
     expect(currentViewSettings.scrolled).toBe(true);
     expect(currentViewSettings.scrolledDirection).toBe('vertical');
@@ -319,25 +322,16 @@ describe('ViewMenu layout', () => {
     cleanup();
   });
 
-  it('drops Paragraph and Speed Reading modes for fixed-layout books', () => {
-    mockBookData.book.format = 'CBZ';
+  it('drops Paragraph Mode for fixed-layout books', () => {
     render(<ViewMenu bookKey='book-1' />);
     expect(screen.queryByText('Paragraph Mode')).toBeNull();
-    expect(screen.queryByText('Speed Reading Mode')).toBeNull();
   });
 
-  it('keeps Speed Reading for a PDF, read in its pages (#8182)', () => {
-    render(<ViewMenu bookKey='book-1' />);
-    expect(screen.queryByText('Paragraph Mode')).toBeNull();
-    expect(screen.getByText('Speed Reading Mode')).toBeTruthy();
-  });
-
-  it('keeps Paragraph and Speed Reading modes for reflowable books', () => {
+  it('keeps Paragraph Mode for reflowable books', () => {
     mockBookData.isFixedLayout = false;
     mockBookData.bookDoc.rendition = { layout: 'reflowable' };
     render(<ViewMenu bookKey='book-1' />);
     expect(screen.getByText('Paragraph Mode')).toBeTruthy();
-    expect(screen.getByText('Speed Reading Mode')).toBeTruthy();
   });
 
   it.each([
@@ -352,19 +346,18 @@ describe('ViewMenu layout', () => {
     expect(separateCoverButton?.disabled).toBe(true);
   });
 
-  it('groups the image colour toggles after Auto Scroll and Webtoon Mode on its own above sync', () => {
+  it('groups the image colour toggles after Auto Scroll and Hide Page Gaps on its own above sync', () => {
     render(<ViewMenu bookKey='book-1' />);
     const seq = menuSequence();
     const autoScroll = seq.indexOf('Auto Scroll');
-    expect(seq.slice(autoScroll, autoScroll + 6)).toEqual([
+    expect(seq.slice(autoScroll, autoScroll + 5)).toEqual([
       'Auto Scroll',
       'Apply Theme Colors',
       'hr',
-      'Webtoon Mode',
-      'Speed Reading Mode',
+      'Hide Page Gaps',
       'hr',
     ]);
-    expect(seq[autoScroll + 6]).toBe('Sign in to Sync');
+    expect(seq[autoScroll + 5]).toBe('Never synced');
   });
 });
 

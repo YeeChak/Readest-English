@@ -6,7 +6,11 @@ import { readBookshelves } from './state';
 export const resolveBookshelfGroupBy = (
   shelf: BookshelfDefinition,
   globalGroupBy: LibraryGroupByType,
-) => (shelf.useGlobalGrouping === false ? shelf.groupBy || 'group' : globalGroupBy);
+) =>
+  ensureLibraryGroupByType(
+    shelf.useGlobalGrouping === false ? shelf.groupBy || 'group' : globalGroupBy,
+    'group',
+  );
 
 /** Group navigation retains the originating shelf's independent grouping. */
 export function getActiveBookshelfGroupBy(

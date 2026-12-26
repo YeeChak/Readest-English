@@ -23,8 +23,6 @@ import BookStatsSection from '@/components/stats/BookStatsSection';
 const env = vi.hoisted(() => ({ appService: {}, envConfig: {} }));
 const db = vi.hoisted(() => ({ open: vi.fn() }));
 const sync = vi.hoisted(() => ({
-  user: null as object | null,
-  pullStats: vi.fn(),
   deleteBookStats: vi.fn(),
   mergeBookStats: vi.fn(),
 }));
@@ -41,14 +39,6 @@ vi.mock('@/hooks/useTranslation', () => ({
     p ? s.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String(p[k] ?? '')) : s,
 }));
 vi.mock('@/services/statistics/statisticsDb', () => ({ StatisticsDb: db }));
-vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: sync.user }) }));
-vi.mock('@/services/sync/syncCategories', () => ({ isSyncCategoryEnabled: () => true }));
-vi.mock('@/services/statistics/statsSync', () => ({
-  pullStats: sync.pullStats,
-  deleteBookStats: sync.deleteBookStats,
-  mergeBookStats: sync.mergeBookStats,
-}));
-vi.mock('@/libs/sync', () => ({ SyncClient: class SyncClient {} }));
 vi.mock('@/helpers/settings', () => ({ saveSysSettings: vi.fn() }));
 
 // Each test drives the whole Reading Statistics dialog: its charts, the list
@@ -89,10 +79,12 @@ const fakeDb = () => {
   store.failTotals = false;
   store.failList = false;
   const books = () => store.left as BookStats[];
-  sync.deleteBookStats.mockImplementation(async (_db, _client, gone: { bookMd5: string }[]) => {
-    store.left = books().filter((b) => !gone.some((d) => d.bookMd5 === b.md5));
+  sync.deleteBookStats.mockImplementation(async (hash: string) => {
+    store.left = books().filter((b) => hash !== b.md5);
   });
   db.open.mockResolvedValue({
+    deleteBook: sync.deleteBookStats,
+    mergeBook: sync.mergeBookStats,
     getQuarterHourDurations: async () => [],
     getBookQuarterHourDurations: async () => [],
     getReadingSpeedSamples: async () => [],
@@ -115,8 +107,6 @@ const fakeDb = () => {
 };
 
 beforeEach(() => {
-  sync.user = null;
-  sync.pullStats.mockReset().mockResolvedValue(undefined);
   sync.deleteBookStats.mockReset();
   sync.mergeBookStats.mockReset();
   fakeDb();
@@ -231,24 +221,6 @@ describe('A book’s statistics page', () => {
     expect(await screen.findByRole('dialog', { name: 'Merge Statistics' })).toBeTruthy();
   });
 
-  it('shows statistics the first pull brings from other devices', async () => {
-    sync.user = { id: 'reader' };
-    store.left = [EMMA];
-    let pulled = () => {};
-    sync.pullStats.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => (pulled = () => ((store.left = [DUNE, EMMA]), resolve()))),
-    );
-    const show = await renderDialog();
-    await act(async () => show(true, { bookMd5: 'dune', title: 'Dune', authors: 'Frank Herbert' }));
-    expect(await screen.findByText('No reading statistics yet')).toBeTruthy();
-
-    await act(async () => pulled());
-
-    expect(await screen.findByText('1.5 min/page')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Delete Statistics' })).toBeTruthy();
-  });
-
   it('deletes the book’s statistics and goes back to the list', async () => {
     await openDunePage();
 
@@ -263,9 +235,7 @@ describe('A book’s statistics page', () => {
     const heading = document.activeElement as HTMLElement;
     expect(heading.hasAttribute('data-subpage-heading')).toBe(true);
     expect(heading.textContent).toContain('Statistics by Book');
-    expect(sync.deleteBookStats.mock.calls[0]![2]).toEqual([
-      { bookMd5: 'dune', title: 'Dune', authors: 'Frank Herbert' },
-    ]);
+    expect(sync.deleteBookStats).toHaveBeenCalledWith('dune');
   });
 
   it('lists each book as a row that opens its page, with no menu of its own', async () => {

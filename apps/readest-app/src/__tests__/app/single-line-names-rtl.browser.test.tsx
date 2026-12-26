@@ -8,7 +8,6 @@ import { CatalogManager } from '@/app/opds/components/CatalogManager';
 import { FailedDownloadsDialog } from '@/app/opds/components/FailedDownloadsDialog';
 import { FeedView } from '@/app/opds/components/FeedView';
 import { PublicationView } from '@/app/opds/components/PublicationView';
-import WebSourcesDialog from '@/app/library/components/WebSourcesDialog';
 import WatchedFoldersPane from '@/app/library/components/WatchedFoldersPane';
 import { DropdownProvider } from '@/context/DropdownContext';
 import { useCustomOPDSStore } from '@/store/customOPDSStore';
@@ -57,14 +56,6 @@ vi.mock('@/app/opds/utils/opdsUtils', async (importOriginal) => ({
 }));
 vi.mock('@/services/sync/passphraseGate', () => ({ ensurePassphraseUnlocked: vi.fn() }));
 vi.mock('@/services/sync/syncCategories', () => ({ isCredentialsSyncEnabled: () => false }));
-vi.mock('@/services/sync/replicaPublish', () => ({
-  publishReplicaUpsert: vi.fn(),
-  publishReplicaDelete: vi.fn(),
-}));
-vi.mock('@/services/webBrowser/webBrowser', () => ({ openWebBrowser: vi.fn() }));
-vi.mock('@/services/webBrowser/webBrowserOptions', () => ({
-  getWebBrowserOptions: () => ({ labels: {} }),
-}));
 await import('@/styles/globals.css');
 
 afterEach(() => {
@@ -155,10 +146,6 @@ const surfaces: Record<string, (dir: 'ltr' | 'rtl', name: string) => Promise<voi
       />,
     );
   },
-  'web source': async (dir, name) => {
-    seedSettings({ webSources: [{ id: 's1', name, url: 'https://example.com/a/long/path' }] });
-    renderIn(dir, 360, <WebSourcesDialog isOpen onClose={noop} onClip={async () => {}} />);
-  },
   'watched folder': async (dir, name) => {
     renderIn(
       dir,
@@ -207,12 +194,10 @@ describe('single-line names in the other script', () => {
 
   // These lines are wider than a short name, so it must still line up with the UI.
   it.each(
-    ['failed downloads catalog', 'failed downloads entry', 'web source', 'watched folder'].flatMap(
-      (surface) => [
-        [surface, 'rtl', 'Feedbooks', 'right'],
-        [surface, 'ltr', 'الأمواج', 'left'],
-      ],
-    ) as [string, 'ltr' | 'rtl', string, 'left' | 'right'][],
+    ['failed downloads catalog', 'failed downloads entry', 'watched folder'].flatMap((surface) => [
+      [surface, 'rtl', 'Feedbooks', 'right'],
+      [surface, 'ltr', 'الأمواج', 'left'],
+    ]) as [string, 'ltr' | 'rtl', string, 'left' | 'right'][],
   )('aligns a short %s with a %s UI', async (surface, dir, name, side) => {
     await page.viewport(390, 844);
     await surfaces[surface]!(dir, name);

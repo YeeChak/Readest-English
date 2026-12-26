@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, test, vi } from 'vitest';
 
-vi.mock('@/app/auth/utils/nativeAuth', () => ({
+vi.mock('@/services/sync/providers/oauth/nativeAuth', () => ({
   authWithCustomTab: vi.fn(async ({ authUrl }: { authUrl: string }) => {
     // The native Custom Tab echoes the redirect, with the exact `state` the
     // flow put on the consent URL.
@@ -13,7 +13,7 @@ vi.mock('@/app/auth/utils/nativeAuth', () => ({
 }));
 
 import { runAndroidOAuth } from '@/services/sync/providers/oauth/oauthAndroid';
-import { authWithCustomTab } from '@/app/auth/utils/nativeAuth';
+import { authWithCustomTab } from '@/services/sync/providers/oauth/nativeAuth';
 import type { FetchFn } from '@/services/sync/providers/oauth/tokenEndpoint';
 import type { OAuthClientConfig } from '@/services/sync/providers/oauth/oauthFlow';
 
@@ -49,13 +49,6 @@ describe('runAndroidOAuth', () => {
     expect(tokens.accessToken).toBe('AT');
     expect(tokens.refreshToken).toBe('RT');
     expect(fetchFn).toHaveBeenCalledTimes(1);
-  });
-
-  test('passes a client secret from the config to the token exchange', async () => {
-    const fetchFn = vi.fn(async (_url: string, _init: RequestInit) => tokenJson());
-    await runAndroidOAuth({ ...CONFIG, clientSecret: 'secret' }, fetchFn);
-    const form = new URLSearchParams(fetchFn.mock.calls[0]?.[1].body as string);
-    expect(form.get('client_secret')).toBe('secret');
   });
 
   test('propagates a CSRF state mismatch from the redirect', async () => {

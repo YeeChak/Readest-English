@@ -10,6 +10,10 @@ import kotlin.math.hypot
  * touch and starts a new one with both fingers down, which has no such limit.
  */
 internal class PinchRestart(density: Float, private val dispatch: (MotionEvent) -> Unit) {
+    companion object {
+        internal fun released(action: Int, count: Int) = count < 2 || action == MotionEvent.ACTION_UP ||
+            action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP
+    }
     // As for a pinch in useIframeEvents.ts.
     private val pinchThreshold = 24 * density
     private val panThreshold = 12 * density
@@ -22,7 +26,12 @@ internal class PinchRestart(density: Float, private val dispatch: (MotionEvent) 
 
     /** Whether the two fingers just began to pinch. The page's answer goes to [restart]. */
     fun startsPinch(event: MotionEvent): Boolean {
-        if (latest != null) keep(event)
+        if (latest != null) {
+            if (released(event.actionMasked, event.pointerCount)) {
+                latest?.recycle()
+                latest = null
+            } else keep(event)
+        }
         if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             watching = event.pointerCount == 2
             measure(event)

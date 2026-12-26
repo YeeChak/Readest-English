@@ -1,24 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { getUnifiedAIService, useAIUnifiedStore as ai } from '@/services/ai/unified';
 
 const mocks = vi.hoisted(() => ({
   lookupInContext: vi.fn(),
-  premium: true,
-  token: 'token' as string | null,
-  selfHosted: false,
 }));
 
 vi.mock('@/services/dictionaries/contextDictionary', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/dictionaries/contextDictionary')>()),
   lookupInContext: mocks.lookupInContext,
 }));
-vi.mock('@/utils/access', () => ({
-  getAccessToken: async () => mocks.token,
-  getSignedInToken: () => mocks.token,
-  isCustomTranslatorAllowed: () => mocks.premium,
-  isSelfHosted: () => mocks.selfHosted,
-}));
 
-import { contextProvider } from '@/services/dictionaries/providers/contextProvider';
+import { contextProvider, isAIAvailable } from '@/services/dictionaries/providers/contextProvider';
 import { useCustomTranslatorStore } from '@/store/customTranslatorStore';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 import type { CustomTranslator } from '@/types/translation';
@@ -64,54 +56,136 @@ const setTranslators = (translators: CustomTranslator[], contextTranslatorId?: s
   }));
 };
 
-describe('context dictionary provider', () => {
+describe('Unified AI context dictionary', () => {
+  const profile = {
+    id: 'fast',
+    name: 'Fast',
+    kind: 'openai-compatible' as const,
+    enabled: true,
+    baseUrl: 'https://llm.example.com/v1',
+    apiKey: '',
+    defaultModel: 'quick',
+    updatedAt: 1,
+  };
   beforeEach(() => {
     mocks.lookupInContext.mockReset();
-    mocks.premium = true;
-    mocks.token = 'token';
-    mocks.selfHosted = false;
-  });
-
-  // Each lookup is a call from the reader's week; the feature is the model.
-  it.each([
-    [
-      'without an OpenAI-compatible translator',
-      () => setTranslators([{ ...llm('deepl'), type: 'deepl' }, llm('off', { disabled: true })]),
-    ],
-    [
-      'without premium',
-      () => {
-        mocks.premium = false;
-        setTranslators([llm('a')]);
-      },
-    ],
-  ])("asks Readest Cloud's AI %s", async (_name, arrange) => {
-    arrange();
-    mocks.lookupInContext.mockResolvedValue(entry);
-    expect(await lookup()).toMatchObject({ ok: true, sourceLabel: 'Readest Cloud' });
-    const [translator] = mocks.lookupInContext.mock.calls[0]!;
-    expect(translator).toMatchObject({ id: 'readest-cloud', apiKey: 'token', model: 'dictionary' });
-    expect(translator.baseUrl).toMatch(/\/api\/ai$/);
-  });
-
-  it.each([
-    ['signed out', () => (mocks.token = null)],
-    ['on a self-hosted server without a translator', () => (mocks.selfHosted = true)],
-  ])('is unsupported %s', async (_name, arrange) => {
-    arrange();
     setTranslators([]);
+    ai.getState().upsertProfile(profile);
+    ai.getState().setTaskRoute('lookup', { primaryProfileId: profile.id, fallbackChain: [] });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    ai.setState(ai.getInitialState(), true);
+    await getUnifiedAIService().cache.clear();
+  });
+  it.each([
+    [
+      JSON.stringify({
+        contextualMeaning: 'river edge',
+        ipa: '/bæŋk/',
+        pos: 'noun',
+        literalMeaning: 'slope',
+        nuance: 'land',
+        collocation: 'river bank',
+        examples: ['one', 'two'],
+      }),
+      'river edge',
+    ],
+    [JSON.stringify(entry), 'the land beside a river'],
+    ['**Riverside** <img src=x onerror="alert(1)">', 'Riverside'],
+  ])('streams routed lookup results with context and no legacy translator (%s)', async (content, expected) => {
+    expect(isAIAvailable()).toBe(true);
+    const run = vi.spyOn(getUnifiedAIService(), 'runTask');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n'),
+      ),
+    );
+    const container = document.createElement('div');
+    expect(await lookup(container)).toEqual({ ok: true, headword: 'bank', sourceLabel: 'Fast' });
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task: 'lookup',
+        text: 'bank',
+        sourceLang: 'en',
+        targetLang: 'fr',
+        bookTitle: 'River',
+        surroundingContext: 'We walked along the ⟦bank⟧ until dusk.',
+        stream: true,
+        signal: expect.any(AbortSignal),
+        onToken: expect.any(Function),
+      }),
+    );
+    expect(container.textContent).toContain(expected);
+    expect(container.querySelector('h1')?.textContent).toBe('bank');
+    expect(container.querySelector('[onerror]')).toBeNull();
+    expect(mocks.lookupInContext).not.toHaveBeenCalled();
+  });
+  it('never sends a privacy-blocked lookup to a legacy cloud translator', async () => {
+    ai.getState().configure({ privacyMode: 'local-only' });
+    setTranslators([llm('cloud')]);
     expect(await lookup()).toEqual({ ok: false, reason: 'unsupported' });
     expect(mocks.lookupInContext).not.toHaveBeenCalled();
   });
 
-  it("says when the week's calls are used up", async () => {
-    setTranslators([]);
-    mocks.lookupInContext.mockRejectedValue(
-      Object.assign(new Error('Payment Required'), { statusCode: 402 }),
-    );
+  it('uses an enabled local fallback under local-only privacy', async () => {
+    ai.getState().configure({ privacyMode: 'local-only' });
+    expect(isAIAvailable()).toBe(false);
+    ai.getState().setTaskRoute('lookup', {
+      primaryProfileId: 'fast',
+      fallbackChain: [{ profileId: 'local' }],
+    });
+    const local = {
+      ...profile,
+      id: 'local',
+      name: 'Local',
+      localOnly: true,
+      baseUrl: 'http://localhost:1234/v1',
+    };
+    ai.getState().upsertProfile({ ...local, enabled: false });
+    expect(isAIAvailable()).toBe(false);
+    ai.getState().upsertProfile(local);
+    expect(isAIAvailable()).toBe(true);
+    setTranslators([llm('a')]);
+    const run = vi
+      .spyOn(getUnifiedAIService(), 'runTask')
+      .mockImplementation(async ({ onToken }) => {
+        await onToken?.('**River**', '**River**');
+        return {
+          providerId: 'local',
+          result: '**River** bank',
+          model: 'quick',
+          cached: false,
+          usedFallback: true,
+          latencyMs: 1,
+        };
+      });
     const container = document.createElement('div');
-    expect((await lookup(container)).ok).toBe(true);
-    expect(container.textContent).toBe("You have used this week's AI credits.");
+    const updates: string[] = [];
+    const outcome = await contextProvider.lookup('bank', {
+      container,
+      signal: new AbortController().signal,
+      onUpdate: () => updates.push(container.querySelector('strong')?.textContent ?? ''),
+    });
+    expect(outcome).toMatchObject({ ok: true, sourceLabel: 'Local' });
+    expect(updates).toEqual(['River']);
+    expect(run).toHaveBeenCalledOnce();
+    expect(mocks.lookupInContext).not.toHaveBeenCalled();
+  });
+});
+
+describe('context dictionary provider', () => {
+  beforeEach(() => {
+    mocks.lookupInContext.mockReset();
+  });
+
+  it('requires a configured AI translator and never falls back to a server', async () => {
+    setTranslators([]);
+    expect(await lookup()).toEqual({ ok: false, reason: 'unsupported' });
+    expect(mocks.lookupInContext).not.toHaveBeenCalled();
   });
 
   it("keeps the reader's own AI's 402 as it is", async () => {

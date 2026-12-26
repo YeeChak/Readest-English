@@ -97,6 +97,47 @@ describe('getDuoColumnLayout', () => {
   });
 });
 
+describe('mobile page width', () => {
+  it.each([
+    ['Android', 'Mozilla/5.0 (Linux; Android 15)'],
+    ['iPadOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)'],
+  ])('uses one column in portrait and restores the allowed spread on %s', (_, userAgent) => {
+    vi.stubGlobal('navigator', { userAgent, maxTouchPoints: 5 });
+    const prefs = settings();
+    setViewport(738, 1179);
+    const portrait = getRendererLayout(prefs, 'off', 738, null);
+    expect(portrait).toMatchObject({ maxColumnCount: 1, maxInlineSize: 720 });
+    expect(expectsColumnSpread(prefs, 738)).toBe(false);
+    setViewport(1179, 738);
+    const landscape = getRendererLayout(prefs, 'off', 1179, null);
+    expect(landscape).toMatchObject({ maxColumnCount: 2, maxInlineSize: 720 });
+    expect(expectsColumnSpread(prefs, 1179)).toBe(true);
+    const single = settings({ maxColumnCount: 1, maxInlineSize: 610 });
+    expect(getRendererLayout(single, 'off', 1179, null)).toMatchObject({
+      maxColumnCount: 1,
+      maxInlineSize: 610,
+    });
+    expect(prefs.maxColumnCount).toBe(2);
+  });
+
+  it('keeps narrow desktops, Duo poses and other writing flows unchanged', () => {
+    setViewport(738, 1179);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', maxTouchPoints: 5 });
+    expect(getRendererLayout(settings(), 'off', 738, null).maxColumnCount).toBe(2);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone)' });
+    expect(getRendererLayout(settings(), 'inner-portrait', 738, null).maxColumnCount).toBe(2);
+    expect(getRendererLayout(settings({ vertical: true }), 'off', 738, null).maxColumnCount).toBe(
+      2,
+    );
+    expect(getRendererLayout(settings({ scrolled: true }), 'off', 738, null).maxColumnCount).toBe(
+      2,
+    );
+    expect(
+      getRendererLayout(settings({ maxColumnCount: 3 }), 'off', 420, null).maxColumnCount,
+    ).toBe(1);
+  });
+});
+
 describe('getRendererLayout', () => {
   it('keeps the reader’s settings off the Duo and outside the book pose', () => {
     setViewport(951, 669);

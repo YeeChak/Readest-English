@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { page } from 'vitest/browser';
 import type { Book } from '@/types/book';
@@ -15,6 +15,10 @@ vi.mock('@/hooks/useMedianPageDurationSecs', () => ({
 }));
 vi.mock('@/components/BookCover', () => ({ default: () => null }));
 await import('@/styles/globals.css');
+
+beforeEach(() => {
+  useSettingsStore.setState({ settings: { googleDrive: { enabled: true } } as SystemSettings });
+});
 
 afterEach(() => {
   cleanup();
@@ -62,10 +66,10 @@ const renderBook = (mode: 'grid' | 'list' = 'grid') =>
 
 describe("the actions under a book's title", () => {
   // A phone grid has no buttons under the title (#8822), so these run wider.
-  it('drops the iconless upload button when Readest Cloud is off', async () => {
+  it('drops the iconless upload button when file sync is off', async () => {
     await page.viewport(1024, 768);
     useSettingsStore.setState({
-      settings: { readestCloud: { enabled: false } } as SystemSettings,
+      settings: {} as SystemSettings,
     });
     renderBook();
     expect(screen.queryByRole('button', { name: 'Upload Book' })).toBeNull();

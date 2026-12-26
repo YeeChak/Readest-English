@@ -30,13 +30,10 @@ import {
   ensureMainLibraryWindow,
   navigateToLibrary,
 } from '@/utils/nav';
-import { clearDiscordPresence } from '@/utils/discord';
 import { getLockedPanX } from '../utils/lockedPan';
 import { BOOK_IDS_SEPARATOR } from '@/services/constants';
 import { saveBookMetadataEdit } from '@/services/bookMetadataEdit';
 import { BookDetailModal } from '@/components/metadata';
-import ShareBookDialog from '@/app/library/components/ShareBookDialog';
-import { useAuth } from '@/context/AuthContext';
 import { useNotebookDocumentStore } from '@/store/notebookDocumentStore';
 import { canTransitionWithNotebookRecovery } from '../services/notebookDocumentCoordinator';
 import {
@@ -54,9 +51,7 @@ import LocalSendManager from '@/components/localsend/LocalSendManager';
 import BooksGrid from './BooksGrid';
 import SettingsDialog from '@/components/settings/SettingsDialog';
 import AudiobookPairingDialog from './audiobook/AudiobookPairingDialog';
-import HardcoverLinkDialog from './hardcover/HardcoverLinkDialog';
 import PageboundLinkDialog from './pagebound/PageboundLinkDialog';
-import NeoDBLinkDialog from './neodb/NeoDBLinkDialog';
 import ModalPortal from '@/components/ModalPortal';
 import NotebookTransitionAlert from './notebook/NotebookTransitionAlert';
 import OpeningCover from './OpeningCover';
@@ -90,19 +85,12 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
   const { isSettingsDialogOpen, settingsDialogBookKey } = useSettingsStore();
   const [showDetailsBook, setShowDetailsBook] = useState<Book | null>(null);
   const [audiobookBookKey, setAudiobookBookKey] = useState<string | null>(null);
-  const [hardcoverLinkBookKey, setHardcoverLinkBookKey] = useState<string | null>(null);
   const [pageboundLinkBookKey, setPageboundLinkBookKey] = useState<string | null>(null);
-  const [neodbLinkBookKey, setNeoDBLinkBookKey] = useState<string | null>(null);
   // What the render reads from the book data: which books are loaded, not their configs, which
   // change on every page turn.
   useBookDataStore((s) => s.getBookData(bookKeys?.[0] ?? '')?.book);
   useBookDataStore((s) => s.getBookData(bookKeys?.[0] ?? '')?.bookDoc);
   useBookDataStore((s) => (audiobookBookKey ? s.getBookData(audiobookBookKey)?.bookDoc : null));
-  const [shareDialogState, setShareDialogState] = useState<{
-    book: Book;
-    cfi: string | null;
-  } | null>(null);
-  const { user } = useAuth();
   const isInitiating = useRef(false);
   const [loading, setLoading] = useState(false);
   const [errorLoading, setErrorLoading] = useState(false);
@@ -191,27 +179,15 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       const detail = event.detail as { bookKey?: string } | undefined;
       if (detail?.bookKey) setAudiobookBookKey(detail.bookKey);
     };
-    const handleLinkHardcoverBook = (event: CustomEvent) => {
-      const detail = event.detail as { bookKey?: string } | undefined;
-      if (detail?.bookKey) setHardcoverLinkBookKey(detail.bookKey);
-    };
     const handleLinkPageboundBook = (event: CustomEvent) => {
       const detail = event.detail as { bookKey?: string } | undefined;
       if (detail?.bookKey) setPageboundLinkBookKey(detail.bookKey);
     };
-    const handleLinkNeoDBBook = (event: CustomEvent) => {
-      const detail = event.detail as { bookKey?: string } | undefined;
-      if (detail?.bookKey) setNeoDBLinkBookKey(detail.bookKey);
-    };
     eventDispatcher.on('manage-audiobook', handleManageAudiobook);
-    eventDispatcher.on('hardcover-link-book', handleLinkHardcoverBook);
     eventDispatcher.on('pagebound-link-book', handleLinkPageboundBook);
-    eventDispatcher.on('neodb-link-book', handleLinkNeoDBBook);
     return () => {
       eventDispatcher.off('manage-audiobook', handleManageAudiobook);
-      eventDispatcher.off('hardcover-link-book', handleLinkHardcoverBook);
       eventDispatcher.off('pagebound-link-book', handleLinkPageboundBook);
-      eventDispatcher.off('neodb-link-book', handleLinkNeoDBBook);
     };
   }, []);
 
@@ -226,29 +202,6 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       eventDispatcher.offSync('show-book-details', handleShowBookDetails);
     };
   }, []);
-
-  useEffect(() => {
-    const handleShareIntent = (event: CustomEvent) => {
-      const detail = event.detail as { book: Book; cfi?: string | null } | undefined;
-      if (!detail?.book) return;
-      if (!user) {
-        eventDispatcher.dispatch('toast', {
-          type: 'info',
-          message: _('Sign in to share books'),
-          timeout: 2500,
-        });
-        return;
-      }
-      setShareDialogState({
-        book: detail.book,
-        cfi: detail.cfi ?? null,
-      });
-    };
-    eventDispatcher.on('show-share-dialog', handleShareIntent);
-    return () => {
-      eventDispatcher.off('show-share-dialog', handleShareIntent);
-    };
-  }, [user, _]);
 
   useEffect(() => {
     if (bookKeys && bookKeys.length > 0) {
@@ -310,8 +263,6 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
     const { book } = getBookData(bookKey) || {};
     if (isPrimary && book && config) {
       eventDispatcher.dispatch('sync-book-progress', { bookKey });
-      eventDispatcher.dispatch('flush-kosync', { bookKey });
-      eventDispatcher.dispatch('flush-hardcover-sync', { bookKey });
       // Persist locally before any remote flush. `beforeunload` and `quit-app`
       // can unload the document while a flush is still in flight, and losing
       // the reading position costs the user more than deferring a Notion push
@@ -338,9 +289,6 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
     console.log('Closing book', bookKey);
 
     const viewState = getViewState(bookKey);
-    if (viewState?.isPrimary && appService?.isDesktopApp) {
-      await clearDiscordPresence(appService);
-    }
 
     // Read before close() tears the pages down: a pan made since the last
     // page turn hasn't reached the config yet. Primary only, like the location.
@@ -592,20 +540,11 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
             onClose={() => setAudiobookBookKey(null)}
           />
         )}
-        {hardcoverLinkBookKey && (
-          <HardcoverLinkDialog
-            bookKey={hardcoverLinkBookKey}
-            onClose={() => setHardcoverLinkBookKey(null)}
-          />
-        )}
         {pageboundLinkBookKey && (
           <PageboundLinkDialog
             bookKey={pageboundLinkBookKey}
             onClose={() => setPageboundLinkBookKey(null)}
           />
-        )}
-        {neodbLinkBookKey && (
-          <NeoDBLinkDialog bookKey={neodbLinkBookKey} onClose={() => setNeoDBLinkBookKey(null)} />
         )}
         <Notebook />
         <LocalSendManager />
@@ -615,16 +554,10 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
             book={showDetailsBook}
             onClose={() => setShowDetailsBook(null)}
             handleBookMetadataUpdate={(book, metadata, tags) =>
-              saveBookMetadataEdit(envConfig, book, metadata, tags, !!user)
+              saveBookMetadataEdit(envConfig, book, metadata, tags)
             }
           />
         )}
-        <ShareBookDialog
-          isOpen={!!shareDialogState}
-          book={shareDialogState?.book ?? null}
-          cfi={shareDialogState?.cfi ?? null}
-          onClose={() => setShareDialogState(null)}
-        />
         {blockedNotebookBookKey && (
           <ModalPortal>
             <NotebookTransitionAlert

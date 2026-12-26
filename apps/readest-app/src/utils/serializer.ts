@@ -45,10 +45,7 @@ export const serializeConfig = (
   const searchConfig = (config.searchConfig ?? {}) as Partial<BookSearchConfig>;
   config.viewSettings = Object.entries(viewSettings).reduce(
     (acc: Partial<Record<keyof ViewSettings, unknown>>, [key, value]) => {
-      // Proofread rules don't fall back to the global ones (see deserializeConfig),
-      // so only an empty list can be left out.
-      const fallback =
-        key === 'proofreadRules' ? [] : globalViewSettings[key as keyof ViewSettings];
+      const fallback = globalViewSettings[key as keyof ViewSettings];
       if (!isSameViewSettingValue(fallback, value)) {
         acc[key as keyof ViewSettings] = value;
       }
@@ -78,13 +75,6 @@ export const deserializeConfig = (
   const config = JSON.parse(str) as BookConfig;
   const { viewSettings, searchConfig } = config;
   config.viewSettings = { ...globalViewSettings, ...viewSettings };
-  // A book's proofread rules are its own list. The library's rules stay in the
-  // global settings and apply next to them, so a book never takes them over: one
-  // that did added its own rules to the library's list, and kept copies of library
-  // rules that could then no longer be turned off or deleted (#8448).
-  config.viewSettings.proofreadRules = (viewSettings?.proofreadRules ?? []).filter(
-    (rule) => rule.scope !== 'library',
-  );
   config.searchConfig = { ...defaultSearchConfig, ...searchConfig };
   // v2 -> v3: search gained a `mode` enum (contains/whole-words/regex/nearby-words)
   // replacing the `matchWholeWords` boolean. Derive `mode` from the boolean when a

@@ -146,6 +146,7 @@ const SelectionRangeEditor: React.FC<SelectionRangeEditorProps> = ({
       const activeHandle = handle ?? draggingRef.current;
       const yBias = isVertical ? 0 : activeHandle === 'start' ? 2 : -2;
       const adjustedPoint = isVertical ? point : { x: point.x, y: point.y + yBias };
+      if (!commit) setLoupePoint({ ...adjustedPoint });
       void onDragTo(anchor, adjustedPoint, commit).then((bounds) => {
         if (bounds) boundsRef.current = bounds;
       });
@@ -187,7 +188,6 @@ const SelectionRangeEditor: React.FC<SelectionRangeEditorProps> = ({
   const handleStartDrag = useCallback(
     (point: Point) => {
       setCurrentStart(point);
-      setLoupePoint(point);
       startRef.current = point;
       updateFromDraggedPoint(point);
     },
@@ -197,7 +197,6 @@ const SelectionRangeEditor: React.FC<SelectionRangeEditorProps> = ({
   const handleEndDrag = useCallback(
     (point: Point) => {
       setCurrentEnd(point);
-      setLoupePoint(point);
       endRef.current = point;
       updateFromDraggedPoint(point);
     },

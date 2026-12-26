@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
 /**
  * The desktop / tablet dictionary popup can be resized from a corner grip
- * (#7344) and moved by its title row (#7713). The box lasts for the lookup
- * only: the next lookup opens at the default responsive size again.
+ * (#7344) and moved by its title row (#7713). Only the size is remembered.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 
 vi.mock('@/hooks/useResponsiveSize', () => ({
   useResponsiveSize: (value: number) => value,
@@ -34,6 +33,11 @@ import type { Position } from '@/utils/sel';
 
 const PADDING = 10;
 const CELL = { w: 1200, h: 800 };
+const SIZE_KEY = 'readest-dictionary-popup-size';
+
+afterEach(() => {
+  localStorage.removeItem(SIZE_KEY);
+});
 
 // Opened above the word: the popup's bottom edge rests on the selection.
 const renderPopup = () => {
@@ -102,7 +106,7 @@ describe('DictionaryPopup resize grip', () => {
     expect(container.querySelector('.popup-triangle-outer')).toBeNull();
   });
 
-  it('stays inside the book cell and never shrinks below the size it opened at', () => {
+  it('stays inside the book cell and shrinks below the opening size to the minimum', () => {
     const { popup, grip } = renderPopup();
 
     drag(grip, 5000, 5000);
@@ -115,7 +119,7 @@ describe('DictionaryPopup resize grip', () => {
     });
 
     drag(grip, -5000, -5000);
-    expect(boxOf(popup)).toMatchObject({ w: 480, h: 360 });
+    expect(boxOf(popup)).toMatchObject({ w: 280, h: 220 });
   });
 
   it('grows toward the start side when the UI is right-to-left', () => {
@@ -127,18 +131,54 @@ describe('DictionaryPopup resize grip', () => {
     expect(boxOf(popup)).toMatchObject({ x: 200, w: 580 });
   });
 
-  it('opens the next lookup at the default size, remembering nothing', () => {
-    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+  it('reopens at the resized dimensions anchored to the word and resets on double-click', () => {
     const first = renderPopup();
-    drag(first.grip, 200, 200);
-    expect(boxOf(first.popup).w).toBe(680);
+    drag(first.grip, 200, -100);
+    expect(JSON.parse(localStorage.getItem(SIZE_KEY)!)).toEqual({ w: 680, h: 260 });
     cleanup();
 
+    const { popup, grip, container } = renderPopup();
+    expect(boxOf(popup)).toEqual({ x: 200, y: 200, w: 680, h: 260 });
+    expect(container.querySelector('.popup-triangle-inner')).toBeTruthy();
+    drag(grip, -100, 40);
+    fireEvent.doubleClick(grip);
+    expect(localStorage.getItem(SIZE_KEY)).toBeNull();
+    expect(boxOf(container.querySelector<HTMLElement>('.popup-container')!)).toEqual({
+      x: 300,
+      y: 100,
+      w: 480,
+      h: 360,
+    });
+    expect(container.querySelector('.popup-triangle-inner')).toBeTruthy();
+  });
+
+  it('does not save a stationary grip, a cancelled resize or a move', () => {
+    const { grip, titleRow } = renderPopup();
+    drag(grip, 0, 0);
+    expect(localStorage.getItem(SIZE_KEY)).toBeNull();
+    fireEvent.pointerDown(grip, { clientX: 500, clientY: 500, pointerId: 1, button: 0 });
+    fireEvent.pointerMove(grip, { clientX: 600, clientY: 600, pointerId: 1 });
+    expect(localStorage.getItem(SIZE_KEY)).toBeNull();
+    fireEvent.pointerCancel(grip, { pointerId: 1 });
+    drag(titleRow, 40, 40);
+    expect(localStorage.getItem(SIZE_KEY)).toBeNull();
+  });
+
+  it('clamps an oversized preference to the viewport without overwriting it', () => {
+    const saved = JSON.stringify({ w: 5000, h: 5000 });
+    localStorage.setItem(SIZE_KEY, saved);
     const { popup } = renderPopup();
-    expect(popup.style.width).toBe('480px');
-    expect(popup.style.height).toBe('360px');
-    expect(setItem).not.toHaveBeenCalled();
-    setItem.mockRestore();
+    expect(boxOf(popup)).toMatchObject({
+      x: PADDING,
+      w: window.innerWidth - 2 * PADDING,
+      h: window.innerHeight - 2 * PADDING,
+    });
+    expect(localStorage.getItem(SIZE_KEY)).toBe(saved);
+  });
+
+  it.each(['{', '{"w":199,"h":300}', '{"w":300,"h":"400"}'])('ignores invalid size %s', (saved) => {
+    localStorage.setItem(SIZE_KEY, saved);
+    expect(boxOf(renderPopup().popup)).toMatchObject({ w: 480, h: 360 });
   });
 });
 
@@ -178,6 +218,56 @@ describe('DictionaryPopup title-row move', () => {
 
     drag(titleRow, -5000, -5000);
     expect(boxOf(popup)).toEqual({ x: PADDING, y: PADDING, w: 480, h: 360 });
+  });
+
+  it('keeps anchored and moved lookups in the pane when it shrinks and restores them when widened', () => {
+    const pane = document.createElement('div');
+    const size = { ...CELL };
+    Object.defineProperties(pane, {
+      clientWidth: { get: () => size.w },
+      clientHeight: { get: () => size.h },
+    });
+    const proto = HTMLDivElement.prototype;
+    const offsetParent = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+    Object.defineProperty(proto, 'offsetParent', { configurable: true, get: () => pane });
+    const observe = vi.spyOn(ResizeObserver.prototype, 'observe');
+    let measured: ResizeObserverCallback | undefined;
+    const Original = ResizeObserver;
+    class TestObserver extends Original {
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        measured = callback;
+      }
+    }
+    vi.stubGlobal('ResizeObserver', TestObserver);
+    try {
+      const { popup, titleRow } = renderPopup();
+      expect(observe).toHaveBeenCalledWith(pane);
+      const resize = (w: number, h: number) => {
+        Object.assign(size, { w, h });
+        act(() => measured!([], {} as ResizeObserver));
+      };
+      // The word's old anchor (y=460) is outside a short landscape pane.
+      resize(640, 320);
+      expect(boxOf(popup)).toEqual({ x: 150, y: 10, w: 480, h: 300 });
+      resize(CELL.w, CELL.h);
+      expect(boxOf(popup)).toEqual({ x: 300, y: 100, w: 480, h: 360 });
+      drag(titleRow, 800, 500);
+      const original = boxOf(popup);
+      expect(original).toMatchObject({ x: 710, y: 430 });
+      resize(360, 530);
+      expect(boxOf(popup)).toEqual({ x: 10, y: 160, w: 340, h: 360 });
+      resize(640, 320);
+      expect(boxOf(popup)).toEqual({ x: 150, y: 10, w: 480, h: 300 });
+      resize(CELL.w, CELL.h);
+      expect(boxOf(popup)).toEqual(original);
+      expect(localStorage.getItem(SIZE_KEY)).toBeNull();
+    } finally {
+      vi.stubGlobal('ResizeObserver', Original);
+      observe.mockRestore();
+      if (offsetParent) Object.defineProperty(proto, 'offsetParent', offsetParent);
+      else Reflect.deleteProperty(proto, 'offsetParent');
+    }
   });
 
   it('stays on the word after a press with no real travel, like a tap', () => {

@@ -1,3 +1,4 @@
+import { dictionaryDisplayName } from '../displayName';
 /**
  * MDict provider.
  *
@@ -533,11 +534,23 @@ function wireMdxAnchors(
   }
 }
 
+function isOpaqueRedirectTarget(target: string): boolean {
+  const key = target.split('#', 1)[0] ?? '';
+  return (
+    /^HKOUPLINK[-_]/i.test(key) ||
+    /^[A-Z]{2,}LINK[-_]/.test(key) ||
+    /^(?:search|entry|id|ref|idx)[-_]\d+$/i.test(key) ||
+    /-(?:search|sc)-\d+$/i.test(key) ||
+    /-[a-z0-9]+-\d{3,}$/i.test(key)
+  );
+}
+
 export const createMdictProvider = ({
   dict,
   fs,
   label,
 }: CreateMdictProviderArgs): DictionaryProvider => {
+  const sourceLabel = dictionaryDisplayName(dict);
   let mdx: MDXInstance | null = null;
   let mdds: MDDInstance[] = [];
   let initPromise: Promise<void> | null = null;
@@ -645,7 +658,7 @@ export const createMdictProvider = ({
   return {
     id: dict.id,
     kind: 'mdict',
-    label: label ?? dict.name,
+    label: label ?? sourceLabel,
     async lookup(word, ctx) {
       try {
         await initOnce();
@@ -692,18 +705,22 @@ export const createMdictProvider = ({
         };
 
         let result = await mdx.lookup(word);
+        let displayKey = result.keyText || word;
         if (ctx.signal.aborted) return { ok: false, reason: 'error', message: 'aborted' };
         for (let hop = 0; hop < 5; hop++) {
           const target = extractRedirect(result.definition);
           if (!target) break;
           result = await mdx.lookup(target);
+          // Synthetic keys locate the entry but don't replace its last readable lemma.
+          const key = result.keyText || target;
+          if (!isOpaqueRedirectTarget(key)) displayKey = key;
           if (ctx.signal.aborted) return { ok: false, reason: 'error', message: 'aborted' };
         }
         if (!result.definition) return { ok: false, reason: 'empty' };
 
         // Headword stays in light DOM so the app's Tailwind classes apply.
         const headword = document.createElement('h1');
-        headword.textContent = result.keyText || word;
+        headword.textContent = displayKey;
         headword.className = 'text-lg font-bold';
         ctx.container.appendChild(headword);
 
@@ -805,7 +822,7 @@ export const createMdictProvider = ({
           })();
         }
 
-        return { ok: true, headword: result.keyText, sourceLabel: dict.name };
+        return { ok: true, headword: displayKey, sourceLabel };
       } catch (err) {
         return {
           ok: false,

@@ -19,8 +19,13 @@
     </queries>
 
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <application>
+        <service
+            android:name="com.readest.native_bridge.OAuthLoopbackService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
         <!-- Receives the EXTRA_CHOSEN_COMPONENT callback from the
              browser-excluding dictionary chooser so the user's pick is
              remembered and launched directly on subsequent lookups. -->

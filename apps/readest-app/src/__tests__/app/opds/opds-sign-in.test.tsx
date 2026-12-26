@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { setFeatureEnabled } from '@/services/features/registry';
+import { beforeEach as enableModuleBeforeEach } from 'vitest';
+enableModuleBeforeEach(() => setFeatureEnabled('opds', true));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 

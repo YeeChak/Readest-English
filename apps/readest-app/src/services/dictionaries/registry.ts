@@ -21,6 +21,7 @@ import type {
 } from './types';
 import { BUILTIN_PROVIDER_IDS } from './types';
 import { isSystemDictionarySupported } from './systemDictionary';
+import { builtinEnglishProvider } from './providers/builtinEnglishProvider';
 import { wiktionaryProvider } from './providers/wiktionaryProvider';
 import { wikipediaProvider } from './providers/wikipediaProvider';
 import { contextProvider } from './providers/contextProvider';
@@ -49,6 +50,7 @@ interface RegistryArgs {
 }
 
 const builtinFor = (id: string): DictionaryProvider | undefined => {
+  if (id === builtinEnglishProvider.id) return builtinEnglishProvider;
   if (id === BUILTIN_PROVIDER_IDS.wiktionary) return wiktionaryProvider;
   if (id === BUILTIN_PROVIDER_IDS.wikipedia) return wikipediaProvider;
   if (id === BUILTIN_PROVIDER_IDS.context) return contextProvider;
@@ -170,6 +172,17 @@ export const getEnabledProviders = ({
     if (dict.deletedAt || dict.unavailable || dict.unsupported) continue;
     const provider = getOrCreate(id, dict, fs, settings);
     if (provider) out.push(provider);
+  }
+  // Add the fallback to interactive readers. Headless registry consumers
+  // enumerate only configured IDs. Respect explicit ordering and opt-outs.
+  if (
+    typeof document !== 'undefined' &&
+    !settings.providerOrder.includes(builtinEnglishProvider.id) &&
+    settings.providerEnabled[builtinEnglishProvider.id] !== false &&
+    !isSystemDictionaryEnabled(settings)
+  ) {
+    if (navigator.onLine === false) out.unshift(builtinEnglishProvider);
+    else out.push(builtinEnglishProvider);
   }
   return out;
 };

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useEnv } from '@/context/EnvContext';
 import { FoliateView } from '@/types/view';
 import { useReaderStore } from '@/store/readerStore';
@@ -65,12 +66,18 @@ export const useAutoScroll = (
 ): AutoScrollState => {
   const _ = useTranslation();
   const { envConfig } = useEnv();
-  const { getViewSettings, getViewState, setAutoScrollEnabled } = useReaderStore();
-  const inited = useReaderStore((state) => state.viewStates[bookKey]?.inited);
-  const viewSettings = getViewSettings(bookKey);
+  const { getViewSettings, getViewState, setAutoScrollEnabled, inited, scrolled } = useReaderStore(
+    useShallow((s) => ({
+      getViewSettings: s.getViewSettings,
+      getViewState: s.getViewState,
+      setAutoScrollEnabled: s.setAutoScrollEnabled,
+      inited: s.viewStates[bookKey]?.inited,
+      scrolled: !!s.getViewSettings(bookKey)?.scrolled,
+    })),
+  );
   const [active, setActive] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [speed, setSpeedState] = useState(viewSettings?.autoScrollSpeed ?? 100);
+  const [speed, setSpeedState] = useState(() => getViewSettings(bookKey)?.autoScrollSpeed ?? 100);
   const [wipe, setWipe] = useState(false);
   // The session's mode, for the scroller callbacks created once below.
   const wipeRef = useRef(false);
@@ -359,7 +366,8 @@ export const useAutoScroll = (
     };
     // A tap on the page pauses/resumes the session; consuming the click keeps
     // it from also turning the page or toggling the header/footer bars.
-    const onSingleClick = () => {
+    const onSingleClick = (event?: CustomEvent<{ bookKey?: string }>) => {
+      if (event?.detail?.bookKey && event.detail.bookKey !== bookKey) return false;
       if (!scroller.active) return false;
       togglePause();
       return true;
@@ -376,7 +384,6 @@ export const useAutoScroll = (
   }, [bookKey]);
 
   // Scrolled and paginated mode run different sessions; switching ends it.
-  const scrolled = !!viewSettings?.scrolled;
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (scroller?.active && wipeRef.current === scrolled) scroller.stop();

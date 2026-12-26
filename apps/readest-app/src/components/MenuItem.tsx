@@ -66,7 +66,10 @@ const MenuItem: React.FC<MenuItemProps> = ({
             <span style={{ minWidth: `${iconSize}px` }}>
               {typeof IconType === 'function' ? (
                 <IconType
-                  className={clsx(disabled ? 'text-gray-400' : 'text-base-content', iconClassName)}
+                  className={clsx(
+                    disabled ? 'text-base-content/45' : 'text-base-content/75',
+                    iconClassName,
+                  )}
                   size={iconSize}
                 />
               ) : (
@@ -87,9 +90,9 @@ const MenuItem: React.FC<MenuItemProps> = ({
         {shortcut && (
           <kbd
             className={clsx(
-              'border-base-300/40 bg-base-300/75 hidden rounded-md border shadow-xs sm:flex',
+              'border-base-content/10 bg-base-content/5 hidden rounded-md border sm:flex',
               'shrink-0 px-1.5 py-0.5 text-xs font-medium',
-              disabled ? 'text-gray-400' : 'text-neutral-content',
+              disabled ? 'text-base-content/45' : 'text-base-content/70',
             )}
           >
             {shortcut}
@@ -99,7 +102,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
       <div className='flex w-full min-w-0'>
         {description && (
           <span
-            className='mt-1 truncate text-start text-xs text-gray-500'
+            className='mt-1 truncate text-start text-xs text-base-content/70'
             style={{ minWidth: 0, paddingInlineStart: noIcon ? '0.5rem' : `${iconSize + 8}px` }}
           >
             {description}
@@ -126,8 +129,8 @@ const MenuItem: React.FC<MenuItemProps> = ({
               tabIndex={0}
               aria-expanded={isDetailsOpen}
               className={clsx(
-                'hover:bg-base-300 text-base-content cursor-pointer rounded-md p-1 py-[10px] pe-3',
-                disabled && 'btn-disabled cursor-not-allowed text-gray-400',
+                'hover:bg-base-content/[0.06] text-base-content cursor-pointer rounded-lg px-2 py-2.5 pointer-coarse:min-h-11 pe-3',
+                disabled && 'btn-disabled cursor-not-allowed text-base-content/45',
                 buttonClass,
               )}
               title={tooltip ? tooltip : ''}
@@ -151,8 +154,8 @@ const MenuItem: React.FC<MenuItemProps> = ({
         aria-live={toggled === undefined ? 'polite' : 'off'}
         tabIndex={disabled ? -1 : 0}
         className={clsx(
-          'hover:bg-base-300 text-base-content flex w-full min-w-0 flex-col items-center justify-center rounded-md p-1 py-[10px]',
-          disabled && 'btn-disabled text-gray-400',
+          'hover:bg-base-content/[0.06] text-base-content flex w-full min-w-0 flex-col items-center justify-center rounded-lg px-2 py-2.5 pointer-coarse:min-h-11',
+          disabled && 'btn-disabled text-base-content/45',
           buttonClass,
         )}
         title={tooltip ? tooltip : ''}

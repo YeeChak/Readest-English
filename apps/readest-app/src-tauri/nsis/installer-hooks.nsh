@@ -74,7 +74,7 @@
     !insertmacro UNREGISTER_SHELLEX "${EXT}" "${SHELL_PREVIEW_HANDLER}"
 !macroend
 
-; .txt, .md, .pdf and .cbz usually belong to other apps, so Readest is only
+; .txt, .md and .pdf usually belong to other apps, so Readest is only
 ; offered under Open with. tauri.windows.conf.json leaves them out of Tauri's
 ; file associations, which replace the extension's class (that renamed
 ; Explorer's New > Text Document, #8294). Earlier versions did replace it and
@@ -154,8 +154,6 @@
     !insertmacro REGISTER_EXT ".azw3"
     !insertmacro REGISTER_EXT ".kf8"
     !insertmacro REGISTER_EXT ".fb2"
-    !insertmacro REGISTER_EXT ".cbz"
-    !insertmacro REGISTER_EXT ".cbr"
     !insertmacro REGISTER_EXT ".pdf"
 
     DetailPrint "Thumbnail provider registered successfully."
@@ -163,7 +161,6 @@
     !insertmacro REGISTER_OPEN_WITH "txt" "TXT file" "Text File" "txtfile"
     !insertmacro REGISTER_OPEN_WITH "md" "Markdown file" "Markdown Document" ""
     !insertmacro REGISTER_OPEN_WITH "pdf" "PDF file" "PDF Document" ""
-    !insertmacro REGISTER_OPEN_WITH "cbz" "CBZ file" "CBZ Archive" ""
 
     ; Refresh shell to apply changes - SHCNE_ASSOCCHANGED
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
@@ -186,14 +183,11 @@
     !insertmacro UNREGISTER_EXT ".azw3"
     !insertmacro UNREGISTER_EXT ".kf8"
     !insertmacro UNREGISTER_EXT ".fb2"
-    !insertmacro UNREGISTER_EXT ".cbz"
-    !insertmacro UNREGISTER_EXT ".cbr"
     !insertmacro UNREGISTER_EXT ".pdf"
 
     !insertmacro UNREGISTER_OPEN_WITH "txt" "Text File"
     !insertmacro UNREGISTER_OPEN_WITH "md" "Markdown Document"
     !insertmacro UNREGISTER_OPEN_WITH "pdf" "PDF Document"
-    !insertmacro UNREGISTER_OPEN_WITH "cbz" "CBZ Archive"
 
     ; Delete the DLL file
     Delete "$INSTDIR\readest_thumbnail.dll"

@@ -1,12 +1,9 @@
-import type { InkTool } from '@/services/handwriting/model';
 import type { BookshelfState } from './bookshelf';
 import { CustomTheme } from '@/styles/themes';
 import { CustomFont } from '@/styles/fonts';
 import { CustomTexture } from '@/styles/textures';
 import { HighlightColor, HighlightStyle, UserHighlightColor, ViewSettings } from './book';
 import { OPDSCatalog } from './opds';
-import { WebSource } from './webSource';
-import { ABSServer } from './audiobookshelf';
 import type { CustomTranslator, TranslationPrompt } from './translation';
 import type { CustomTTSService } from './customTTS';
 import type { AISettings } from '@/services/ai/types';
@@ -74,8 +71,6 @@ export type LibraryGroupByType =
   | (typeof LibraryGroupByType)[keyof typeof LibraryGroupByType]
   | CalibreGroupByType;
 
-export type KOSyncChecksumMethod = 'binary' | 'filename';
-export type KOSyncFilenameFormat = 'original' | 'author-title' | 'title-author';
 export type KOSyncStrategy = 'prompt' | 'silent' | 'send' | 'receive';
 
 export interface ReadSettings {
@@ -100,106 +95,6 @@ export interface ReadSettings {
   defaultHighlightLabels: Partial<Record<HighlightColor, string>>;
   customTtsHighlightColors: string[];
   customThemes: CustomTheme[];
-
-  /** Ink color and pen width for the handwriting tool, remembered per install. */
-  handwritingColor: string;
-  handwritingWidth: number;
-  /** The drawing tool last used, and the marker's own color and width. */
-  handwritingTool: InkTool;
-  handwritingMarkerColor: string;
-  handwritingMarkerWidth: number;
-}
-
-export interface KOSyncSettings {
-  enabled: boolean;
-  serverUrl: string;
-  username: string;
-  userkey: string;
-  password?: string;
-  deviceId: string;
-  deviceName: string;
-  checksumMethod: KOSyncChecksumMethod;
-  /**
-   * The name the File Name checksum hashes for a book without a name of its
-   * own (`BookMetadata.kosyncFilename`). Unset means 'original'.
-   */
-  filenameFormat?: KOSyncFilenameFormat;
-  strategy: KOSyncStrategy;
-  customHeaders?: Record<string, string>;
-  /**
-   * Include the book's filename, title and authors in progress uploads, in the
-   * optional `metadata` field KOReader 2026.05+ sends when "Send document
-   * metadata" is enabled. The official sync server ignores it; custom
-   * KOSync-compatible servers may use it to identify what is being read.
-   * Off by default, matching KOReader.
-   */
-  sendMetadata?: boolean;
-  /**
-   * Accept a self-signed or mismatched TLS certificate from this server on
-   * native requests. Unset on settings saved before the option existed, which
-   * keep accepting them; see `allowsSelfSignedCert`.
-   */
-  allowSelfSignedCert?: boolean;
-}
-
-export interface BookOrbitSettings {
-  enabled: boolean;
-  /** Base server origin, e.g. https://books.example.com (no /api/v1/koreader suffix). */
-  serverUrl: string;
-  username: string;
-  userkey: string;
-  password?: string;
-  /**
-   * BookOrbit 3.8+ API key for the audiobook API. When set, it is sent as the
-   * bearer instead of signing in with `password`; KOReader sync still uses
-   * `username` and `userkey`, which BookOrbit's KOReader routes require.
-   */
-  apiKey?: string;
-  deviceId: string;
-  deviceName: string;
-  strategy: KOSyncStrategy;
-  syncProgress: boolean;
-  /** Annotations and bookmarks. */
-  syncNotes: boolean;
-  syncStats: boolean;
-  syncBookStates: boolean;
-  syncLibrary?: boolean;
-  libraryIds?: number[];
-  lastLibrarySyncAt?: number;
-  customHeaders?: Record<string, string>;
-  /**
-   * Manual-sync opt-out (#6029). BookOrbit records a reading log entry per
-   * push, so a few hours of reading buries the real sessions under
-   * debounce-sized updates. With this off nothing is pushed until the user
-   * asks; pulls stay automatic (they add nothing server-side and are what
-   * keeps a second device in step). Default ON — settings written before this
-   * option existed keep the automatic pushes they already had.
-   */
-  autoSync?: boolean;
-  /**
-   * Accept a self-signed or mismatched TLS certificate from this server on
-   * native requests. Unset on settings saved before the option existed, which
-   * keep accepting them; see `allowsSelfSignedCert`.
-   */
-  allowSelfSignedCert?: boolean;
-}
-
-export interface GrimmorySettings {
-  enabled: boolean;
-  /** Base server origin, e.g. https://books.example.com (no /api path). */
-  serverUrl: string;
-  username: string;
-  /** Kept to sign in again once the server's refresh token runs out. */
-  password: string;
-  strategy: KOSyncStrategy;
-  syncProgress: boolean;
-  /** Highlights, notes and bookmarks. */
-  syncNotes: boolean;
-  syncStats: boolean;
-  syncBookStates: boolean;
-  customHeaders?: Record<string, string>;
-  /** Unset means accepted, as for the other servers; see `allowsSelfSignedCert`. */
-  allowSelfSignedCert?: boolean;
 }
 
 export interface ReadwiseSettings {
@@ -219,19 +114,6 @@ export interface ReadwiseSettings {
   baseUrl?: string;
 }
 
-export interface HardcoverSettings {
-  enabled: boolean;
-  /** Pasted API token; empty when signed in with OAuth. */
-  accessToken: string;
-  /** Device-local OAuth session; not synced (short-lived, refresh token rotates). */
-  oauth?: { accessToken: string; refreshToken?: string; expiresAt: number };
-  lastSyncedAt: number;
-  // When true, progress + notes are pushed to Hardcover automatically as the
-  // user reads (debounced) instead of only via the reader menu. Default OFF;
-  // existing connected users (undefined) stay manual until they opt in.
-  autoSync?: boolean;
-}
-
 export interface PageboundSettings {
   enabled: boolean;
   /** Display only: the account the session belongs to. */
@@ -240,19 +122,6 @@ export interface PageboundSettings {
   refreshToken: string;
   /** Pagebound's own API token, exchanged from a Firebase id token. */
   apiToken: string;
-  lastSyncedAt: number;
-  autoSync?: boolean;
-}
-
-export interface NeoDBSettings {
-  enabled: boolean;
-  /** Origin of the NeoDB server, e.g. https://neodb.social. */
-  server: string;
-  accessToken: string;
-  /** Display only: the account the token belongs to. */
-  username: string;
-  /** The app this device registered on `server` to sign in; absent for a pasted token. */
-  client?: { clientId: string; clientSecret: string };
   lastSyncedAt: number;
   autoSync?: boolean;
 }
@@ -307,7 +176,7 @@ export interface WebDAVSettings {
   browseSortBy?: WebDAVBrowseSortByType;
   browseSortAscending?: boolean;
   // Sync sub-toggles. WebDAV sync runs as a parallel channel alongside the
-  // native cloud sync, KOSync, Readwise, and Hardcover; each sub-toggle
+  // native cloud sync. Each sub-toggle
   // gates a category independently so a user can e.g. mirror progress to
   // their own server without uploading book binaries.
   syncProgress?: boolean;
@@ -318,7 +187,6 @@ export interface WebDAVSettings {
   // local copy differs from the shared library.json index (the default
   // incremental walk). An escape hatch for drift or a first full sync.
   fullSync?: boolean;
-  // Conflict policy — same vocabulary as KOSync so users only learn one.
   strategy?: KOSyncStrategy;
   // Stable per-device id (uuidv4); written into library.json so we can tell
   // which device last touched a given book.
@@ -326,10 +194,6 @@ export interface WebDAVSettings {
   // Wall-clock millisecond timestamp of the last successful end-to-end
   // sync, surfaced in the WebDAV settings sub-page.
   lastSyncedAt?: number;
-  // Device-local wall-clock millis of when this provider was made the
-  // selected cloud sync backend on THIS device. Anchors the mixed-fleet
-  // detection probe: any native /api/sync row newer than this means
-  // another device is still writing the gated channels.
   providerSelectedAt?: number;
 }
 
@@ -410,28 +274,6 @@ export interface OneDriveSettings {
 }
 
 /**
- * Dropbox file-sync settings: an OAuth backend like {@link OneDriveSettings},
- * storing data in the app's App Folder. The token lives in the OS keychain
- * (native) or sessionStorage (web), never here.
- * `deviceId`/`lastSyncedAt`/`providerSelectedAt` are device-local.
- */
-export interface DropboxSettings {
-  enabled: boolean;
-  /** Connected account's email, shown in the settings UI. */
-  accountLabel?: string;
-  syncProgress?: boolean;
-  syncNotes?: boolean;
-  syncBooks?: boolean;
-  syncFonts?: boolean;
-  fullSync?: boolean;
-  strategy?: KOSyncStrategy;
-  deviceId?: string;
-  lastSyncedAt?: number;
-  /** See {@link WebDAVSettings.providerSelectedAt}. */
-  providerSelectedAt?: number;
-}
-
-/**
  * iCloud Drive file-sync settings. Available only in the iOS/macOS Tauri
  * apps: the backend is the app's ubiquity container, synced by the OS. No
  * credentials and no OAuth — the device's iCloud session is the account.
@@ -452,38 +294,12 @@ export interface ICloudSettings {
 }
 
 /**
- * Readest Cloud's own library-sync switch. Readest Cloud used to be the
- * derived fallback — "on" whenever no third-party provider was enabled —
- * because exactly one provider could own the library channels. Providers are
- * now independently selectable (#5062), so Readest Cloud needs a flag of its
- * own.
- *
- * `enabled` is DELIBERATELY optional with no default (this slice must never
- * enter `DEFAULT_SYSTEM_SETTINGS`): an absent value falls back to the old
- * derivation, so upgrading users keep exactly the behaviour they had and no
- * migration has to rewrite anyone's settings. It is written only once the user
- * touches a Cloud Sync checkbox.
- *
- * Device-local, like the other providers' `enabled` flags.
- */
-export interface ReadestCloudSettings {
-  enabled?: boolean;
-  /**
-   * Device-local wall-clock millis of when this device turned Readest Cloud
-   * off. Anchors the mixed-fleet probe: a native /api/sync row newer than this
-   * means another device is still writing the channels this one stopped
-   * writing. Excluded from cross-device restore.
-   */
-  disabledAt?: number;
-}
-
-/**
  * User-facing sync categories. 'progress' gates the existing book-config
  * (reading progress) sync, 'note' gates annotations, 'book' gates book
  * binaries + metadata, 'dictionary' gates the imported-dictionary replica
  * sync. 'book_data' gates a book's synced data files (downloaded read-aloud
  * audio, later translations). 'credentials' is a meta-toggle that gates the encrypted-credential
- * fields (OPDS username/password, KOSync credentials, Readwise / Hardcover
+ * fields (OPDS username/password, Readwise
  * tokens) across whichever replica kinds carry them. Adding a new replica
  * kind extends this union.
  */
@@ -496,7 +312,6 @@ export type SyncCategory =
   | 'font'
   | 'texture'
   | 'opds_catalog'
-  | 'abs_server'
   | 'custom_translator'
   | 'custom_tts'
   | 'settings'
@@ -513,7 +328,6 @@ export const SYNC_CATEGORIES: readonly SyncCategory[] = [
   'font',
   'texture',
   'opds_catalog',
-  'abs_server',
   'custom_translator',
   'custom_tts',
   'settings',
@@ -598,7 +412,6 @@ export interface SystemSettings {
    */
   autoImportFolderFormats?: Record<string, string[]>;
 
-  keepLogin: boolean;
   alwaysOnTop: boolean;
   openBookInNewWindow: boolean;
   ttsNarrationSkipSeconds?: number;
@@ -627,8 +440,6 @@ export interface SystemSettings {
   autoImportBooksOnOpen: boolean;
   savedBookCoverForLockScreen: string;
   savedBookCoverForLockScreenPath: string;
-  telemetryEnabled: boolean;
-  discordRichPresenceEnabled: boolean;
   bookshelves?: BookshelfState;
   libraryViewMode: LibraryLayoutType;
   librarySortBy: LibrarySortByType;
@@ -696,15 +507,12 @@ export interface SystemSettings {
   opdsCatalogs: OPDSCatalog[];
   /** How OPDS feeds lay out their entries: covers, or rows with whole titles (#8127). */
   opdsViewMode: LibraryViewModeType;
-  absServers: ABSServer[];
   /** User-configured translation backends; synced as `custom_translator`. */
   customTranslators?: CustomTranslator[];
   /** User translation prompts; synced as `translation_prompt`. */
   translationPrompts?: TranslationPrompt[];
   /** User OpenAI-compatible speech services; synced as `custom_tts`. */
   customTTSServices?: CustomTTSService[];
-  /** Saved sites for the "From Web Browser" import (#5775). Device-local. */
-  webSources?: WebSource[];
   /** Additional image-search engines for the cover editor. Device-local. */
   coverSearchEngines?: CoverSearchEngine[];
   metadataSeriesCollapsed: boolean;
@@ -734,30 +542,20 @@ export interface SystemSettings {
    */
   biometricUnlockEnabled?: boolean;
 
-  kosync: KOSyncSettings;
-  bookorbit: BookOrbitSettings;
-  grimmory: GrimmorySettings;
   readwise: ReadwiseSettings;
-  hardcover: HardcoverSettings;
   pagebound: PageboundSettings;
-  neodb: NeoDBSettings;
   notion: NotionSettings;
   obsidian: ObsidianSettings;
-  /** Optional by design — see {@link ReadestCloudSettings}. Never defaulted. */
-  readestCloud?: ReadestCloudSettings;
   webdav: WebDAVSettings;
   googleDrive: GoogleDriveSettings;
   s3: S3Settings;
   onedrive: OneDriveSettings;
   icloud: ICloudSettings;
-  dropbox: DropboxSettings;
 
   aiSettings: AISettings;
   /**
    * Per-device id used as the deviceId portion of every HLC this device
-   * mints. Lazy-generated on first sync init via uuidv4 (mirrors
-   * kosync.deviceId). Independent from kosync — the two services have
-   * distinct identifier semantics and rotation policies.
+   * mints. Lazy-generated on first sync init via uuidv4.
    */
   replicaDeviceId?: string;
   /**
@@ -784,4 +582,6 @@ export interface SystemSettings {
   globalReadSettings: ReadSettings;
   // Global view settings that apply to all books, and can be overridden by book-specific view settings
   globalViewSettings: ViewSettings;
+  typographyDefaultsUpgraded?: boolean;
+  syntaxToolbarItemAdded?: boolean;
 }

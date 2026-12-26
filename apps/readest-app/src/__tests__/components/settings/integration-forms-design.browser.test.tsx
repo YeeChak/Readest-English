@@ -7,7 +7,7 @@
 import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { page } from 'vitest/browser';
 
 import '@/styles/globals.css';
 
@@ -40,55 +40,21 @@ vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({ appService: {}, envConfig: { getAppService: async () => ({}) } }),
 }));
 vi.mock('@/store/settingsStore', () => ({ useSettingsStore: h.useSettingsStore }));
-vi.mock('@/store/absServerStore', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useABSServerStore: h.useABSServerStore,
-}));
 vi.mock('@/store/libraryStore', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useLibraryStore: h.useLibraryStore,
 }));
-vi.mock('@/services/audiobookshelf/client', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  ABSClient: class {
-    async getLibraries() {
-      return [];
-    }
-  },
-}));
 
-const { default: KOSyncForm } = await import('@/components/settings/integrations/KOSyncForm');
 const { default: ReadwiseForm } = await import('@/components/settings/integrations/ReadwiseForm');
 const { default: S3Form } = await import('@/components/settings/integrations/S3Form');
 const { default: WebDAVForm } = await import('@/components/settings/integrations/WebDAVForm');
-const { default: ABSForm } = await import('@/components/settings/integrations/ABSForm');
-const { default: BookOrbitForm } = await import('@/components/settings/integrations/BookOrbitForm');
-const { BoxedList, SettingsRow, SettingsSelect, SettingsSwitchRow } = await import(
+const { BoxedList, SettingsRow, SettingsSwitchRow } = await import(
   '@/components/settings/primitives'
 );
 
-const kosyncConnected = {
-  enabled: true,
-  serverUrl: 'https://sync.example.com',
-  username: 'alice',
-  userkey: 'key',
-  deviceId: 'device-1',
-  deviceName: 'Readest',
-  checksumMethod: 'binary',
-  strategy: 'prompt',
-};
-const bookorbitConnected = {
-  ...kosyncConnected,
-  syncProgress: true,
-  syncNotes: true,
-  syncStats: true,
-  syncBookStates: true,
-};
-const absServer = { id: 'abs-1', name: 'Home', url: 'http://abs.local:13378' };
-
 const setSettings = (next: Record<string, unknown>) => {
   for (const key of Object.keys(h.settings)) delete h.settings[key];
-  Object.assign(h.settings, { kosync: { enabled: false }, bookorbit: { enabled: false } }, next);
+  Object.assign(h.settings, {}, next);
 };
 
 afterEach(() => {
@@ -98,22 +64,6 @@ afterEach(() => {
 
 // Each sign-in or settings view, and how many text inputs the issue lists in it.
 const inputViews: [string, number, () => Promise<HTMLElement>][] = [
-  [
-    'KOSync sign-in',
-    3,
-    async () => {
-      setSettings({});
-      return render(<KOSyncForm onBack={() => {}} />).container;
-    },
-  ],
-  [
-    'KOSync device name',
-    1,
-    async () => {
-      setSettings({ kosync: kosyncConnected });
-      return render(<KOSyncForm onBack={() => {}} />).container;
-    },
-  ],
   [
     'Readwise sign-in',
     2,
@@ -136,34 +86,6 @@ const inputViews: [string, number, () => Promise<HTMLElement>][] = [
     async () => {
       setSettings({});
       return render(<WebDAVForm />).container;
-    },
-  ],
-  [
-    'Audiobookshelf add server',
-    3,
-    async () => {
-      setSettings({});
-      return render(<ABSForm onBack={() => {}} />).container;
-    },
-  ],
-  [
-    'Audiobookshelf server',
-    2,
-    async () => {
-      setSettings({});
-      h.absState.servers = [absServer];
-      const view = render(<ABSForm onBack={() => {}} />);
-      await userEvent.click(await view.findByText('Home'));
-      await view.findByText('All Servers');
-      return view.container;
-    },
-  ],
-  [
-    'BookOrbit device name',
-    1,
-    async () => {
-      setSettings({ bookorbit: bookorbitConnected });
-      return render(<BookOrbitForm onBack={() => {}} />).container;
     },
   ],
 ];
@@ -224,33 +146,6 @@ describe('settings card', () => {
     );
     const rows = rowGeometry(form.container);
     expect(rows).toHaveLength(3);
-    expect(rows).toEqual(rowGeometry(reference.container));
-  });
-
-  test('KOSync: lays its rows out as the standard boxed list', async () => {
-    await page.viewport(1024, 768);
-    setSettings({ kosync: kosyncConnected });
-    const form = render(inWidth(<KOSyncForm onBack={() => {}} />));
-    const select = (label: string) => (
-      <SettingsRow label={label}>
-        <SettingsSelect value='a' onChange={() => {}} options={[{ value: 'a', label: 'A' }]} />
-      </SettingsRow>
-    );
-    const reference = render(
-      inWidth(
-        <BoxedList>
-          <SettingsSwitchRow label='Sync Server Connected' checked onChange={() => {}} />
-          {select('Sync Strategy')}
-          {select('Checksum Method')}
-          <SettingsSwitchRow label='Send Document Metadata' checked onChange={() => {}} />
-          <SettingsRow label='Device Name'>
-            <input className='input h-9' />
-          </SettingsRow>
-        </BoxedList>,
-      ),
-    );
-    const rows = rowGeometry(form.container);
-    expect(rows).toHaveLength(5);
     expect(rows).toEqual(rowGeometry(reference.container));
   });
 });

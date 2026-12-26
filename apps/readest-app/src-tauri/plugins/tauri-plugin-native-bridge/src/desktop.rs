@@ -132,35 +132,6 @@ impl<R: Runtime> NativeBridge<R> {
         Err(crate::Error::UnsupportedPlatformError)
     }
 
-    pub fn iap_is_available(&self) -> crate::Result<IAPIsAvailableResponse> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
-    pub fn iap_initialize(
-        &self,
-        _payload: IAPInitializeRequest,
-    ) -> crate::Result<IAPInitializeResponse> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
-    pub fn iap_fetch_products(
-        &self,
-        _payload: IAPFetchProductsRequest,
-    ) -> crate::Result<IAPFetchProductsResponse> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
-    pub fn iap_purchase_product(
-        &self,
-        _payload: IAPPurchaseProductRequest,
-    ) -> crate::Result<IAPPurchaseProductResponse> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
-    pub fn iap_restore_purchases(&self) -> crate::Result<IAPRestorePurchasesResponse> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
     pub fn get_system_color_scheme(&self) -> crate::Result<GetSystemColorSchemeResponse> {
         Err(crate::Error::UnsupportedPlatformError)
     }
@@ -296,6 +267,14 @@ impl<R: Runtime> NativeBridge<R> {
         Err(crate::Error::UnsupportedPlatformError)
     }
 
+    // Desktop folder imports use the app's scoped read_dir command.
+    pub fn list_directory_files(
+        &self,
+        _payload: ListDirectoryFilesRequest,
+    ) -> crate::Result<ListDirectoryFilesResponse> {
+        Ok(ListDirectoryFilesResponse { files: Vec::new() })
+    }
+
     pub fn show_file_picker(&self) -> crate::Result<()> {
         Err(crate::Error::UnsupportedPlatformError)
     }
@@ -385,42 +364,6 @@ impl<R: Runtime> NativeBridge<R> {
         }
     }
 
-    /// Desktop has its own URL-clip path (`src/clip_url.rs` spawns a
-    /// hidden `WebviewWindow` and listens on `127.0.0.1`). The plugin
-    /// branch is mobile-only — if anyone calls into it from desktop,
-    /// surface that mistake instead of silently returning empty HTML.
-    pub fn clip_url(&self, _payload: ClipUrlRequest) -> crate::Result<ClipUrlResponse> {
-        Err(crate::Error::NativeBridgeError(
-            "clip_url plugin is mobile-only; desktop callers should invoke the top-level command"
-                .to_string(),
-        ))
-    }
-
-    pub fn open_web_browser(
-        &self,
-        _payload: WebBrowserRequest,
-    ) -> crate::Result<WebBrowserResponse> {
-        Err(crate::Error::NativeBridgeError(
-            "open_web_browser plugin is mobile-only; desktop callers should invoke the top-level command"
-                .to_string(),
-        ))
-    }
-
-    pub fn set_web_browser_status(&self, _payload: WebBrowserStatusRequest) -> crate::Result<()> {
-        Err(crate::Error::NativeBridgeError(
-            "set_web_browser_status plugin is mobile-only".to_string(),
-        ))
-    }
-
-    /// Share-Extension clip files only exist in the iOS App Group
-    /// container — desktop has no share extension.
-    pub fn read_share_clip_html(
-        &self,
-        _payload: ReadShareClipHtmlRequest,
-    ) -> crate::Result<ReadShareClipHtmlResponse> {
-        Ok(ReadShareClipHtmlResponse { html: None })
-    }
-
     // ── Keyed secure key-value store ────────────────────────────────────
     //
     // Same keychain backends + fail-loud/fail-soft contract as the sync
@@ -486,21 +429,6 @@ impl<R: Runtime> NativeBridge<R> {
     /// E-ink panels exist only on the mobile (Android) side. Desktop has no
     /// e-ink controller, so this is unsupported here.
     pub fn refresh_eink_screen(&self) -> crate::Result<RefreshEinkScreenResponse> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
-    /// BOOX pen hardware doesn't exist on desktop; report no capability
-    /// rather than erroring so callers can treat this the same as any other
-    /// non-BOOX platform and fall back to the pointer backend.
-    pub fn query_pen_capabilities(&self) -> crate::Result<QueryPenCapabilitiesResponse> {
-        Ok(QueryPenCapabilitiesResponse::default())
-    }
-
-    pub fn start_raw_drawing(&self, _payload: StartRawDrawingRequest) -> crate::Result<()> {
-        Err(crate::Error::UnsupportedPlatformError)
-    }
-
-    pub fn stop_raw_drawing(&self) -> crate::Result<()> {
         Err(crate::Error::UnsupportedPlatformError)
     }
 

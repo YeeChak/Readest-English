@@ -3,6 +3,7 @@
 import React from 'react';
 
 import Dialog from '@/components/Dialog';
+import { useThemeStore } from '@/store/themeStore';
 import {
   useDictionaryResults,
   DictionaryResultsHeader,
@@ -41,19 +42,24 @@ const DictionarySheet: React.FC<DictionarySheetProps> = ({
   onPin,
 }) => {
   const state = useDictionaryResults({ word, lang, selection, capture, contextOnly, xrayOnly });
+  const bottomInset = useThemeStore((s) => s.safeAreaInsets?.bottom ?? 0);
   const handlePin = () =>
     onPin?.(lookupToPin({ word, lang, selection, capture, contextOnly, xrayOnly }, state));
   return (
     <Dialog
       isOpen
       snapHeight={0.75}
+      boxClassName='motion-safe:transition-[height,transform] motion-safe:duration-[160ms] motion-safe:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none!'
       dismissible
       header={
         <DictionaryResultsHeader
           // The -mt-4 compensates for Dialog's drag handle, which is `sm:hidden`
           // (shown only below sm). Mirror that breakpoint so on sm+ (no handle)
           // the header isn't pulled up into the top edge.
-          headerClassName='-mt-4 sm:mt-0'
+          // Leave space for definitions in a short landscape sheet even when
+          // the mastery buttons wrap and the learning hint is open.
+          key={state.currentWord}
+          headerClassName='-mt-4 max-h-[40dvh] min-w-0 overflow-y-auto overscroll-contain sm:mt-0'
           currentWord={state.currentWord}
           canGoBack={state.canGoBack}
           goBack={state.goBack}
@@ -67,10 +73,12 @@ const DictionarySheet: React.FC<DictionarySheetProps> = ({
       }
       // The sheet renders inside the `select-none` reader page; let its
       // definitions be selected and copied, as in DictionaryPopup (#7731).
-      contentClassName='px-0! mt-0! select-text'
+      contentClassName='min-h-0 px-0! mt-0! select-text [overflow-wrap:anywhere] motion-safe:starting:opacity-0 motion-safe:transition-[height,opacity] motion-safe:duration-[160ms] motion-safe:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
       onClose={onDismiss}
     >
-      <DictionaryResultsBody {...state} />
+      <div className='h-full min-h-0' style={{ paddingBottom: bottomInset }}>
+        <DictionaryResultsBody {...state} />
+      </div>
     </Dialog>
   );
 };

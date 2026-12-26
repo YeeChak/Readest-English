@@ -14,7 +14,7 @@ const WATCHED = '/home/me/Books';
 const SCANNED = [
   { fullPath: '/home/me/Books/dune.epub', size: 40960 },
   { fullPath: '/home/me/Books/manual.pdf', size: 40960 },
-  { fullPath: '/home/me/Books/Comics/issue1.cbz', size: 40960 },
+  { fullPath: '/home/me/Books/Fiction/issue1.fb2', size: 40960 },
 ];
 
 const rescan = (formatsByFolder?: Record<string, string[]>) =>
@@ -28,14 +28,14 @@ const rescan = (formatsByFolder?: Record<string, string[]>) =>
 describe('auto-import: formats of newly-found books', () => {
   it('picks up only the formats ticked for the folder', () => {
     expect(rescan({ [WATCHED]: ['epub'] })).toEqual(['/home/me/Books/dune.epub']);
-    expect(rescan({ [WATCHED]: ['epub', 'cbz', 'zip'] })).toEqual([
+    expect(rescan({ [WATCHED]: ['epub', 'fb2', 'zip'] })).toEqual([
       '/home/me/Books/dune.epub',
-      '/home/me/Books/Comics/issue1.cbz',
+      '/home/me/Books/Fiction/issue1.fb2',
     ]);
   });
 
   it("does not apply another folder's formats", () => {
-    expect(rescan({ '/home/me/Comics': ['cbz'], [WATCHED]: ['pdf'] })).toEqual([
+    expect(rescan({ '/home/me/Fiction': ['fb2'], [WATCHED]: ['pdf'] })).toEqual([
       '/home/me/Books/manual.pdf',
     ]);
   });
@@ -43,6 +43,6 @@ describe('auto-import: formats of newly-found books', () => {
   it('picks up every supported format for a folder watched before formats were recorded', () => {
     const all = SCANNED.map((entry) => entry.fullPath);
     expect(rescan(undefined)).toEqual(all);
-    expect(rescan({ '/home/me/Comics': ['cbz'] })).toEqual(all);
+    expect(rescan({ '/home/me/Fiction': ['fb2'] })).toEqual(all);
   });
 });

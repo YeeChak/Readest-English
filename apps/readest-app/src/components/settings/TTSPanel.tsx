@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
-import { useAppRouter } from '@/hooks/useAppRouter';
-import { isCustomTTSAllowed } from '@/utils/access';
-import { navigateToLogin, navigateToProfile } from '@/utils/nav';
+
+import { speechPreference } from '@/types/customTTS';
+import { getTTSBreakpoint } from '@/services/tts/breakpointStore';
+import { sweepTTSCaches } from '@/services/tts/providers/cacheSweep';
+import { ttsSessionManager } from '@/services/tts/TTSSessionManager';
+
 import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useResetViewSettings } from '@/hooks/useResetSettings';
@@ -33,25 +35,12 @@ import CustomTTSServices from './CustomTTSServices';
 import TTSVoicesPage from './TTSVoicesPage';
 import TTSHighlightStyleEditor, { TTSHighlightStyle } from './theme/TTSHighlightStyleEditor';
 
-// Set when the voice library leaves for sign-in or the plans page, to the
-// engine it had on show, so coming back reopens it instead of this panel. It
-// lives for this app run only, like SettingsDialog's savedScroll: a full page
-// load closes Settings anyway.
-let returnToVoices: string | null = null;
-
 const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }) => {
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
-  const router = useAppRouter();
-  const { token, user } = useAuth();
-  const hasPremium = isCustomTTSAllowed(token);
+
   const [showCustomServices, setShowCustomServices] = useState(false);
-  const [returnTo, setReturnTo] = useState(() => returnToVoices);
-  const [showVoices, setShowVoices] = useState(returnTo !== null);
-  // Spent on this mount: a later open of Settings starts on this panel again.
-  useEffect(() => {
-    returnToVoices = null;
-  }, []);
+  const [showVoices, setShowVoices] = useState(false);
   const [voiceLibrary, setVoiceLibrary] = useState<VoiceLibrary | null>(null);
   const [defaultVoiceName, setDefaultVoiceName] = useState<string | null>(null);
   const { getBookData } = useBookDataStore();
@@ -86,6 +75,23 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     settings.globalReadSettings.customTtsHighlightColors || [],
   );
 
+  const [rate, setRate] = useState(viewSettings.ttsRate ?? 1);
+  const [pitch, setPitch] = useState(() => speechPreference('pitch'));
+  const [ahead, setAhead] = useState(() => speechPreference('lookahead'));
+  const [size, setSize] = useState<number | null>(null);
+  const breakpoint = bookKey ? getTTSBreakpoint(bookKey.split('-')[0]!) : null;
+  const measure = async () => {
+    if (!appService?.readDirectory) return;
+    try {
+      const files = await appService.readDirectory('tts-cache', 'Cache');
+      setSize(files.reduce((n, f) => n + f.size, 0));
+    } catch {
+      setSize(null);
+    }
+  };
+  useEffect(() => {
+    void measure();
+  }, [appService]);
   const [ttsCacheConfig, setTtsCacheConfigState] = useState(getTTSCacheConfig());
 
   const updateTTSCacheConfig = (config: typeof ttsCacheConfig) => {
@@ -157,15 +163,20 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   // Every engine's voices, for the Voices page and to name the default here.
   useEffect(() => {
     let current = true;
-    loadVoiceLibrary({
+    if (showCustomServices) return;
+    const loading = loadVoiceLibrary({
       appService,
       customServices: getEnabledCustomTTSServices,
-      customAllowed: hasPremium,
-    }).then((library) => current && setVoiceLibrary(library));
+    });
+    loading
+      .then((library) => {
+        if (current) setVoiceLibrary(library);
+      })
+      .catch((error) => console.warn('TTS voices unavailable', error));
     return () => {
       current = false;
     };
-  }, [appService, hasPremium]);
+  }, [appService, showCustomServices]);
 
   const refreshDefaultVoiceName = async () => {
     const chosen = TTSUtils.getDefaultVoice(voiceLang);
@@ -182,14 +193,7 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voiceLibrary, voiceLang]);
 
-  // Custom TTS services are premium: everyone else is routed to the plans page
-  // (or sign-in) instead of the sub-page.
-  const handleOpenCustomServices = () => {
-    if (hasPremium) setShowCustomServices(true);
-    else if (user) navigateToProfile(router);
-    else navigateToLogin(router);
-  };
-
+  const handleOpenCustomServices = () => setShowCustomServices(true);
   const handleTTSStyleChange = (style: TTSHighlightStyle) => {
     setTtsHighlightStyle(style);
     saveViewSettings(envConfig, bookKey, 'ttsHighlightOptions', {
@@ -238,15 +242,9 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
           lang={voiceLang}
           bookKey={bookKey || null}
           onBack={() => {
-            // The restored visit is over: the next one starts on every engine.
-            setReturnTo(null);
             setShowVoices(false);
           }}
           onDefaultChange={refreshDefaultVoiceName}
-          initialSection={returnTo ?? ''}
-          onLeave={(section) => {
-            returnToVoices = section;
-          }}
         />
       </div>
     );
@@ -271,8 +269,7 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
         />
         <NavigationRow
           title={_('Custom TTS Services')}
-          status={_('Use your own OpenAI-compatible speech service')}
-          badge={hasPremium ? undefined : _('Premium')}
+          status={_('OpenAI, Azure, ElevenLabs, Fish Audio, Kokoro, Piper')}
           onClick={handleOpenCustomServices}
           data-setting-id='settings.tts.customServices'
         />
@@ -330,7 +327,82 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
         </SettingsRow>
       </BoxedList>
 
+      <BoxedList title={_('Playback')}>
+        {breakpoint && (
+          <SettingsRow
+            label={_('Resume from Last Breakpoint')}
+            description={breakpoint.textSnippet}
+          >
+            <span>{breakpoint.rate}×</span>
+          </SettingsRow>
+        )}
+        {(
+          [
+            ['Speed', rate, 2.5],
+            ['Pitch', pitch, 2],
+          ] as const
+        ).map(([label, value, max]) => (
+          <SettingsRow key={label} label={_(label)}>
+            <input
+              aria-label={_(label)}
+              type='range'
+              className='range range-xs w-28'
+              min='.5'
+              max={max}
+              step='.1'
+              value={value}
+              onChange={(e) => {
+                const v = +e.target.value;
+                if (label === 'Speed') {
+                  setRate(v);
+                  saveViewSettings(envConfig, bookKey, 'ttsRate', v);
+                } else setPitch(speechPreference('pitch', v));
+              }}
+            />
+            <span className='ms-2'>{value}×</span>
+          </SettingsRow>
+        ))}
+        <SettingsSwitchRow
+          label={_('Look-ahead pre-synthesis')}
+          checked={ahead > 0}
+          onChange={() => setAhead(speechPreference('lookahead', ahead ? 0 : 3))}
+        />
+        {!!ahead && (
+          <SettingsRow label={_('Look-ahead segments')}>
+            <SettingsSelect
+              ariaLabel={_('Look-ahead segments')}
+              value={String(ahead)}
+              options={Array.from({ length: 8 }, (_, i) => ({
+                label: String(i + 1),
+                value: String(i + 1),
+              }))}
+              onChange={(e) => setAhead(speechPreference('lookahead', +e.target.value))}
+            />
+          </SettingsRow>
+        )}
+      </BoxedList>
       <BoxedList title={_('Audio Cache')} data-setting-id='settings.tts.audioCache'>
+        {size !== null && appService && (
+          <SettingsRow
+            label={(size / 1048576).toFixed(1) + ' MB'}
+            description={_('Keeps downloads and recently used books.')}
+          >
+            <button
+              type='button'
+              className='btn btn-sm'
+              onClick={async () => {
+                await sweepTTSCaches(
+                  appService,
+                  ttsSessionManager.getActiveSession()?.bookHash ?? '',
+                  0,
+                );
+                await measure();
+              }}
+            >
+              {_('Clear Cache')}
+            </button>
+          </SettingsRow>
+        )}
         <SettingsSwitchRow
           label={_('Cache Synthesized Audio')}
           description={_('Reuse generated speech across sessions without refetching')}

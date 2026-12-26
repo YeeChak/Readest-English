@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/hooks/useResponsiveSize', () => ({
@@ -12,10 +12,14 @@ vi.mock('@/hooks/useKeyDownActions', () => ({
 import Popup from '@/components/Popup';
 
 describe('Popup capture state', () => {
+  let measure: ResizeObserverCallback;
   beforeAll(() => {
     vi.stubGlobal(
       'ResizeObserver',
       class {
+        constructor(callback: ResizeObserverCallback) {
+          measure = callback;
+        }
         observe() {}
         unobserve() {}
         disconnect() {}
@@ -25,6 +29,58 @@ describe('Popup capture state', () => {
 
   afterEach(cleanup);
   afterAll(() => vi.unstubAllGlobals());
+
+  it('returns to the word when a growing popup shrinks to its original height', () => {
+    const { container } = render(
+      <Popup
+        width={240}
+        minHeight={120}
+        position={{ point: { x: 20, y: 300 }, dir: 'up' }}
+        trianglePosition={{ point: { x: 140, y: 420 }, dir: 'up' }}
+      >
+        Translation
+      </Popup>,
+    );
+    const popup = container.querySelector<HTMLElement>('.popup-container')!;
+    for (const height of [250, 120]) {
+      act(() =>
+        measure([{ contentRect: { height } } as ResizeObserverEntry], {} as ResizeObserver),
+      );
+      expect(popup.style.top).toBe(`${420 - height}px`);
+    }
+  });
+
+  it('does not subscribe closed, detached or fixed-height panels to resize updates', () => {
+    const observe = vi.spyOn(ResizeObserver.prototype, 'observe');
+    try {
+      const props = {
+        width: 280,
+        position: { point: { x: 20, y: 120 }, dir: 'up' as const },
+        trianglePosition: { point: { x: 100, y: 400 }, dir: 'up' as const },
+      };
+      const { container, rerender } = render(
+        <Popup {...props} isOpen={false}>
+          Note
+        </Popup>,
+      );
+      rerender(
+        <Popup {...props} trianglePosition={undefined}>
+          Detached
+        </Popup>,
+      );
+      rerender(
+        <Popup {...props} height={180}>
+          Tools
+        </Popup>,
+      );
+      expect(observe).not.toHaveBeenCalled();
+      expect(container.querySelector<HTMLElement>('.popup-container')!.style.top).toBe('220px');
+      rerender(<Popup {...props}>Translation</Popup>);
+      expect(observe).toHaveBeenCalledOnce();
+    } finally {
+      observe.mockRestore();
+    }
+  });
 
   it('marks only an open popup as capture-blocking', () => {
     const { container, rerender } = render(

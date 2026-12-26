@@ -57,7 +57,7 @@ export const getCarMediaLibraryBooks = (
         // from the cloud carries `undefined`, not `null`. Testing `!== null`
         // admits every one of them and the car offers books with no bytes on
         // this device; match the truthiness test used everywhere else.
-        (!!book.downloadedAt || !!book.filePath || !!book.url || book.format === 'ABS'),
+        (!!book.downloadedAt || !!book.filePath || !!book.url),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_CAR_MEDIA_BOOKS)

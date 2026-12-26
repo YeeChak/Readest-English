@@ -28,10 +28,6 @@ vi.mock('@/utils/settingsSync', () => ({
   broadcastGlobalSettings: vi.fn(),
 }));
 
-vi.mock('@/services/sync/replicaSettingsSync', () => ({
-  publishConnectionForget: vi.fn(async () => {}),
-}));
-
 // A Connect whose server never answers, to hold it pending.
 vi.mock('@/services/sync/providers/webdav/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/sync/providers/webdav/client')>()),
@@ -41,7 +37,6 @@ vi.mock('@/services/sync/providers/s3/S3Provider', () => ({
   createS3Provider: () => ({ list: () => new Promise(() => {}) }),
 }));
 
-import { publishConnectionForget } from '@/services/sync/replicaSettingsSync';
 import WebDAVForm from '@/components/settings/integrations/WebDAVForm';
 import S3Form from '@/components/settings/integrations/S3Form';
 
@@ -152,7 +147,13 @@ describe.each(forms)('$kind connect form: Forget (#7799)', ({
   });
 
   test('Connect is disabled while a Forget is running', async () => {
-    vi.mocked(publishConnectionForget).mockImplementationOnce(() => new Promise(() => {}));
+    let finish!: () => void;
+    saveSettings.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
     setConnection(kind, saved);
     render(<Form />);
 
@@ -160,7 +161,7 @@ describe.each(forms)('$kind connect form: Forget (#7799)', ({
     await waitFor(() => {
       expect(useSettingsStore.getState().settings[kind]).toMatchObject(forgotten);
     });
-    // Another server typed in before the Forget's upload finished.
+    // Another server typed in before the local save finished.
     for (const id of Object.keys(inputs)) {
       fireEvent.change(document.getElementById(id)!, {
         target: { value: 'https://x.example.com' },
@@ -168,6 +169,7 @@ describe.each(forms)('$kind connect form: Forget (#7799)', ({
     }
 
     expect(screen.getByRole('button', { name: 'Connect' })).toHaveProperty('disabled', true);
+    await act(async () => finish());
   });
 
   test('no Forget when nothing is saved', () => {

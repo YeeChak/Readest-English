@@ -10,11 +10,9 @@ export type AnnotationToolType =
   | 'systemdictionary'
   | 'vocabulary'
   | 'translate'
+  | 'syntax'
   | 'tts'
-  | 'proofread'
-  | 'share'
-  | 'shareqr'
-  | 'quotecard';
+  | 'share';
 
 // A toolbar entry: a tool, or a separator that groups the tools around it.
 export type AnnotationToolbarItem = AnnotationToolType | 'separator';

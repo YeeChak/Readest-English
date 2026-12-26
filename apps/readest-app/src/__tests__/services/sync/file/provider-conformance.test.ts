@@ -9,7 +9,7 @@ import { runSemanticContract } from './providerSemanticContract';
 /**
  * Contract every {@link FileSyncProvider} must satisfy, exercised here against
  * {@link createWebDAVProvider} over a `fetch` mock. When a second backend
- * (Drive, Dropbox, …) arrives, lift this into a shared helper and pass a
+ * (Drive, OneDrive, …) arrives, lift this into a shared helper and pass a
  * factory that builds the new provider over whatever transport it stubs.
  */
 const runProviderConformance = (

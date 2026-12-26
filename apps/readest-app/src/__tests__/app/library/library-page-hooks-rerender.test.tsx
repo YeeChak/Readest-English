@@ -4,7 +4,6 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import type { Book } from '@/types/book';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useTransferStore } from '@/store/transferStore';
-import { useBooksSync } from '@/app/library/hooks/useBooksSync';
 import { useOPDSSubscriptions } from '@/hooks/useOPDSSubscriptions';
 import { useTransferManager } from '@/hooks/useTransferQueue';
 
@@ -19,7 +18,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => mocks.env }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => mocks.translate }));
-vi.mock('@/hooks/useSync', () => ({ useSync: () => mocks.sync }));
 
 const books: Book[] = Array.from({ length: 8 }, (_, index) => ({
   hash: `${index}`,
@@ -42,7 +40,6 @@ describe('library page hooks during background work (#8489)', () => {
     let renders = 0;
     renderHook(() => {
       renders += 1;
-      useBooksSync();
       useOPDSSubscriptions();
     });
     const before = renders;

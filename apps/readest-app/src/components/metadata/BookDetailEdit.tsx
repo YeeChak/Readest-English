@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { MdEdit, MdDelete, MdLock, MdLockOpen, MdOutlineSearch } from 'react-icons/md';
 
 import { Book } from '@/types/book';
@@ -12,7 +12,6 @@ import { FormField } from './FormField';
 import BookCover from '@/components/BookCover';
 import CoverSearchDialog from './CoverSearchDialog';
 import BoxedList from '@/components/settings/primitives/BoxedList';
-import { browserFetch } from '@/services/webBrowser/browserFetch';
 import { useDefaultBookshelfCovers } from '@/hooks/useDefaultBookshelfCovers';
 
 interface BookDetailEditProps {
@@ -74,38 +73,6 @@ const BookDetailEdit: React.FC<BookDetailEditProps> = ({
   const coverImageUrl = metadata.coverImageUrl || null;
   const [newCoverImageUrl, setNewCoverImageUrl] = useState<string | null>(coverImageUrl);
   const [coverSearchOpen, setCoverSearchOpen] = useState(false);
-  const searchBlobUrl = useRef<string | null>(null);
-
-  const handleSearchImage = async (url: string, pageUrl?: string) => {
-    if (isCoverLocked || !appService) return;
-    const response =
-      appService.appPlatform === 'tauri'
-        ? await browserFetch(url, pageUrl ? { headers: { Referer: pageUrl } } : undefined)
-        : await fetch(url);
-    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) {
-      throw new Error('Could not load image');
-    }
-    const blob = await response.blob();
-    if (appService.appPlatform === 'tauri') {
-      const filename = `cover-search-${crypto.randomUUID()}`;
-      await appService.writeFile(filename, 'Cache', await blob.arrayBuffer());
-      const filePath = await appService.resolveFilePath(filename, 'Cache');
-      const imageUrl = await appService.getImageURL(filePath);
-      onFieldChange('coverImageBlobUrl', undefined);
-      onFieldChange('coverImageFile', filePath);
-      onFieldChange('coverImageUrl', imageUrl);
-      setNewCoverImageUrl(imageUrl);
-    } else {
-      if (searchBlobUrl.current) URL.revokeObjectURL(searchBlobUrl.current);
-      const blobUrl = URL.createObjectURL(blob);
-      searchBlobUrl.current = blobUrl;
-      onFieldChange('coverImageFile', undefined);
-      onFieldChange('coverImageUrl', blobUrl);
-      onFieldChange('coverImageBlobUrl', blobUrl);
-      setNewCoverImageUrl(blobUrl);
-    }
-  };
-
   const titleAuthorFields = [
     {
       field: 'title',
@@ -234,7 +201,6 @@ const BookDetailEdit: React.FC<BookDetailEditProps> = ({
         <CoverSearchDialog
           title={formatTitle(metadata.title)}
           author={formatAuthors(metadata.author)}
-          onSelect={handleSearchImage}
           onClose={() => setCoverSearchOpen(false)}
         />
       )}

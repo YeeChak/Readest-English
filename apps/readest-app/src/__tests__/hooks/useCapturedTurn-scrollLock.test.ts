@@ -188,6 +188,7 @@ import {
   beginLayeredTurnTouch,
   cancelLayeredTurnTouch,
   endLayeredTurnTouch,
+  reserveTouchForWord,
 } from '@/app/reader/utils/iframeEventHandlers';
 import { eventDispatcher } from '@/utils/event';
 
@@ -277,7 +278,7 @@ afterEach(() => {
 });
 
 describe('useCapturedTurn scroll-lock gate', () => {
-  test('invalidates native sheets when fonts settle without a relocation', async () => {
+  test('keeps sheets on an unchanged preload but drops them on layout or font changes', async () => {
     vi.resetModules();
     const { useCapturedTurn: useFreshCapturedTurn } = await import(
       '@/app/reader/hooks/useCapturedTurn'
@@ -290,6 +291,15 @@ describe('useCapturedTurn scroll-lock gate', () => {
     const invalidate = vi.spyOn(NativePageTurn.prototype, 'invalidateNativePages');
     const { unmount } = renderHook(() => useFreshCapturedTurn('book-1', { current: makeView() }));
     try {
+      invalidate.mockClear();
+      act(() => {
+        h.renderer.dispatchEvent(
+          new CustomEvent('stabilized', { detail: { preloadUnchanged: true } }),
+        );
+      });
+      expect(invalidate).not.toHaveBeenCalled();
+      act(() => h.renderer.dispatchEvent(new Event('stabilized')));
+      expect(invalidate).toHaveBeenCalledOnce();
       invalidate.mockClear();
       act(() => fonts.dispatchEvent(new Event('loadingdone')));
       expect(invalidate).toHaveBeenCalledOnce();
@@ -1365,6 +1375,25 @@ describe('useCapturedTurn scroll-lock gate', () => {
     expect(h.controller.moveDrag).toHaveBeenLastCalledWith(30 / 300, 0.5);
   });
 
+  test('releases a claimed drag and scroll lock when hidden without a touchend', () => {
+    h.viewSettings.pageTurnStyle = 'curl';
+    const remove = vi.spyOn(h.renderer, 'removeAttribute');
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+    dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 150));
+    expect(dispatchTouchInterceptors('book-1', detail('move', -90, 0, 16, 150))).toBe(true);
+    h.renderer.scrollLocked = true;
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    hidden.mockRestore();
+    expect(h.renderer.scrollLocked).toBe(false);
+    expect(remove).toHaveBeenCalledWith('captured-turn-programmatic');
+    expect(h.controller.endDrag).toHaveBeenCalledExactlyOnceWith(false);
+    expect(dispatchTouchInterceptors('book-1', detail('end', -90, 0, 50, 150))).toBe(false);
+    dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 150));
+    expect(dispatchTouchInterceptors('book-1', detail('move', -90, 0, 16, 150))).toBe(true);
+    expect(h.controller.beginDrag).toHaveBeenCalledTimes(2);
+  });
+
   test('keeps a short Slide flick visually flat at claim but uses its full release intent', () => {
     h.viewSettings.pageTurnStyle = 'slide';
     const cell = document.createElement('div');
@@ -1737,6 +1766,24 @@ describe('useCapturedTurn scroll-lock gate', () => {
   // non-collapsed selection (#onTouchMove); the captured slide/curl
   // interceptor must honor the same gate or it turns the page mid-selection
   // (iOS 18.7, where slide/curl always take the captured path).
+  test('a held word keeps its first small movements until the next touch', () => {
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+    beginLayeredTurnTouch('book-1');
+    dispatchTouchInterceptors('book-1', detail('start'));
+    reserveTouchForWord('book-1');
+    for (const dx of [-3, -6, -60]) {
+      expect(dispatchTouchInterceptors('book-1', detail('move', dx, 0))).toBe(false);
+    }
+    expect(h.controller.beginDrag).not.toHaveBeenCalled();
+    endLayeredTurnTouch('book-1');
+    dispatchTouchInterceptors('book-1', detail('end', -60, 0));
+    beginLayeredTurnTouch('book-1');
+    dispatchTouchInterceptors('book-1', detail('start'));
+    expect(dispatchTouchInterceptors('book-1', detail('move', -60, 0))).toBe(true);
+    expect(h.controller.beginDrag).toHaveBeenCalledOnce();
+    cancelLayeredTurnTouch('book-1');
+  });
+
   test('an active text selection leaves the swipe to the selection', () => {
     renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
 

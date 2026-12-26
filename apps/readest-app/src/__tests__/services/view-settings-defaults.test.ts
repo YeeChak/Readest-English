@@ -27,7 +27,6 @@ describe('view settings defaults', () => {
 
   it.each([
     'PDF',
-    'CBZ',
   ] as const)('inherits the chosen spread for a new %s and keeps book overrides', async (format) => {
     const fs = {
       exists: async () => true,

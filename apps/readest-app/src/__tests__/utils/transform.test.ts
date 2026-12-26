@@ -9,90 +9,7 @@ import {
   transformBookFromDB,
 } from '@/utils/transform';
 import { BookConfig, BookNote, Book } from '@/types/book';
-import { DBBookConfig, DBBookNote } from '@/types/records';
-
-describe('transformBookNoteToDB with handwriting', () => {
-  const ink: BookNote = {
-    bookHash: 'abc123',
-    id: 'ink-1',
-    type: 'ink',
-    cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:5)',
-    text: 'marked words',
-    note: '',
-    ink: [
-      {
-        id: 's1',
-        color: '#facc15',
-        width: 0.03,
-        tool: 'marker',
-        anchor: 'epubcfi(/6/4!/4/2,/1:0,/1:5)',
-        shape: 'flow',
-        points: [
-          [0.1, 0.5, 0.42],
-          [0.9, 0.5],
-        ],
-      },
-    ],
-    createdAt: 1700000000000,
-    updatedAt: 1700000001000,
-  };
-
-  it('carries the strokes in the ink column, both ways', () => {
-    const db = transformBookNoteToDB(ink, 'user1');
-    expect(db.ink).toEqual(ink.ink);
-    expect(transformBookNoteFromDB(db).ink).toEqual(ink.ink);
-  });
-
-  it('leaves the ink column alone for other notes', () => {
-    const db = transformBookNoteToDB({ ...ink, type: 'annotation', ink: undefined }, 'user1');
-    // An absent key is not sent, so an upsert never clears stored strokes.
-    expect('ink' in JSON.parse(JSON.stringify(db))).toBe(false);
-    expect(transformBookNoteFromDB({ ...db, ink: null }).ink).toBeUndefined();
-  });
-
-  it('pulls a row without strokes without a key that would wipe local strokes', () => {
-    // A server whose database predates the column returns no ink; merging the
-    // pulled note over the local one must keep the local strokes.
-    const { ink: _ink, ...row } = transformBookNoteToDB(ink, 'user1');
-    const pulled = transformBookNoteFromDB(row);
-    expect('ink' in pulled).toBe(false);
-    expect({ ...ink, ...pulled }.ink).toEqual(ink.ink);
-  });
-});
-
-describe('transformBookNoteToDB with a CrossPoint anchor', () => {
-  const highlight: BookNote = {
-    bookHash: 'abc123',
-    id: 'k3j9x0a',
-    type: 'annotation',
-    cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:5)',
-    text: 'words',
-    note: '',
-    crosspoint: { spine: 1, start_offset: 10, end_offset: 15, pages: 19 },
-    createdAt: 1700000000000,
-    updatedAt: 1700000001000,
-  };
-
-  it('carries the anchor in the crosspoint column, both ways', () => {
-    const db = transformBookNoteToDB(highlight, 'user1');
-    expect(db.crosspoint).toEqual(highlight.crosspoint);
-    expect(transformBookNoteFromDB(db).crosspoint).toEqual(highlight.crosspoint);
-  });
-
-  it('never sends or pulls a key that would clear an anchor', () => {
-    const db = transformBookNoteToDB({ ...highlight, crosspoint: undefined }, 'user1');
-    expect('crosspoint' in JSON.parse(JSON.stringify(db))).toBe(false);
-    const pulled = transformBookNoteFromDB({ ...db, crosspoint: null });
-    expect('crosspoint' in pulled).toBe(false);
-    expect({ ...highlight, ...pulled }.crosspoint).toEqual(highlight.crosspoint);
-  });
-
-  it('sends anchors cleared by a moved range as null, so the server forgets them', () => {
-    const moved = { ...highlight, xpointer0: null, xpointer1: null, crosspoint: null };
-    const db = JSON.parse(JSON.stringify(transformBookNoteToDB(moved, 'user1')));
-    expect(db).toMatchObject({ xpointer0: null, xpointer1: null, crosspoint: null });
-  });
-});
+import { DBBookNote } from '@/types/records';
 
 describe('transformBookNoteToDB with xpointer fields', () => {
   it('round-trips the reserved Notebook type and Markdown content', () => {
@@ -333,67 +250,10 @@ describe('transformBookNote with global flag', () => {
     expect(legacyDb.global).toBeUndefined();
     // The destructure-spread inside transformBookNoteToDB assigns
     // global=undefined as an own property, but JSON.stringify drops keys
-    // whose value is undefined. So the wire payload sent to Supabase has
     // no `global` column, and the server-side merge preserves whatever is
     // already stored — which is exactly what we want for legacy clients.
     expect(Object.hasOwn(legacyDb, 'global')).toBe(true);
     expect(JSON.parse(JSON.stringify(legacyDb))).not.toHaveProperty('global');
-  });
-});
-
-describe('transformBookConfigToDB / transformBookConfigFromDB rsvpPosition', () => {
-  const baseConfig: BookConfig = {
-    bookHash: 'hash1',
-    updatedAt: 1700000000000,
-  };
-
-  it('serializes rsvpPosition to JSON string in DB record', () => {
-    const config: BookConfig = {
-      ...baseConfig,
-      rsvpPosition: { cfi: 'epubcfi(/6/4!/4/2/1:0)', wordText: 'hello' },
-    };
-    const db = transformBookConfigToDB(config, 'user1');
-    expect(db.rsvp_position).toBe(
-      JSON.stringify({ cfi: 'epubcfi(/6/4!/4/2/1:0)', wordText: 'hello' }),
-    );
-  });
-
-  it('omits rsvp_position when rsvpPosition is undefined', () => {
-    const db = transformBookConfigToDB(baseConfig, 'user1');
-    expect(db.rsvp_position).toBeUndefined();
-  });
-
-  it('deserializes rsvp_position from DB record', () => {
-    const dbConfig: DBBookConfig = {
-      user_id: 'user1',
-      book_hash: 'hash1',
-      rsvp_position: JSON.stringify({ cfi: 'epubcfi(/6/4!/4/2/1:0)', wordText: 'hello' }),
-      updated_at: '2023-11-14T22:13:20.000Z',
-    };
-    const config = transformBookConfigFromDB(dbConfig);
-    expect(config.rsvpPosition).toEqual({ cfi: 'epubcfi(/6/4!/4/2/1:0)', wordText: 'hello' });
-  });
-
-  it('leaves rsvpPosition undefined when rsvp_position is absent from DB', () => {
-    const dbConfig: DBBookConfig = {
-      user_id: 'user1',
-      book_hash: 'hash1',
-      updated_at: '2023-11-14T22:13:20.000Z',
-    };
-    const config = transformBookConfigFromDB(dbConfig);
-    expect(config.rsvpPosition).toBeUndefined();
-  });
-
-  it('round-trips rsvpPosition through DB transform', () => {
-    const config: BookConfig = {
-      ...baseConfig,
-      rsvpPosition: { cfi: 'epubcfi(/6/8!/4/2/3:5)', wordText: 'world' },
-    };
-    const db = transformBookConfigToDB(config, 'user1');
-    // Simulate what DB returns (updated_at as ISO string)
-    const dbRecord: DBBookConfig = { ...db, updated_at: new Date(config.updatedAt).toISOString() };
-    const restored = transformBookConfigFromDB(dbRecord);
-    expect(restored.rsvpPosition).toEqual(config.rsvpPosition);
   });
 });
 

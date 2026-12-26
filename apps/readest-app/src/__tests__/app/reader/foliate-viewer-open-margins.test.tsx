@@ -8,6 +8,8 @@ const { readerState, openGate, bookDataState, attrs, viewSettings } = vi.hoisted
     writingMode: 'auto',
     showHeader: true,
     vertical: false,
+    maxColumnCount: 2,
+    maxInlineSize: 720,
     compactMarginTopPx: 16,
     compactMarginBottomPx: 16,
   };
@@ -35,7 +37,10 @@ vi.mock('@/store/bookDataStore', () => ({
 }));
 vi.mock('@/store/parallelViewStore', () => ({ useParallelViewStore: () => () => [] }));
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: Object.assign(() => ({ settings: {} }), { getState: () => ({ settings: {} }) }),
+  useSettingsStore: Object.assign(
+    (select: (state: unknown) => unknown) => select({ settings: {} }),
+    { getState: () => ({ settings: {} }) },
+  ),
 }));
 vi.mock('@/store/themeStore', () => {
   const state = { isIPhoneDuo: false, duoFold: null, safeAreaInsets: null };
@@ -44,7 +49,8 @@ vi.mock('@/store/themeStore', () => {
   return { useThemeStore: Object.assign(useThemeStore, { getState: () => state }) };
 });
 vi.mock('@/store/customFontStore', () => ({
-  useCustomFontStore: () => ({ getLoadedFonts: () => [], getAvailableFonts: () => [] }),
+  useCustomFontStore: (select: (state: unknown) => unknown) =>
+    select({ getLoadedFonts: () => [], getAvailableFonts: () => [] }),
 }));
 vi.mock('@/context/EnvContext', () => ({ useEnv: () => ({}) }));
 vi.mock('next/navigation', () => ({ useSearchParams: () => null }));
@@ -67,6 +73,7 @@ vi.mock('@/types/view', () => ({
         {
           setAttribute: (name: string, value: unknown) => attrs.set(name, String(value)),
           getAttribute: (name: string) => attrs.get(name) ?? null,
+          getContents: () => [],
           removeAttribute: (name: string) => attrs.delete(name),
         },
         {
@@ -93,7 +100,6 @@ vi.mock('@/app/reader/hooks/useAutoScrollSpeedGesture', () => ({
 vi.mock('@/app/reader/hooks/useMiddleClickAutoscroll', () => ({
   useMiddleClickAutoscroll: () => null,
 }));
-vi.mock('@/app/reader/hooks/useKOSync', () => ({ useKOSync: () => ({}) }));
 vi.mock('@/app/reader/hooks/useIframeEvents', () => ({
   useMouseEvent: () => ({}),
   useTouchEvent: () => ({}),
@@ -106,7 +112,6 @@ vi.mock('@/app/reader/hooks/useCapturedTurn', () => ({
 }));
 vi.mock('@/app/reader/hooks/usePagination', () => ({ usePagination: () => ({}) }));
 vi.mock('@/app/reader/hooks/useProgressSync', () => ({ useProgressSync: () => {} }));
-vi.mock('@/app/reader/hooks/useABSProgressSync', () => ({ useABSProgressSync: () => {} }));
 vi.mock('@/app/reader/hooks/useProgressAutoSave', () => ({ useProgressAutoSave: () => {} }));
 vi.mock('@/app/reader/hooks/useAutoSaveBookCover', () => ({ useBookCoverAutoSave: () => {} }));
 vi.mock('@/app/reader/hooks/useFileSync', () => ({ useFileSync: () => {} }));
@@ -117,9 +122,6 @@ vi.mock('@/hooks/useBackgroundTexture', () => ({
 vi.mock('@/hooks/useAutoFocus', () => ({ useAutoFocus: () => {} }));
 vi.mock('@/hooks/useEinkMode', () => ({ useEinkMode: () => ({ applyEinkMode: () => {} }) }));
 vi.mock('@/hooks/useUICSS', () => ({ useUICSS: () => {} }));
-vi.mock('@/hooks/useDiscordPresence', () => ({ useDiscordPresence: () => {} }));
-vi.mock('@/app/reader/hooks/bookOrbitProgressProvider', () => ({ bookOrbitProgressProvider: {} }));
-vi.mock('@/app/reader/hooks/grimmoryProgressProvider', () => ({ grimmoryProgressProvider: {} }));
 vi.mock('@/app/reader/components/paragraph', () => ({ ParagraphControl: () => null }));
 vi.mock('@/app/reader/components/BrightnessOverlay', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/ImageViewer', () => ({ default: () => null }));
@@ -131,6 +133,8 @@ afterEach(() => {
   viewSettings.compactMarginTopPx = 16;
   viewSettings.compactMarginBottomPx = 16;
   cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const insets = (top: number) => ({ top, right: 0, bottom: 0, left: 0 });
@@ -142,6 +146,48 @@ const props = (contentTop: number, gridTop = 0) =>
     gridInsets: insets(gridTop),
     contentInsets: insets(contentTop),
   }) as unknown as ComponentProps<typeof FoliateViewer>;
+
+it('fits mobile columns to the book pane, including a split that does not resize the window', async () => {
+  attrs.clear();
+  openGate.pending = Promise.resolve();
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15)');
+  vi.stubGlobal('innerWidth', 1179);
+  vi.stubGlobal('innerHeight', 738);
+  let width = 738;
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(() => width);
+  let resize: (() => void) | undefined;
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.localName !== 'foliate-view') return;
+        resize = () =>
+          this.callback(
+            [{ target, contentRect: { width, height: 738 } } as ResizeObserverEntry],
+            this,
+          );
+      }
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  render(<FoliateViewer {...props(0)} />);
+  await waitFor(() => expect(resize).toBeDefined());
+  expect(attrs.get('max-column-count')).toBe('1');
+  const writes = vi.spyOn(attrs, 'set');
+  width = 1179;
+  resize!();
+  expect(attrs.get('max-column-count')).toBe('2');
+  width = 1150;
+  resize!();
+  width = 590;
+  resize!();
+  expect(attrs.get('max-column-count')).toBe('1');
+  expect(writes.mock.calls.filter(([key]) => key === 'max-column-count')).toHaveLength(2);
+  expect(attrs.get('max-inline-size')).toBe('720px');
+  expect(viewSettings.maxColumnCount).toBe(2);
+});
 
 // The book opens while the status bar still shows (iPhone Duo's 82pt top
 // strip in inner portrait) and the reader hides it before the open finishes.

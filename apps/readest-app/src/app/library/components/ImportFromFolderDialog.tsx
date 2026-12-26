@@ -32,7 +32,6 @@ export const DEFAULT_FORMAT_GROUPS: FormatGroup[] = [
   { id: 'pdf', label: 'PDF', exts: ['pdf'] },
   { id: 'mobi', label: 'MOBI/AZW/AZW3', exts: ['mobi', 'azw', 'azw3'] },
   { id: 'fb2', label: 'FB2', exts: ['fb2'] },
-  { id: 'cbz', label: 'CBZ/ZIP', exts: ['cbz', 'zip'] },
   { id: 'txt', label: 'TXT/MD', exts: ['txt', 'md', 'textpack'] },
   { id: 'html', label: 'HTML', exts: ['html', 'htm', 'mhtml', 'mht'] },
 ];

@@ -1,6 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
-import { stubTranslation as _ } from '@/utils/misc';
-import { getClipOptions } from '@/services/send/clipOptions';
+import { isTauriAppPlatform } from '@/services/environment';
+import {
+  isLikelyBotBlock,
+  isTransientUpstreamError,
+  pageNavigateHeaders,
+} from '@/services/epubConversion/httpHeaders';
+import { ConversionError } from '@/services/epubConversion/types';
 import { isBlockedHost } from '@/utils/network';
 import type { FetchedPage } from './novelImport';
 
@@ -20,48 +24,104 @@ export function assertNovelUrlAllowed(value: string): void {
   }
 }
 
-// Mobile can present only one capture controller at a time. Keep fallback
-// rendering serialized while ordinary HTTP chapter requests stay concurrent.
-let pending: Promise<unknown> = Promise.resolve();
+/**
+ * The number of leading bytes scanned for a `<meta>` charset declaration.
+ * Matches the prescan window browsers use for the same purpose.
+ */
+const CHARSET_SNIFF_BYTES = 1024;
 
-export function renderNovelPage(
-  url: string,
-  signal?: AbortSignal,
-  translate: (key: string) => string = (key) => key,
-): Promise<FetchedPage> {
-  const result = pending.then(async () => {
-    signal?.throwIfAborted();
-    assertNovelUrlAllowed(url);
-    let html: string;
-    try {
-      html = await invoke<string>('clip_url', {
-        url,
-        options: {
-          ...getClipOptions(translate),
-          backgroundCapture: true,
-          windowTitle: translate(_('Import Web Novel')),
-          overlayTitle: translate(_('Import Web Novel')),
-          loadingStatus: translate(_('Loading chapter…')),
-        },
-      });
-    } catch (error) {
-      if (error === 'Capture cancelled') throw new DOMException('Capture cancelled', 'AbortError');
-      throw error;
+/** `charset=` out of a `Content-Type` value, quoted or bare. */
+const charsetOf = (contentType: string | null | undefined): string | null =>
+  contentType?.match(/charset\s*=\s*['"]?([^'";,\s]+)/i)?.[1] ?? null;
+
+const decoderFor = (label: string | null): TextDecoder | null => {
+  if (!label) return null;
+  try {
+    return new TextDecoder(label, { ignoreBOM: false });
+  } catch {
+    // An unregistered label ("x-nonsense", a typo) — treat it as undeclared.
+    return null;
+  }
+};
+
+/**
+ * `<meta charset=…>` or `<meta http-equiv=content-type content="…charset=…">`
+ * from the head of the document. The window is parsed rather than pattern
+ * matched, so a declaration sitting in a comment or a script string cannot be
+ * mistaken for a real one and the parser handles attribute quoting for us.
+ * Decoding it as windows-1252 first is safe: every encoding this matters for
+ * is ASCII-compatible in its markup.
+ */
+const sniffMetaCharset = (bytes: Uint8Array): string | null => {
+  const head = new TextDecoder('windows-1252').decode(bytes.subarray(0, CHARSET_SNIFF_BYTES));
+  const doc = new DOMParser().parseFromString(head, 'text/html');
+  for (const meta of doc.querySelectorAll('meta')) {
+    const declared = /^content-type$/i.test(meta.getAttribute('http-equiv') || '')
+      ? charsetOf(meta.getAttribute('content'))
+      : meta.getAttribute('charset');
+    const charset = declared?.trim();
+    if (charset) return charset;
+  }
+  return null;
+};
+
+/**
+ * Decode a fetched page body the way a browser would.
+ *
+ * `Response.text()` always decodes as UTF-8 regardless of what the page says,
+ * so it turns a legacy-encoded site into mojibake — and Chinese web-novel
+ * sites overwhelmingly still serve GB2312/GBK, usually declaring it only in a
+ * `<meta>` tag because the HTTP `Content-Type` carries no charset. Follow the
+ * sniffing order that gets those pages right: BOM, then the response header,
+ * then the `<meta>` prescan.
+ */
+export function decodeHtmlBody(bytes: Uint8Array, contentType: string | null): string {
+  // A BOM outranks every declaration, and `TextDecoder` strips it for us.
+  const [b0, b1, b2] = bytes;
+  if (b0 === 0xff && b1 === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (b0 === 0xfe && b1 === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  if (b0 === 0xef && b1 === 0xbb && b2 === 0xbf) return new TextDecoder('utf-8').decode(bytes);
+
+  const declared = decoderFor(charsetOf(contentType)) ?? decoderFor(sniffMetaCharset(bytes));
+  if (declared) return declared.decode(bytes);
+
+  // Nothing declared. UTF-8 when the bytes actually are UTF-8; otherwise
+  // GB18030, which decodes every byte sequence and is what an undeclared
+  // legacy page on this part of the web almost always turns out to be.
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('gb18030').decode(bytes);
+  }
+}
+
+export async function renderNovelPage(url: string, signal?: AbortSignal): Promise<FetchedPage> {
+  signal?.throwIfAborted();
+  assertNovelUrlAllowed(url);
+  const fetchPage = isTauriAppPlatform() ? (await import('@tauri-apps/plugin-http')).fetch : fetch;
+  const res = await fetchPage(url, {
+    headers: pageNavigateHeaders(),
+    signal,
+    redirect: 'follow',
+  });
+  if (!res.ok) {
+    if (isTransientUpstreamError(res.status)) {
+      throw new ConversionError(
+        `The site is temporarily unavailable (HTTP ${res.status}). Try again in a moment.`,
+        'fetch_transient',
+      );
     }
-    signal?.throwIfAborted();
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const capturedUrl = doc.documentElement.getAttribute('data-readest-url');
-    const finalUrl = capturedUrl && /^https?:\/\//i.test(capturedUrl) ? capturedUrl : url;
-    return { html, finalUrl };
-  });
-  pending = result.catch(() => {});
-  if (!signal) return result;
-  // Return to the chapter list immediately on cancel. Keep the native render
-  // in the queue until it has cleaned up, so a retry cannot overlap it.
-  return new Promise<FetchedPage>((resolve, reject) => {
-    const abort = () => reject(new DOMException('Capture cancelled', 'AbortError'));
-    signal.addEventListener('abort', abort, { once: true });
-    result.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-    if (signal.aborted) abort();
-  });
+    throw new ConversionError(
+      isLikelyBotBlock(res.status)
+        ? `The site blocked the request (HTTP ${res.status}). Try again later.`
+        : `Could not fetch the page (HTTP ${res.status}).`,
+      'fetch_failed',
+    );
+  }
+  assertNovelUrlAllowed(res.url || url);
+  const body = new Uint8Array(await res.arrayBuffer());
+  return {
+    html: decodeHtmlBody(body, res.headers.get('content-type')),
+    finalUrl: res.url || url,
+  };
 }

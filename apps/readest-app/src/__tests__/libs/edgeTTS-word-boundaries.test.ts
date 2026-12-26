@@ -42,19 +42,13 @@ vi.mock('@/services/environment', () => ({
   isTauriAppPlatform: () => false,
 }));
 
-vi.mock('@/utils/supabase', () => ({
-  supabase: { auth: { getSession: async () => ({ data: { session: null } }) } },
-  createSupabaseClient: () => ({}),
-  createSupabaseAdminClient: () => ({}),
-}));
-
 // Controllable stub for the authenticated HTTPS proxy fetch.
 const httpState = vi.hoisted(() => ({
   headers: {} as Record<string, string>,
   body: new Uint8Array([1, 2, 3]),
 }));
 vi.mock('@/utils/fetch', () => ({
-  fetchWithAuth: vi.fn(
+  fetchChecked: vi.fn(
     async () => new Response(httpState.body, { status: 200, headers: httpState.headers }),
   ),
 }));

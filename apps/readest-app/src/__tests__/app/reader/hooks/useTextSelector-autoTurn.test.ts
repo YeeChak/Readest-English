@@ -60,7 +60,7 @@ import { useTextSelector } from '@/app/reader/hooks/useTextSelector';
 type Handlers = ReturnType<typeof setup>['result'];
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 
-const setup = (contentInsets = ZERO_INSETS) => {
+const setup = (contentInsets = ZERO_INSETS, dismiss = vi.fn()) => {
   const noop = vi.fn();
   return renderHook(() =>
     useTextSelector(
@@ -70,7 +70,7 @@ const setup = (contentInsets = ZERO_INSETS) => {
       noop,
       noop,
       vi.fn(async () => ''),
-      noop,
+      dismiss,
     ),
   );
 };
@@ -244,6 +244,121 @@ describe('useTextSelector auto page-turn on corner dwell (#1354)', () => {
     expect(h.view.next).toHaveBeenCalledTimes(1);
   });
 
+  test.each(['mouse', 'pen'])('%s hover avoids frame layout and selection reads', (pointerType) => {
+    const { result } = setup();
+    const frame = doc.defaultView!.frameElement!;
+    const layout = vi.spyOn(frame, 'getBoundingClientRect');
+    const read = vi.spyOn(doc, 'getSelection');
+    try {
+      for (let i = 0; i < 1000; i++) {
+        result.current.handlePointerMove(doc, 0, {
+          pointerType,
+          buttons: 0,
+          clientX: i,
+          clientY: 650,
+        } as PointerEvent);
+      }
+      expect([layout.mock.calls.length, read.mock.calls.length]).toEqual([0, 0]);
+
+      result.current.handlePointerMove(doc, 0, {
+        pointerType,
+        buttons: 1,
+        clientX: 40,
+        clientY: 50,
+      } as PointerEvent);
+      expect(layout).toHaveBeenCalled();
+    } finally {
+      layout.mockRestore();
+      read.mockRestore();
+    }
+  });
+
+  test('a committed page turn clears a finished drag exactly once, but not a reflow or a selection jump', () => {
+    const dismiss = vi.fn();
+    const { result } = setup(ZERO_INSETS, dismiss);
+    const relocate = (reason: string) =>
+      result.current.handleRendererRelocate(new CustomEvent('relocate', { detail: { reason } }));
+    result.current.isTextSelected.current = true;
+    result.current.handleShowPopup(true);
+    relocate('anchor');
+    relocate('selection');
+    h.viewSettings.scrolled = true;
+    relocate('page');
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(h.view.deselect).not.toHaveBeenCalled();
+    h.viewSettings.scrolled = false;
+    relocate('page');
+    relocate('page');
+    expect(result.current.isTextSelected.current).toBe(false);
+    expect(h.view.deselect).toHaveBeenCalledOnce();
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  test('turning a page during a held mouse drag keeps the active selection', () => {
+    const dismiss = vi.fn();
+    const { result } = setup(ZERO_INSETS, dismiss);
+    result.current.handlePointerDown(doc, 0, { pointerType: 'mouse' } as PointerEvent);
+    result.current.isTextSelected.current = true;
+    result.current.handleRendererRelocate(
+      new CustomEvent('relocate', { detail: { reason: 'page' } }),
+    );
+    expect(result.current.isTextSelected.current).toBe(true);
+    expect(h.view.deselect).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  test('a mouse drag reads long selections once per change and skips moves outside corners', async () => {
+    const { result } = setup();
+    result.current.handlePointerDown(doc, 0, { pointerType: 'mouse' } as PointerEvent);
+    setSelection(true);
+    const text = vi
+      .spyOn(doc.getSelection()!, 'toString')
+      .mockReturnValue('a long line\n'.repeat(300));
+    const move = (x: number, y: number) =>
+      result.current.handlePointerMove(doc, 0, {
+        pointerType: 'mouse',
+        buttons: 1,
+        clientX: x,
+        clientY: y,
+      } as PointerEvent);
+    caretRect = { left: 500, right: 500, top: 495, bottom: 505 };
+    move(100, 500);
+    move(200, 500);
+    result.current.handleSelectionchange(doc, 0);
+    expect(text).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 500; i++) move(200 + i, 500);
+    expect(text).toHaveBeenCalledTimes(1);
+    move(970, 970);
+    expect(text).toHaveBeenCalledTimes(2);
+
+    // The same live Selection can now contain only whitespace.
+    text.mockReturnValue('  ');
+    result.current.handleSelectionchange(doc, 0);
+    expect(text).toHaveBeenCalledTimes(3);
+    await advance();
+    expect(h.view.next).not.toHaveBeenCalled();
+  });
+
+  test('Android dragging checks the current text once per selection change', async () => {
+    h.appService = { isAndroidApp: true, isIOSApp: false, isMobile: true };
+    h.osPlatform = 'android';
+    const { result } = setup();
+    result.current.handleTouchStart();
+    setSelection(true);
+    caretRect = { left: 970, right: 970, top: 965, bottom: 975 };
+    result.current.handleNativeTouchMove(400, 400, doc);
+    result.current.handleNativeTouchMove(500, 500, doc);
+    const text = vi.spyOn(doc.getSelection()!, 'toString');
+    result.current.handleSelectionchange(doc, 0);
+    result.current.handleSelectionchange(doc, 0);
+    expect(text).toHaveBeenCalledTimes(2);
+    // The timer must revalidate the caret even without a new change event.
+    text.mockReturnValue(' ');
+    await advance();
+    expect(text).toHaveBeenCalledTimes(3);
+    expect(h.view.next).not.toHaveBeenCalled();
+  });
+
   test('a mouse only turns the page while a button is held', async () => {
     const { result } = setup();
     pointerMove(result, 500, 500);
@@ -264,6 +379,29 @@ describe('useTextSelector auto page-turn on corner dwell (#1354)', () => {
     } as PointerEvent);
     await advance();
     expect(h.view.next).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    true,
+    false,
+  ])('Android final-word dwell survives only an internal focus change (focused: %s)', async (focused) => {
+    h.appService = { isAndroidApp: true, isIOSApp: false, isMobile: true };
+    h.osPlatform = 'android';
+    const { result } = setup();
+    result.current.handleTouchStart();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(focused);
+    window.dispatchEvent(new Event('blur'));
+    await vi.advanceTimersByTimeAsync(1);
+    const line = document.createTextNode('last word');
+    document.getElementById('gridcell-book-1')!.appendChild(line);
+    currentSel = document.getSelection()!;
+    currentSel.setBaseAndExtent(line, 5, line, 9);
+    caretRect = { left: 600, right: 600, top: 595, bottom: 605 };
+    result.current.handleSelectionchange(doc, 0);
+    result.current.handleNativeTouchMove(600, 600, doc);
+    result.current.handleNativeTouchMove(980, 980, doc);
+    await advance();
+    expect(h.view.next).toHaveBeenCalledTimes(focused ? 1 : 0);
   });
 
   test('pointercancel mid-drag keeps the pending turn (Android scroll takeover)', async () => {

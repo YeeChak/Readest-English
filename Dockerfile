@@ -33,13 +33,9 @@ ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
 RUN corepack prepare pnpm@11.1.1 --activate
 WORKDIR /app
-ARG NEXT_PUBLIC_SUPABASE_URL
-ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_APP_PLATFORM
 ARG NEXT_PUBLIC_API_BASE_URL
-ARG NEXT_PUBLIC_OBJECT_STORAGE_TYPE
-ARG NEXT_PUBLIC_STORAGE_FIXED_QUOTA
-ARG NEXT_PUBLIC_TRANSLATION_FIXED_QUOTA
+ARG NEXT_PUBLIC_SOURCE_URL
 COPY --from=dependencies /app/node_modules /app/node_modules
 COPY --from=dependencies /app/apps/readest-app/node_modules /app/apps/readest-app/node_modules
 COPY --from=dependencies /app/apps/readest-app/public/vendor /app/apps/readest-app/public/vendor
@@ -64,14 +60,6 @@ FROM docker.io/library/node:24-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
-# This image is the self-hosted artifact — web.readest.com runs on
-# Cloudflare/Vercel, never on it — so premium features are unlocked by default
-# rather than left to the operator's compose file. `compose.yaml` passes
-# `SELF_HOSTED: ${SELF_HOSTED:-true}`, but that line only landed in #5996: a
-# compose file copied before it survives every `docker compose pull`, so the
-# container came up gated with nothing on screen to explain why (#6093).
-# An operator running a hosted service that sells plans sets SELF_HOSTED=false.
-ENV SELF_HOSTED=true
 WORKDIR /app
 # Monorepo-rooted standalone tree: server.js + hoisted, traced node_modules.
 COPY --from=build --chown=node:node /app/apps/readest-app/.next/standalone ./

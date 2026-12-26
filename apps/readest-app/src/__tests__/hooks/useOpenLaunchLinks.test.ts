@@ -3,12 +3,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { cleanup, renderHook } from '@testing-library/react';
 
 // Defect B (see the pause-investigation report's "unrelated defects" section):
-// a `readest://book/<abs-hash>` deep link arriving while a regular book's
+// a `readest://book/<audio-hash>` deep link arriving while a regular book's
 // reader is already mounted used to be treated like any other book and
 // dispatched into the reader in place ('open-book-in-reader'), which drives
 // useBooksManager's initViewState down the document-loader path a streaming
-// ABS book has no file for - the reader hangs on the spinner. An audiobook
-// must route to the player instead, the same way a library tap on an ABS
+// OPDSAUDIO book has no file for - the reader hangs on the spinner. An audiobook
+// must route to the player instead, the same way a library tap on an OPDSAUDIO
 // book already does (router.push('/player?id=...')), regardless of whether
 // a reader happens to be mounted underneath.
 const navigateToReaderMock = vi.fn();
@@ -17,7 +17,7 @@ const routerPushMock = vi.fn();
 
 const books: Record<string, { hash: string; format: string }> = {
   epubBook: { hash: 'epubBook', format: 'EPUB' },
-  absBook: { hash: 'absBook', format: 'ABS' },
+  audioBook: { hash: 'audioBook', format: 'OPDSAUDIO' },
 };
 
 const libraryState = {
@@ -114,8 +114,8 @@ describe('useOpenLaunchLinks — audiobook deep link', () => {
   });
 
   it.each([
-    ['a plain book link', () => urlFor('absBook')],
-    ['an annotation link', () => annotationUrlFor('absBook')],
+    ['a plain book link', () => urlFor('audioBook')],
+    ['an annotation link', () => annotationUrlFor('audioBook')],
   ])('routes an audiobook deep link (%s) straight to the player when no reader is mounted', async (_label, url) => {
     window.history.replaceState({}, '', '/library');
 
@@ -123,7 +123,7 @@ describe('useOpenLaunchLinks — audiobook deep link', () => {
     await eventDispatcher.dispatch('app-incoming-url', { urls: [url()] });
     await Promise.resolve();
 
-    expect(routerPushMock).toHaveBeenCalledWith('/player?id=absBook');
+    expect(routerPushMock).toHaveBeenCalledWith('/player?id=audioBook');
     expect(navigateToReaderMock).not.toHaveBeenCalled();
   });
 
@@ -132,14 +132,14 @@ describe('useOpenLaunchLinks — audiobook deep link', () => {
     const { switched, stop } = collectSwitch();
 
     renderHook(() => useOpenLaunchLinks());
-    await eventDispatcher.dispatch('app-incoming-url', { urls: [urlFor('absBook')] });
+    await eventDispatcher.dispatch('app-incoming-url', { urls: [urlFor('audioBook')] });
     await Promise.resolve();
     stop();
 
-    expect(routerPushMock).toHaveBeenCalledWith('/player?id=absBook');
+    expect(routerPushMock).toHaveBeenCalledWith('/player?id=audioBook');
     // Must not take the reader in-place-switch ingress - that drives
     // initViewState down the document-loader path and hangs (no file to load
-    // for a streaming ABS book).
+    // for a streaming OPDSAUDIO book).
     expect(switched).not.toHaveBeenCalled();
     expect(navigateToReaderMock).not.toHaveBeenCalled();
   });

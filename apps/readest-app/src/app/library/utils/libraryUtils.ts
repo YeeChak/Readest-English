@@ -1,4 +1,4 @@
-import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
+import { isFeatureEnabled } from '@/services/features/registry';
 import { Book, BooksGroup, ReadingStatus } from '@/types/book';
 import {
   CalibreGroupByType,
@@ -26,7 +26,7 @@ import type { TranslationFunc } from '@/hooks/useTranslation';
 import { getUserLang, stubTranslation as _ } from '@/utils/misc';
 import { SHOW_UNREAD_STATUS_BADGE, SIZE_PER_LOC, SIZE_PER_TIME_UNIT } from '@/services/constants';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
-import { isAbsOfflineCapable, isAudiobook } from '@/utils/audiobook';
+import { isAudiobook } from '@/utils/audiobook';
 import type { CalibreCustomColumn } from '@/libs/document';
 
 // Only these pick which view is shown; sort, view and search update it in place.
@@ -158,11 +158,14 @@ export const ensureLibraryGroupByType = (
 ): LibraryGroupByType => {
   if (
     value &&
-    (VALID_GROUP_BY_TYPES.includes(value as LibraryGroupByType) || isCalibreGroupBy(value))
+    (VALID_GROUP_BY_TYPES.includes(value as LibraryGroupByType) ||
+      (isFeatureEnabled('calibreMetadata') && isCalibreGroupBy(value)))
   ) {
     return value as LibraryGroupByType;
   }
-  return fallback;
+  return !isFeatureEnabled('calibreMetadata') && fallback && isCalibreGroupBy(fallback)
+    ? LibraryGroupByType.Group
+    : fallback;
 };
 
 /**
@@ -262,41 +265,16 @@ export const selectDownloadableBooks = (
   );
 };
 
-/**
- * The Audiobookshelf audiobooks a bulk Download should keep on the device
- * (#6256): the expanded selection narrowed to the books the per-book
- * "Download for Offline" action applies to and that aren't offline yet.
- */
-export const selectAbsOfflineBooks = (
-  ids: string[],
-  items: (Book | BooksGroup)[],
-  books: Book[],
-): Book[] => {
-  const hashes = new Set(expandBookshelfSelection(ids, items));
-  return books.filter(
-    (book) =>
-      hashes.has(book.hash) &&
-      !book.deletedAt &&
-      isAbsOfflineCapable(book) &&
-      !book.absDownloadedAt,
-  );
-};
-
-/**
- * Whether a bulk "Remove from Device Only" may drop this book's local file
- * (#7318): only when the book stays somewhere else — the cloud, or the
- * Audiobookshelf server for an offline ABS download — so the library keeps a
- * copy to download again.
- */
 export const canRemoveFromDeviceOnly = (book: Book): boolean =>
-  (!!book.downloadedAt && (!!book.uploadedAt || isBookOrbitSyncedBook(book))) ||
-  !!book.absDownloadedAt;
+  !!book.downloadedAt && !!book.uploadedAt;
 
 // Calibre custom column names and values, flattened for searching (#4811).
 const getCalibreColumnsText = (item: Book) =>
-  item.metadata?.calibreColumns
-    ?.map(({ name, value }) => `${name} ${Array.isArray(value) ? value.join(' ') : value}`)
-    .join(' ') ?? '';
+  !isFeatureEnabled('calibreMetadata')
+    ? ''
+    : (item.metadata?.calibreColumns
+        ?.map(({ name, value }) => `${name} ${Array.isArray(value) ? value.join(' ') : value}`)
+        .join(' ') ?? '');
 
 const normalizeValues = (values: string[]): string[] => [
   ...new Set(values.map((value) => value.trim()).filter(Boolean)),
@@ -322,6 +300,7 @@ const getCalibreGroupValues = (book: Book, groupBy: CalibreGroupByType): string[
 export const getCalibreGroupColumns = (
   books: Book[],
 ): { value: CalibreGroupByType; label: string }[] => {
+  if (!isFeatureEnabled('calibreMetadata')) return [];
   const columns = new Map<CalibreGroupByType, string>();
   for (const book of books) {
     if (book.deletedAt) continue;
@@ -379,9 +358,11 @@ const present = (...values: (string | undefined | null)[]): string[] =>
   values.filter((value): value is string => !!value);
 
 const getCalibreColumnValues = (book: Book, label: string): string[] =>
-  (book.metadata?.calibreColumns ?? [])
-    .filter((column) => column.label.toLowerCase() === label)
-    .flatMap(({ value }) => (Array.isArray(value) ? value : [String(value)]));
+  !isFeatureEnabled('calibreMetadata')
+    ? []
+    : (book.metadata?.calibreColumns ?? [])
+        .filter((column) => column.label.toLowerCase() === label)
+        .flatMap(({ value }) => (Array.isArray(value) ? value : [String(value)]));
 
 const readShelfField = (book: Book, id: string): string[] =>
   textList(getBookshelfField(id)?.read(book)).filter(Boolean);
@@ -842,8 +823,7 @@ export const parseAuthors = (
  *
  * Each of several creators, an EPUB's dc:creator (or the OPDS author that
  * replaced it) and a MOBI creator record names one person, so its comma is
- * part of the name ("Le Guin, Ursula Kroeber", #8237). A PDF's Author, a
- * comic's Writer or an Audiobookshelf author is free text that may list several.
+ * part of the name ("Le Guin, Ursula Kroeber", #8237). A PDF author field can list several names.
  */
 export const getBookAuthors = (book: Book): string[] => {
   const creators = book.metadata?.author;
@@ -1320,10 +1300,7 @@ export type BookContextMenuItemId =
   | 'searchGoodreads'
   | 'download'
   | 'upload'
-  | 'share'
   | 'sendNearby'
-  | 'offlineDownload'
-  | 'offlineRemove'
   | 'delete';
 
 /**
@@ -1437,7 +1414,7 @@ export const pickFresherMetadata = (
  */
 export const getBookContextMenuItemIds = (
   book: Book,
-  opts?: { localSend?: boolean; absOffline?: boolean },
+  opts?: { localSend?: boolean },
 ): BookContextMenuItemId[] => {
   const ids: BookContextMenuItemId[] = ['select', 'group'];
   ids.push(book.readingStatus === 'finished' ? 'markUnread' : 'markFinished');
@@ -1451,22 +1428,12 @@ export const getBookContextMenuItemIds = (
     ids.push('clearStatus');
   }
   ids.push('showDetails', 'showInFinder', 'searchGoodreads');
-  // A feed book has no file to move: every transfer action would fail, and the
-  // share dialog uploads before it can hand out a link (issue #5307).
+  // A feed book has no file to transfer (issue #5307).
   if (!isFeedBook(book)) {
     if (book.uploadedAt && !book.downloadedAt) ids.push('download');
-    // A BookOrbit book stays out of cloud storage: the server holds the file.
-    if (!book.uploadedAt && book.downloadedAt && !isBookOrbitSyncedBook(book)) ids.push('upload');
-    // Share is offered for any local-or-uploaded book; the dialog uploads first
-    // if the book hasn't been pushed yet.
-    if (book.downloadedAt || book.uploadedAt) ids.push('share');
+    if (!book.uploadedAt && book.downloadedAt) ids.push('upload');
     // LocalSend needs the file on this device; cloud-only books are excluded.
     if (opts?.localSend && (book.downloadedAt || book.filePath)) ids.push('sendNearby');
-  }
-  // Keep an Audiobookshelf book's media on the device (#6256); needs a native
-  // filesystem, so the caller enables it on Tauri only.
-  if (opts?.absOffline && isAbsOfflineCapable(book)) {
-    ids.push(book.absDownloadedAt ? 'offlineRemove' : 'offlineDownload');
   }
   ids.push('delete');
   return ids;

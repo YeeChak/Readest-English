@@ -1,5 +1,9 @@
 import { DOUBLE_CLICK_INTERVAL_THRESHOLD_MS, LONG_HOLD_THRESHOLD } from '@/services/constants';
 import { eventDispatcher } from '@/utils/event';
+import { useLearningUiStore } from '@/store/learningUiStore';
+import { allowsLookup, getRecentPointerKind } from './stylusSelection';
+import { getVisibleReadingPoint, resolveTapLookupAtPoint } from './tapLookup';
+import { highlightTapLookupRange } from './tapLookupHighlight';
 import type { ImageViewerGesture, ViewSettings } from '@/types/book';
 import { findGlossWord } from '@/app/reader/utils/wordlensRuby';
 import { xrayNameAt } from '@/app/reader/utils/xrayNames';
@@ -17,7 +21,17 @@ import {
   type TurnGestureIntent,
 } from './turnGestureArena';
 
+if (typeof window !== 'undefined') {
+  const enable = () => {
+    if (useLearningUiStore.getState().masteryUnderlineMode === 'off') return;
+    unsubscribe();
+    void import('./masteryHighlights').then((m) => m.bindMasteryHighlights());
+  };
+  const unsubscribe = useLearningUiStore.subscribe(enable);
+  enable();
+}
 let lastClickTime = 0;
+let pressPoint: { x: number; y: number } | undefined;
 let longHoldTimeout: ReturnType<typeof setTimeout> | null = null;
 let isMouseDown = false;
 interface NativeTurnHost extends HTMLElement {
@@ -61,6 +75,7 @@ export const releaseImageHoldClick = (bookKey: string) => {
 const suppressedSwipeClicks = new Map<string, { until: number; endX: number; endY: number }>();
 interface LayeredTurnTouchClaim {
   claimed: boolean;
+  selecting?: boolean;
   ended: boolean;
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
@@ -148,6 +163,20 @@ export const setLayeredTurnTouchClaimed = (bookKey: string, claimed: boolean) =>
   layeredTurnTouchClaims.set(bookKey, state);
 };
 
+// Keep the claim through touchend, until a new touch replaces it.
+export const isLayeredTurnTouchClaimed = (bookKey: string) =>
+  layeredTurnTouchClaims.get(bookKey)?.claimed === true;
+
+// A stationary hold on a word paints a preview before Blink creates its
+// native range. Keep the following small drag with that word, even across
+// pointercancel and the delayed, forwarded moves of this same gesture.
+export const reserveTouchForWord = (bookKey: string) => {
+  const state = layeredTurnTouchClaims.get(bookKey);
+  if (state && !state.claimed && !state.ended) state.selecting = true;
+};
+export const isWordHoldTouch = (bookKey: string) =>
+  layeredTurnTouchClaims.get(bookKey)?.selecting === true;
+
 /** Start a fresh raw/direct touch lifetime for layered-turn ownership. */
 export const beginLayeredTurnTouch = (bookKey: string) => {
   const previous = layeredTurnTouchClaims.get(bookKey);
@@ -229,7 +258,7 @@ const consumeSuppressedDomClick = (bookKey: string, event: MouseEvent, now: numb
     }
   }
   const layeredClaim = layeredTurnTouchClaims.get(bookKey);
-  if (layeredClaim?.claimed && layeredClaim.ended) {
+  if (layeredClaim?.ended && (layeredClaim.claimed || layeredClaim.selecting)) {
     clearLayeredTurnTouchClaim(bookKey);
     suppressDomClick(event);
     return true;
@@ -415,6 +444,7 @@ export const handleKeyup = (bookKey: string, event: KeyboardEvent) => {
 };
 
 export const handleMousedown = (bookKey: string, event: MouseEvent) => {
+  pressPoint = { x: event.clientX, y: event.clientY };
   // Some PDF releases dismiss the selection without generating a click.
   if (event.currentTarget) selectionDismissClicks.delete(event.currentTarget);
   isMouseDown = true;
@@ -655,11 +685,35 @@ const opensNote = (element: HTMLElement | null) => {
   );
 };
 
+export function openTapLookup(
+  bookKey: string,
+  doc: Document,
+  hit: NonNullable<ReturnType<typeof resolveTapLookupAtPoint>>,
+) {
+  highlightTapLookupRange(hit.range, bookKey);
+  const parent = hit.range.startContainer.parentElement;
+  const anchor = parent?.textContent === hit.word ? parent : null;
+  void eventDispatcher.dispatch('wordlens-dictionary', { bookKey, ...hit, element: anchor });
+  if (anchor) return;
+  // The ruby listener selects the entire element. The range-based Word
+  // Lens listener also accepts a precise selection inside a paragraph.
+  void import('@/store/readerStore').then(({ useReaderStore }) => {
+    const view = useReaderStore.getState().getView(bookKey);
+    const index = view?.renderer?.getContents().find((c) => c.doc === doc)?.index;
+    if (index == null || !hit.range.startContainer.isConnected) return;
+    eventDispatcher.dispatch('footnote-selection', {
+      ...hit,
+      key: bookKey,
+      wordLens: true,
+      index,
+      cfi: view?.getCFI(index, hit.range),
+    });
+  });
+}
 export const handleClick = (
   bookKey: string,
   doubleClickDisabled: React.MutableRefObject<boolean>,
   isFixedLayout: boolean,
-  isComicBook: boolean,
   event: MouseEvent,
 ) => {
   const now = Date.now();
@@ -669,7 +723,7 @@ export const handleClick = (
   // book, belongs to the book, e.g. a Go diagram's replay controls (#7769).
   // It still counts as a click, so a page turn pending from the tap before it
   // is cancelled.
-  const tapped = event.target as Element | null;
+  const tapped = event.target as HTMLElement | null;
   if (
     (event.defaultPrevented && !tapped?.closest('a[href]')) ||
     tapped?.closest('button, input, select, textarea, label')
@@ -684,23 +738,51 @@ export const handleClick = (
     selectionDismissClicks.delete(event.currentTarget);
   // Decide at release; waiting for a possible double-click must not extend a hold.
   const isLongHold = !longHoldTimeout;
+  const dragged =
+    pressPoint && Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) > 6;
+  const prefs = useLearningUiStore.getState();
+  const altKey = event.altKey && prefs.altClickLookup;
+  const source = event as PointerEvent & { sourceCapabilities?: { firesTouchEvents: boolean } };
+  // Android WebView can mark a pen's compatibility click as touch-generated.
+  const sourcePointer =
+    source.pointerType ||
+    (tapped && getRecentPointerKind(tapped.ownerDocument)) ||
+    (source.sourceCapabilities?.firesTouchEvents ? 'touch' : '') ||
+    'mouse';
+  const pointer = sourcePointer === 'pen' ? 'touch' : sourcePointer;
+  const mouse = pointer === 'mouse';
+  const singleLookup = mouse ? prefs.desktopLookupMode === 'single-click' : prefs.tapToLookup;
+  const lookupWord = (doc: Document, anywhere: boolean) => {
+    const hit = resolveTapLookupAtPoint(
+      doc,
+      event.clientX,
+      event.clientY,
+      getVisibleReadingPoint(doc, event.clientX, event.clientY),
+      { ...prefs, ignoreMarginZone: anywhere },
+    );
+    if (!hit) return false;
+    openTapLookup(bookKey, doc, hit);
+    return true;
+  };
 
-  if (!doubleClickDisabled.current && now - lastClickTime < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS) {
+  if (
+    !altKey &&
+    !doubleClickDisabled.current &&
+    now - lastClickTime < DOUBLE_CLICK_INTERVAL_THRESHOLD_MS
+  ) {
     lastClickTime = now;
-    // A comic page is one full-bleed image with no text on it, so the
-    // double-click that starts a word selection everywhere else is free to do
-    // what a single tap does in a reflowable book: open the page in the image
-    // viewer, the only surface that can zoom past page-fit and save/share the
-    // image. Single tap cannot be used here - in fixed layout it is the
-    // page-turn / toolbar gesture.
-    const comicPage = isComicBook ? detectMediaTarget(event.target as HTMLElement | null) : null;
-    if (comicPage?.elementType === 'image') {
-      window.postMessage({ type: 'iframe-open-media', bookKey, ...comicPage }, '*');
-      return;
-    }
     // In scroll mode several sections are on screen, each in its own iframe;
     // the window point tells the reader which one was double-clicked (#6583).
     const doc = (event.target as Node).ownerDocument!;
+    if (
+      mouse &&
+      prefs.desktopLookupMode === 'double-click' &&
+      tapped &&
+      !tapped.closest('sup, a, audio, video') &&
+      !detectMediaTarget(tapped) &&
+      lookupWord(doc, true)
+    )
+      return;
     const windowPoint = toParentViewportPoint(doc, event.clientX, event.clientY);
     window.postMessage(
       {
@@ -723,12 +805,14 @@ export const handleClick = (
 
   lastClickTime = now;
 
+  // A queued page turn can move the iframe before the single-click timer runs.
+  const clickPoint = getWindowPoint(event, event.view);
   const postSingleClick = () => {
     // Native captured-turn recognition is delivered through postMessage and
     // can land one task after the iframe touchend/click. Re-check ownership at
     // dispatch time so an early 1–6px claim cannot slip through that gap.
     const lateLayeredClaim = layeredTurnTouchClaims.get(bookKey);
-    if (lateLayeredClaim?.claimed && lateLayeredClaim.ended) {
+    if (lateLayeredClaim?.ended && (lateLayeredClaim.claimed || lateLayeredClaim.selecting)) {
       clearLayeredTurnTouchClaim(bookKey);
       if (lastClickTime === now) lastClickTime = 0;
       return;
@@ -799,7 +883,10 @@ export const handleClick = (
 
     // Word Lens: tapping a glossed word looks it up in the dictionary. Checked
     // after the drag/long-hold guards so only a clean single tap triggers it.
-    const glossWord = findGlossWord(element);
+    const glossWord =
+      element && (singleLookup || altKey) && allowsLookup(element.ownerDocument, pointer)
+        ? findGlossWord(element)
+        : null;
     if (glossWord) {
       const ruby = element?.closest('ruby.wl-gloss') ?? null;
       eventDispatcher.dispatch('wordlens-dictionary', { bookKey, element: ruby, word: glossWord });
@@ -824,25 +911,39 @@ export const handleClick = (
       return;
     }
 
-    if (dismissedSelection) return;
+    if (dismissedSelection && !altKey) return;
+    if (
+      element &&
+      !target &&
+      !dragged &&
+      event.button === 0 &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (altKey || (singleLookup && allowsLookup(element.ownerDocument, pointer)))
+    ) {
+      const doc = element.ownerDocument;
+      if ((altKey || doc.getSelection()?.isCollapsed !== false) && lookupWord(doc, altKey)) return;
+    }
     window.postMessage(
       {
         type: 'iframe-single-click',
         bookKey,
+        pointerType: pointer,
         screenX: event.screenX,
         screenY: event.screenY,
         clientX: event.clientX,
         clientY: event.clientY,
         offsetX: event.offsetX,
         offsetY: event.offsetY,
-        ...getWindowPoint(event, event.view),
+        ...clickPoint,
         ...getKeyStatus(event),
         ...(pageMedia && { media: pageMedia }),
       },
       '*',
     );
   };
-  if (!doubleClickDisabled.current) {
+  if (!altKey && !doubleClickDisabled.current) {
     setTimeout(() => {
       // No click came since this one. Timed from now instead, a timer the
       // thread ran late (#8018) reads a double-click as a single one.
@@ -907,6 +1008,7 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
           event.touches.length !== 1 ||
           !turnHost.hasAttribute(NATIVE_CAPTURED_TURN_ATTRIBUTE) ||
           turnHost.hasAttribute(NATIVE_PROGRAMMATIC_TURN_ATTRIBUTE) ||
+          isWordHoldTouch(bookKey) ||
           !!turnHost.scrollLocked ||
           !!(selection && !selection.isCollapsed);
         if (invalid) {

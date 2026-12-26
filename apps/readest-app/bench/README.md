@@ -1,10 +1,13 @@
 # Benchmarks
 
-Manual performance benchmarks for the readest-app. **Not run in CI** — CI runners
-have shared-tenant variance that makes performance regression detection unreliable
-(numbers swing 2-10× between runs). These exist so anyone considering an
-architecture change can produce reproducible before/after numbers on their own
-hardware.
+Use the manual harness to compare results on the same hardware. The English
+edition workflow also runs a smoke check for correctness. Shared CI timing
+varies too much to use as a performance threshold.
+
+From `apps/readest-app`, run `node bench/run-edition-benchmarks.mjs --smoke`
+for two samples after warm-up. Omit `--smoke` for ten samples and the Rust
+StarDict warm lookup. This runner prints JSON and Markdown without appending
+to the manual harness history.
 
 ## Run
 
@@ -45,11 +48,16 @@ benchmark should:
   you have a real architecture question that numbers will answer.
 - To benchmark upstream libraries' performance (e.g., raw Turso function
   throughput). That belongs in the upstream project's bench suite.
-- To gate CI on performance thresholds. CI variance makes that flaky; use
-  production telemetry (`reedy_metrics` table) for regression detection
-  against real workloads.
+- To gate CI on timing thresholds. Compare repeated local runs under similar load.
 
 ## Existing benchmarks
+
+- **`english-learning`** measures word lookup, FSRS-7 review and text analysis.
+- **`ai-pipeline`** measures caching, pooled requests, prefetch scheduling and
+  incremental parsing with a simulated provider. Request counts do not predict
+  latency savings on a live service.
+- **`local-first-sync`** measures merges, encryption, queue coalescing and
+  unchanged sync against an in-memory backend.
 
 - **`vector-retrieval`** — proves Turso's brute-force vector search is
   SIMD-accelerated and fast enough for Reedy MVP corpus sizes (sub-millisecond

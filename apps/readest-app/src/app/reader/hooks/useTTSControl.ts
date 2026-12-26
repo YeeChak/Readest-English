@@ -1,15 +1,14 @@
+import { startVisibleInterval } from '@/app/reader/hooks/useCurrentTime';
+import { getTTSBreakpoint } from '@/services/tts/breakpointStore';
+import { speechPreference } from '@/types/customTTS';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { getEnabledCustomTTSServices } from '@/store/customTTSStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookProgress } from '@/store/readerProgressStore';
-import { useProofreadStore } from '@/store/proofreadStore';
-import { TransformContext } from '@/services/transformers/types';
-import { proofreadTransformer } from '@/services/transformers/proofread';
 import { useTranslation } from '@/hooks/useTranslation';
 import {
   ensureSharedAudioContext,
@@ -78,7 +77,6 @@ const isTypingNote = () => !!document.activeElement?.hasAttribute('data-note-edi
 export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProps) => {
   const _ = useTranslation();
   const { appService, envConfig } = useEnv();
-  const { user } = useAuth();
   const { isDarkMode, themeCode } = useThemeStore();
   const getBookData = useBookDataStore((s) => s.getBookData);
   const getView = useReaderStore((s) => s.getView);
@@ -87,7 +85,6 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   const setViewSettings = useReaderStore((s) => s.setViewSettings);
   const setTTSLocation = useReaderStore((s) => s.setTTSLocation);
   const setTTSEnabled = useReaderStore((s) => s.setTTSEnabled);
-  const { getMergedRules } = useProofreadStore();
 
   const [ttsLang, setTtsLang] = useState<string>('en');
   const [ttsSectionIndex, setTtsSectionIndex] = useState<number | null>(null);
@@ -383,7 +380,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
             coverImageUrl: bookData.book.coverImageUrl || null,
             metadataMode: getViewSettings(bookKey)?.ttsMediaMetadata ?? 'sentence',
             nameBookWithAuthor: true,
-            getSectionLabel: () => getProgress(bookKey)?.sectionLabel,
+            getSectionLabel: () =>
+              ttsControllerRef.current?.getSectionHeading?.() || getProgress(bookKey)?.sectionLabel,
           });
         }
         controller.setSkipInlineAnnotations(
@@ -394,7 +392,6 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         );
         await controller.attachView(view, {
           bookKey,
-          preprocessCallback: preprocessSSMLForTTS,
           onSectionChange: handleSectionChange,
         });
         ttsMediaBridge.refreshPlaybackState(controller);
@@ -430,21 +427,6 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       setTtsSectionIndex(null);
       return;
     }
-    const handleNeedAuth = () => {
-      eventDispatcher.dispatch('toast', {
-        message: _('Please log in to use advanced TTS features'),
-        type: 'error',
-        timeout: 5000,
-      });
-    };
-    const handleQuotaExceeded = () => {
-      eventDispatcher.dispatch('toast', {
-        message: _('Daily TTS limit reached. Upgrade your plan or try again tomorrow.'),
-        type: 'error',
-        timeout: 5000,
-      });
-    };
-
     const stopPageFollow = () => {
       if (pageFollowTimerRef.current === null) return;
       clearInterval(pageFollowTimerRef.current);
@@ -682,8 +664,6 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       setTtsSectionIndex(sectionIndex);
     };
 
-    ttsController.addEventListener('tts-need-auth', handleNeedAuth);
-    ttsController.addEventListener('tts-quota-exceeded', handleQuotaExceeded);
     ttsController.addEventListener('tts-highlight-mark', handleHighlightMark);
     ttsController.addEventListener('tts-highlight-word', handleHighlightWord);
     ttsController.addEventListener('tts-position', handlePosition);
@@ -694,8 +674,6 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     setTtsSectionIndex(ttsController.getSectionIndex());
     return () => {
       stopPageFollow();
-      ttsController.removeEventListener('tts-need-auth', handleNeedAuth);
-      ttsController.removeEventListener('tts-quota-exceeded', handleQuotaExceeded);
       ttsController.removeEventListener('tts-highlight-mark', handleHighlightMark);
       ttsController.removeEventListener('tts-highlight-word', handleHighlightWord);
       ttsController.removeEventListener('tts-position', handlePosition);
@@ -915,42 +893,6 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     ttsControllerRef.current?.setTargetLang(getTTSTargetLang() || '');
   }, [getTTSTargetLang]);
 
-  // SSML preprocessing
-  const transformCtx: TransformContext = useMemo(
-    () => ({
-      bookKey,
-      viewSettings: getViewSettings(bookKey)!,
-      userLocale: getLocale(),
-      isFixedLayout: bookData?.isFixedLayout || false,
-      content: '',
-      transformers: [],
-      reversePunctuationTransform: true,
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
-
-  const preprocessSSMLForTTS = useCallback(
-    async (ssml: string) => {
-      const rules = getMergedRules(bookKey);
-      const viewSettings = getViewSettings(bookKey)!;
-      const ttsOnlyRules = rules.filter(
-        (rule) =>
-          rule.enabled && rule.onlyForTTS && (rule.scope === 'book' || rule.scope === 'library'),
-      );
-      if (ttsOnlyRules.length === 0) return ssml;
-
-      transformCtx['content'] = ssml;
-      transformCtx['viewSettings'] = viewSettings;
-      ssml = await proofreadTransformer.transform(transformCtx, {
-        docType: 'text/xml',
-        onlyForTTS: true,
-      });
-      return ssml;
-    },
-    [bookKey, getMergedRules, getViewSettings, transformCtx],
-  );
-
   // Section change callback
   const handleSectionChange = useCallback(
     async (sectionIndex: number) => {
@@ -1119,20 +1061,31 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       const ttsSpeakRange = range as Range | null;
       let ttsFromRange = ttsSpeakRange;
       let ttsFromIndex = typeof index === 'number' ? index : null;
-      if (!ttsFromRange && viewSettings.ttsLocation) {
-        const ttsCfi = viewSettings.ttsLocation;
-        if (isCfiInLocation(ttsCfi, location)) {
+      const saved =
+        !ttsFromRange && ttsFromIndex === null && !oneTime
+          ? getTTSBreakpoint(getBookHashFromKey(bookKey))
+          : null;
+      const ttsCfi = saved?.cfi ?? viewSettings.ttsLocation;
+      if (!ttsFromRange && ttsFromIndex === null && ttsCfi) {
+        try {
           const { index, anchor } = view.resolveCFI(ttsCfi);
-          const { doc } = view.renderer.getContents().find((x) => x.index === index) || {};
-          if (doc) {
-            const anchored = anchor(doc);
-            ttsFromRange = anchored && startInNextText(anchored);
-            ttsFromIndex = index;
+          if (saved && saved.sectionIndex === index && !isCfiInLocation(ttsCfi, location)) {
+            await view.goTo?.(ttsCfi);
+            if (startGenerationRef.current !== generation) return;
           }
+          if (saved || isCfiInLocation(ttsCfi, location)) {
+            const doc = view.renderer.getContents().find((x) => x.index === index)?.doc;
+            const anchored = doc && anchor(doc);
+            if (anchored) {
+              ttsFromRange = startInNextText(anchored);
+              ttsFromIndex = index;
+            }
+          }
+        } catch {
+          /* Stale CFI after a book revision: use the visible range. */
         }
       }
-
-      if (!ttsFromIndex) {
+      if (ttsFromIndex === null) {
         ttsFromIndex = progress.index;
       }
 
@@ -1179,13 +1132,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         // starting. The catch handler rolls both back if the start fails.
         setShowIndicator(true);
         setIsPlaying(true);
-        const ttsController = new TTSController(
-          appService,
-          view,
-          !!user?.id,
-          preprocessSSMLForTTS,
-          handleSectionChange,
-        );
+        const ttsController = new TTSController(appService, view, undefined, handleSectionChange);
         ttsController.setSkipInlineAnnotations(viewSettings.ttsSkipInlineAnnotations ?? false);
         ttsController.setSkipEmbeddedTranslation(viewSettings.hideEmbeddedTranslation ?? false);
         ttsController.setCustomTTSServices(getEnabledCustomTTSServices);
@@ -1206,7 +1153,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
           coverImageUrl: bookData.book.coverImageUrl || null,
           metadataMode: viewSettings.ttsMediaMetadata ?? 'sentence',
           nameBookWithAuthor: true,
-          getSectionLabel: () => getProgress(bookKey)?.sectionLabel,
+          getSectionLabel: () =>
+            ttsControllerRef.current?.getSectionHeading?.() || getProgress(bookKey)?.sectionLabel,
         });
         // Reflect a standing "End of Chapter" preference (or an already-armed
         // numeric timer) on the button immediately, rather than waiting for
@@ -1280,7 +1228,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
           setTtsLang(lang);
 
           ttsController.setLang(lang);
-          ttsController.setRate(viewSettings.ttsRate);
+          void ttsController.ttsClient?.setPitch?.(speechPreference('pitch'));
+          ttsController.setRate(viewSettings.ttsRate ?? saved?.rate ?? 1);
           ttsController.setSentenceGap(viewSettings.ttsSentenceGap ?? DEFAULT_SENTENCE_GAP_SEC);
           ttsController.setParagraphGap(viewSettings.ttsParagraphGap ?? DEFAULT_PARAGRAPH_GAP_SEC);
           // Narrating a selection is an ordinary session started at that point,
@@ -1395,9 +1344,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       setBuffering((prev) => (prev === next ? prev : next));
       setVoiceId(ttsControllerRef.current?.getVoiceId?.() ?? '');
     };
-    poll();
-    const interval = setInterval(poll, TTS_BUFFERING_POLL_MS);
-    return () => clearInterval(interval);
+    return startVisibleInterval(poll, TTS_BUFFERING_POLL_MS, true);
   }, [showIndicator]);
 
   const handleGetLyricPage = useCallback(async (index: number) => {

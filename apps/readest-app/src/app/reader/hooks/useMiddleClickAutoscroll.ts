@@ -23,11 +23,10 @@ export const useMiddleClickAutoscroll = (
   containerRef: React.RefObject<HTMLDivElement | null>,
 ) => {
   const { appService } = useEnv();
-  const { getViewSettings } = useReaderStore();
-  const viewSettings = getViewSettings(bookKey);
+  const scrolled = useReaderStore((s) => !!s.getViewSettings(bookKey)?.scrolled);
   const [anchor, setAnchor] = useState<AutoscrollAnchor | null>(null);
 
-  const armed = !!appService?.isDesktopApp && !!viewSettings?.scrolled;
+  const armed = !!appService?.isDesktopApp && scrolled;
   const armedRef = useRef(armed);
   armedRef.current = armed;
 
@@ -134,7 +133,9 @@ export const useMiddleClickAutoscroll = (
           break;
       }
     };
-    const onSingleClick = () => Date.now() < swallowClicksBeforeRef.current;
+    const onSingleClick = (event?: CustomEvent<{ bookKey?: string }>) =>
+      (!event?.detail?.bookKey || event.detail.bookKey === bookKey) &&
+      Date.now() < swallowClicksBeforeRef.current;
     window.addEventListener('message', onMessage);
     eventDispatcher.onSync('iframe-single-click', onSingleClick);
     return () => {

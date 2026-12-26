@@ -121,7 +121,6 @@ export const useAnnotationEditor = ({
             // forget the old range even if the new one can't be anchored.
             xpointer0: null,
             xpointer1: null,
-            crosspoint: null,
             updatedAt: nextBooknoteStamp(existingAnnotation),
           };
 

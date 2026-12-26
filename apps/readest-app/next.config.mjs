@@ -29,10 +29,6 @@ const nextConfig = {
   // tree (see Dockerfile) so it can ship only the traced runtime; all other
   // web builds fall back to the default server output.
   output: exportOutput ? 'export' : standaloneOutput ? 'standalone' : undefined,
-  // Emit browser source maps for the Tauri export build so Sentry can
-  // symbolicate crashes. `scripts/upload-sourcemaps.mjs` uploads them after the
-  // build and strips the .map files, so they never ship inside the app bundle.
-  productionBrowserSourceMaps: exportOutput,
   // Monorepo: trace from the repo root so workspace packages land in the
   // standalone tree. Only relevant to — and only set for — the Docker build.
   outputFileTracingRoot: standaloneOutput ? path.join(__dirname, '../../') : undefined,
@@ -52,26 +48,8 @@ const nextConfig = {
     // equal keys) when the import graph changes.
     turbopackFileSystemCacheForDev: true,
     turbopackFileSystemCacheForBuild: false,
-    // `middleware.ts` matches /api/*, so Next buffers a clone of every request
-    // body to let both the middleware and the route handler read it. Past this
-    // limit the clone is truncated and the handler sees a short body ending
-    // cleanly — an upload that "succeeds" while storing a corrupt file, with no
-    // error to the client (#6091).
-    //
-    // The clone is buffered in memory before any handler can reject it, which
-    // makes this ceiling an unauthenticated memory budget on every /api/* route
-    // — so only the self-hosted image, which may proxy whole book files through
-    // the Node server, gets real headroom. `standaloneOutput` is the right gate
-    // because BUILD_STANDALONE is set by the Dockerfile alone: web.readest.com
-    // runs on Cloudflare/Vercel, never on that image. (This value is baked into
-    // required-server-files.json at build time, so a runtime env var could not
-    // do the same job.)
-    //
-    // 32MB is deliberately under SEND_INBOX_FILE_MAX_BYTES (40MB): the only
-    // build that both runs the Node server and takes that route is a plain
-    // `next start`, since Cloudflare and Vercel never reach this code path, so
-    // the tighter budget is worth more there than the last 8MB of an upload.
-    proxyClientMaxBodySize: standaloneOutput ? 1024 * 1024 * 1024 : 32 * 1024 * 1024,
+    // API middleware buffers request clones. Docker serves the same routes as the web build.
+    proxyClientMaxBodySize: 32 * 1024 * 1024,
   },
   // Configure assetPrefix or else the server won't properly resolve your assets.
   assetPrefix: '',
@@ -148,10 +126,6 @@ const nextConfig = {
         source: '/o/book/:hash/annotation/:id',
         destination: '/o?book=:hash&note=:id',
       },
-      {
-        source: '/s/:token',
-        destination: '/s?token=:token',
-      },
     ];
   },
   async headers() {
@@ -183,6 +157,11 @@ const nextConfig = {
     ];
   },
 };
+
+if (exportOutput) {
+  delete nextConfig.rewrites;
+  delete nextConfig.headers;
+}
 
 const pwaDisabled = isDev || appPlatform !== 'web';
 

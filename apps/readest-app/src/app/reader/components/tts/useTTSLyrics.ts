@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { eventDispatcher } from '@/utils/event';
+import { startVisibleInterval } from '@/app/reader/hooks/useCurrentTime';
 
 // `sheet` names the document the lines come from: a section read in chunks
 // has one sheet per chunk, under the same section index.
@@ -90,7 +91,12 @@ export const useTTSLyrics = ({
 
   useEffect(() => {
     if (!enabled) return;
-    void loadLyrics();
+    const loadVisibleSheet = () => {
+      if (document.visibilityState !== 'hidden') void loadLyrics();
+    };
+    loadVisibleSheet();
+    document.addEventListener('visibilitychange', loadVisibleSheet);
+    return () => document.removeEventListener('visibilitychange', loadVisibleSheet);
   }, [enabled, loadLyrics]);
 
   const refreshState = useCallback(() => {
@@ -102,10 +108,10 @@ export const useTTSLyrics = ({
   const sheet = lyrics?.sheet;
   useEffect(() => {
     if (!enabled) return;
-    refreshState();
+    const stop = startVisibleInterval(refreshState, STATE_POLL_MS, true);
     const handler = (event: CustomEvent) => {
       const detail = event.detail as { bookKey?: string; sectionIndex?: number; sheet?: number };
-      if (detail.bookKey !== bookKey) return;
+      if (detail.bookKey !== bookKey || document.visibilityState === 'hidden') return;
       refreshState();
       // A chapter (or chunk) change is the only thing that replaces the sheet,
       // and the position event is the first place it shows up.
@@ -117,10 +123,9 @@ export const useTTSLyrics = ({
       }
     };
     eventDispatcher.on('tts-position', handler);
-    const interval = setInterval(refreshState, STATE_POLL_MS);
     return () => {
       eventDispatcher.off('tts-position', handler);
-      clearInterval(interval);
+      stop();
     };
   }, [bookKey, enabled, refreshState, loadLyrics, sectionIndex, sheet]);
 

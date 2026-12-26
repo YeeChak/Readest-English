@@ -10,7 +10,6 @@ import { useDropdownContext } from '@/context/DropdownContext';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatBytes } from '@/utils/book';
-import { DAILY_QUOTA_EXCEEDED } from '@/services/tts/providers/types';
 import DownloadBadge from './DownloadBadge';
 import type { UseTTSDownloadsResult } from '@/app/reader/hooks/useTTSDownloads';
 
@@ -133,9 +132,7 @@ const TTSChaptersView: React.FC<TTSChaptersViewProps> = ({
               : item?.status === 'pending'
                 ? _('Waiting…')
                 : item?.status === 'failed'
-                  ? item.error === DAILY_QUOTA_EXCEEDED
-                    ? _('Quota Exceeded')
-                    : _('Download failed')
+                  ? _('Download failed')
                   : status === 'complete'
                     ? _('Downloaded')
                     : status === 'partial'

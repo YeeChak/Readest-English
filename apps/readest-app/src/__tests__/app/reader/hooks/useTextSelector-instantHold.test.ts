@@ -129,6 +129,31 @@ afterEach(() => {
 });
 
 describe('useTextSelector instant-highlight still-hold gate', () => {
+  test.each([
+    'blur',
+    'visibilitychange',
+  ])('cancels pending and engaged holds on %s', async (event) => {
+    const { result } = setup();
+    const interrupt = () => {
+      if (event === 'blur') window.dispatchEvent(new Event(event));
+      else {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event(event));
+        hidden.mockRestore();
+      }
+    };
+    result.current.handlePointerDown(doc, 0, pointerEvent('touch', 100, 100));
+    interrupt();
+    await vi.advanceTimersByTimeAsync(HOLD_MS + 20);
+    expect(result.current.isInstantAnnotating.current).toBe(false);
+    result.current.handlePointerDown(doc, 0, pointerEvent('touch', 100, 100));
+    await vi.advanceTimersByTimeAsync(HOLD_MS + 20);
+    expect(h.view.renderer.scrollLocked).toBe(true);
+    interrupt();
+    expect(h.view.renderer.scrollLocked).toBe(false);
+    expect(result.current.isInstantAnnotating.current).toBe(false);
+  });
+
   test('a quick touch tap does not start instant annotating (lets the tap paginate)', () => {
     const { result } = setup();
     const down = pointerEvent('touch', 100, 100);

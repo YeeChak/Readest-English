@@ -149,7 +149,6 @@ describe('needsPageTextAnchor', () => {
   test('skips notes with a cfi, tombstones, other types and page-less notes', () => {
     expect(needsPageTextAnchor(note({ page: 3, cfi: 'epubcfi(/6/6!)' }))).toBe(false);
     expect(needsPageTextAnchor(note({ page: 3, deletedAt: 5 }))).toBe(false);
-    expect(needsPageTextAnchor(note({ type: 'ink', page: 3 }))).toBe(false);
     expect(needsPageTextAnchor(note({}))).toBe(false);
     expect(needsPageTextAnchor(note({ page: 0 }))).toBe(false);
   });

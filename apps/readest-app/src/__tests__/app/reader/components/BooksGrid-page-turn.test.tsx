@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 const h = vi.hoisted(() => {
-  const renders = { HeaderBar: 0, Annotator: 0, FootnotePopup: 0, HandwritingOverlay: 0 };
+  const renders = { HeaderBar: 0, Annotator: 0, FootnotePopup: 0 };
   const columnGaps: number[] = [];
   const view = Object.assign(new EventTarget(), {
     renderer: { columnCount: 1 },
@@ -60,9 +60,6 @@ vi.mock('@/app/reader/hooks/usePageOverflow', () => ({ usePageOverflow: () => fa
 vi.mock('@/app/reader/components/HeaderBar', () => h.counted('HeaderBar'));
 vi.mock('@/app/reader/components/annotator/Annotator', () => h.counted('Annotator'));
 vi.mock('@/app/reader/components/FootnotePopup', () => h.counted('FootnotePopup'));
-vi.mock('@/app/reader/components/handwriting/HandwritingOverlay', () =>
-  h.counted('HandwritingOverlay'),
-);
 vi.mock('@/app/reader/components/SectionInfo', () => h.stub);
 vi.mock('@/app/reader/components/HintInfo', () => ({
   default: ({ columnGap }: { columnGap: number }) => {

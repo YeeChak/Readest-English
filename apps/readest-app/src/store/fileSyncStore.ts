@@ -1,3 +1,13 @@
+import { SyncOutbox } from '@/services/sync/file/outbox';
+import {
+  defaultEntitySyncPrefs,
+  syncAllLocalFirstEntities,
+  type EntitySyncPrefs,
+  type EntityData,
+  type EntitySyncContext,
+  type SyncEntityKind,
+} from '@/services/sync/file/entities';
+import type { SyncConflictRecord, FileSyncProvider } from '@/services/sync/file/provider';
 import { create } from 'zustand';
 import type { FileSyncBackendKind } from '@/services/sync/file/providerRegistry';
 
@@ -42,7 +52,36 @@ const IDLE: ProviderSyncProgress = Object.freeze({
   startedAt: null,
 });
 
+type EntityStatus = {
+  lastSyncedAt?: number;
+  status: 'idle' | 'syncing' | 'ok' | 'error';
+  error?: string;
+};
+let sessionPassphrase: string | undefined;
+export const fileSyncOutbox = new SyncOutbox('readest-sync-outbox', (outboxPendingCount) =>
+  useFileSyncStore.setState({ outboxPendingCount }),
+);
 interface FileSyncState {
+  entitySyncPrefs: EntitySyncPrefs;
+  e2eeEnabled: boolean;
+  outboxPendingCount: number;
+  recentConflicts: SyncConflictRecord[];
+  entityStatuses: Record<SyncEntityKind, EntityStatus>;
+  setEntitySyncPrefs: (prefs: Partial<EntitySyncPrefs>) => void;
+  setEncryption: (enabled: boolean, passphrase?: string) => void;
+  recordConflict: (record: SyncConflictRecord) => void;
+  /** Apply the merged snapshot durably before acknowledging queued edits. */
+  flushEntities: (
+    provider: FileSyncProvider,
+    context: Omit<EntitySyncContext, 'prefs' | 'passphrase' | 'e2eeEnabled' | 'data'>,
+    read: () => Promise<Partial<EntityData>>,
+    apply: (merged: Partial<EntityData>) => Promise<void>,
+  ) => Promise<void>;
+  syncEntities: (
+    provider: FileSyncProvider,
+    context: Omit<EntitySyncContext, 'prefs' | 'passphrase' | 'e2eeEnabled'>,
+  ) => Promise<Partial<EntityData>>;
+
   /** Per-backend progress; absent entries are idle (see {@link IDLE}). */
   byKind: Partial<Record<FileSyncBackendKind, ProviderSyncProgress>>;
   /** The backend currently holding the library-sync lock, or null when free. */
@@ -79,6 +118,81 @@ interface FileSyncState {
 }
 
 export const useFileSyncStore = create<FileSyncState>((set, get) => ({
+  entitySyncPrefs: defaultEntitySyncPrefs,
+  e2eeEnabled: false,
+  outboxPendingCount: 0,
+  recentConflicts: [],
+  entityStatuses: {
+    vocabulary: { status: 'idle' },
+    settings: { status: 'idle' },
+    bookshelves: { status: 'idle' },
+    aiConfig: { status: 'idle' },
+    dictionaries: { status: 'idle' },
+  },
+  setEncryption: (enabled, passphrase) => {
+    sessionPassphrase = enabled ? passphrase : undefined;
+    set({ e2eeEnabled: enabled });
+  },
+  setEntitySyncPrefs: (prefs) =>
+    set((s) => ({ entitySyncPrefs: { ...s.entitySyncPrefs, ...prefs } })),
+  recordConflict: (record) =>
+    set((s) => ({ recentConflicts: [...s.recentConflicts, record].slice(-50) })),
+  flushEntities: async (provider, context, read, apply) => {
+    const ready = (await fileSyncOutbox.peekReady()).filter(
+      (item) => get().entitySyncPrefs[item.entityKind],
+    );
+    if (!ready.length) return;
+    try {
+      const snapshot = await read();
+      const data = Object.fromEntries(
+        ready.map(({ entityKind }) => {
+          if (!snapshot[entityKind]) throw new Error('Missing pending sync data');
+          return [entityKind, snapshot[entityKind]];
+        }),
+      );
+      const merged = await get().syncEntities(provider, { ...context, data });
+      await apply(merged);
+      for (const item of ready) if (merged[item.entityKind]) await fileSyncOutbox.markDone(item.id);
+    } catch (error) {
+      for (const item of ready) await fileSyncOutbox.markFailed(item.id, 'Entity sync failed');
+      throw error;
+    }
+  },
+  syncEntities: async (provider, context) => {
+    const { entitySyncPrefs, e2eeEnabled, recordConflict } = get();
+    const active = new Set<SyncEntityKind>();
+    const update = (kind: SyncEntityKind, status: EntityStatus['status']) => {
+      if (status === 'syncing') active.add(kind);
+      else active.delete(kind);
+      set((s) => ({
+        entityStatuses: {
+          ...s.entityStatuses,
+          [kind]: {
+            status,
+            lastSyncedAt: status === 'ok' ? Date.now() : s.entityStatuses[kind].lastSyncedAt,
+            error: status === 'error' ? 'Sync failed' : undefined,
+          },
+        },
+      }));
+      if (status !== 'idle') context.onStatus?.(kind, status);
+    };
+    try {
+      return await syncAllLocalFirstEntities(provider, {
+        ...context,
+        prefs: entitySyncPrefs,
+        e2eeEnabled,
+        passphrase: sessionPassphrase,
+        onConflict: (r) => {
+          recordConflict(r);
+          context.onConflict?.(r);
+        },
+        onStatus: update,
+      });
+    } catch (error) {
+      for (const kind of active) update(kind, 'error');
+      throw error;
+    }
+  },
   byKind: {},
   activeKind: null,
   lastErrorByKind: {},
@@ -149,3 +263,10 @@ export const selectProviderSyncProgress =
   (kind: FileSyncBackendKind) =>
   (state: FileSyncState): ProviderSyncProgress =>
     state.byKind[kind] ?? IDLE;
+
+if (typeof indexedDB !== 'undefined') {
+  void fileSyncOutbox
+    .getStats()
+    .then(({ pending }) => useFileSyncStore.setState({ outboxPendingCount: pending }))
+    .catch(() => {});
+}

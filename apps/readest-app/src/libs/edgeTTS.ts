@@ -4,7 +4,7 @@ import type TauriWebSocketConnection from '@tauri-apps/plugin-websocket';
 import { randomMd5 } from '@/utils/misc';
 import { LRUCache } from '@/utils/lru';
 import { genSSML } from '@/utils/ssml';
-import { fetchWithAuth } from '@/utils/fetch';
+import { fetchChecked } from '@/utils/fetch';
 import { getAPIBaseUrl, isTauriAppPlatform } from '@/services/environment';
 import type { TTSVoice } from '@/services/tts/types';
 import { EDGE_VOICE_GENDERS } from './edgeTTSGenders';
@@ -438,7 +438,7 @@ export class EdgeSpeechTTS {
   async #fetchEdgeSpeechHttp({ lang, text, voice, rate }: EdgeTTSPayload): Promise<Response> {
     const url = getAPIBaseUrl() + '/tts/edge';
 
-    const response = await fetchWithAuth(url, {
+    const response = await fetchChecked(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

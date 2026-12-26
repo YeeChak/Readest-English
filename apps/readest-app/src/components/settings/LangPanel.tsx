@@ -1,8 +1,7 @@
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React, { useEffect, useState } from 'react';
-import { useAppRouter } from '@/hooks/useAppRouter';
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useBookDataStore } from '@/store/bookDataStore';
@@ -21,8 +20,6 @@ import {
 import { DEFAULT_PROMPT_ID, isCustomTranslatorName } from '@/services/translators/custom';
 import { useCustomTranslatorStore } from '@/store/customTranslatorStore';
 import { getLocale } from '@/utils/misc';
-import { isCustomTranslatorAllowed } from '@/utils/access';
-import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { useResetViewSettings } from '@/hooks/useResetSettings';
 import {
   MIN_TRANSLATION_OPACITY,
@@ -49,10 +46,8 @@ import { PiTranslate } from 'react-icons/pi';
 
 const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }) => {
   const _ = useTranslation();
-  const router = useAppRouter();
-  const { token, user } = useAuth();
+  const advanced = useFeatureEnabled('advancedTypography');
   const { envConfig } = useEnv();
-  const hasPremium = isCustomTranslatorAllowed(token);
   const { settings, applyUILanguage, activeSettingsItemId, setActiveSettingsItemId } =
     useSettingsStore();
   const { getView, getViewSettings, setViewSettings, recreateViewer } = useReaderStore();
@@ -173,24 +168,27 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   };
 
   const getTranslationProviderOptions = () => {
-    return getTranslators().map((t) => ({
+    const options = getTranslators().map((t) => ({
       value: t.name,
-      label: getTranslatorDisplayLabel(t, !!token, hasPremium, _),
+      label: getTranslatorDisplayLabel(t, _),
       // Providers marked `disabled` (e.g. upstream relay is down) stay in the
       // dropdown so users can see them, but cannot be selected.
-      disabled: !!t.disabled || (!!t.premiumRequired && !hasPremium),
+      disabled: !!t.disabled,
     }));
+    return [
+      ...options,
+      { value: 'unified-ai', label: _('Unified AI (Per-Task Routing)'), disabled: false },
+    ];
   };
 
   const getCurrentTranslationProviderOption = () => {
     const value = translationProvider;
     const allProviders = getTranslationProviderOptions();
-    const availableTranslators = getTranslators().filter((t) =>
-      isTranslatorAvailable(t, !!token, hasPremium),
-    );
-    const currentProvider = availableTranslators.find((t) => t.name === value)
-      ? value
-      : availableTranslators[0]?.name;
+    const availableTranslators = getTranslators().filter((t) => isTranslatorAvailable(t));
+    const currentProvider =
+      value === 'unified-ai' || availableTranslators.some((t) => t.name === value)
+        ? value
+        : availableTranslators[0]?.name;
     return allProviders.find((p) => p.value === currentProvider) || allProviders[0]!;
   };
 
@@ -204,7 +202,6 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
 
   // `customTranslators` makes the options re-render when the store hydrates.
   const isLLMProvider =
-    hasPremium &&
     isCustomTranslatorName(translationProvider) &&
     customTranslators.some((t) => `custom:${t.id}` === translationProvider && t.type !== 'deepl');
 
@@ -221,12 +218,8 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
     setViewSettings(bookKey, { ...viewSettings });
   };
 
-  // Custom translators are premium: everyone else is routed to the plans page
-  // (or sign-in) instead of the sub-page.
   const handleOpenCustomTranslators = () => {
-    if (hasPremium) setShowCustomTranslators(true);
-    else if (user) navigateToProfile(router);
-    else navigateToLogin(router);
+    setShowCustomTranslators(true);
   };
 
   const translationFontOptions = [
@@ -527,6 +520,9 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
             options={getTranslationProviderOptions()}
           />
         </SettingsRow>
+        <p className='py-2 pe-4 text-xs text-base-content/70'>
+          {_('Choose different AI models for each reading task in Settings → AI.')}
+        </p>
         {isLLMProvider && (
           <SettingsRow label={_('Prompt')} data-setting-id='settings.language.translationPrompt'>
             <SettingsSelect
@@ -547,7 +543,6 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
         </SettingsRow>
         <NavigationRow
           title={_('Custom Translators')}
-          badge={hasPremium ? undefined : _('Premium')}
           onClick={handleOpenCustomTranslators}
           data-setting-id='settings.language.customTranslators'
         />
@@ -630,7 +625,7 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
         />
       </BoxedList>
 
-      {(isCJKEnv() || view?.language.isCJK) && (
+      {advanced && (isCJKEnv() || view?.language.isCJK) && (
         <BoxedList title={_('Punctuation')} data-setting-id='settings.language.quotationMarks'>
           <SettingsSwitchRow
             label={_('Replace Quotation Marks')}
@@ -641,7 +636,7 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
         </BoxedList>
       )}
 
-      {(isCJKEnv() || view?.language.isCJK) && (
+      {advanced && (isCJKEnv() || view?.language.isCJK) && (
         <BoxedList
           title={_('Convert Simplified and Traditional Chinese')}
           data-setting-id='settings.language.chineseConversion'

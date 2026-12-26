@@ -60,7 +60,6 @@ vi.mock('@/app/reader/hooks/useSpatialNavigation', () => ({ useSpatialNavigation
 vi.mock('@/app/reader/components/footerbar/MobileFooterBar', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/footerbar/DesktopFooterBar', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/tts/TTSControl', () => ({ default: () => null }));
-vi.mock('@/app/reader/components/rsvp', () => ({ RSVPControl: () => null }));
 
 const insets = { top: 0, right: 0, bottom: 0, left: 0 };
 

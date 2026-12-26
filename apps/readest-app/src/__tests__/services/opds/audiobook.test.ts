@@ -28,23 +28,6 @@ describe('pickAudioLinks', () => {
     expect(pickAudioLinks(links).map((l) => l.href)).toEqual(['/a/3.mp3', '/a/1.mp3']);
   });
 
-  it('finds the audio in a BookOrbit-shaped entry', () => {
-    const links = [
-      link({
-        href: '/api/v1/opds/7/download?fileId=7',
-        type: 'application/octet-stream',
-        title: 'MP3',
-      }),
-      link({
-        href: '/api/v1/opds/7/download?fileId=8',
-        type: 'application/octet-stream',
-        title: 'MP3',
-      }),
-    ];
-
-    expect(pickAudioLinks(links)).toHaveLength(2);
-  });
-
   it('is empty for an ebook-only entry', () => {
     expect(pickAudioLinks([link({ href: '/b.epub', type: 'application/epub+zip' })])).toEqual([]);
   });

@@ -8,7 +8,7 @@
  * `Info-ios.plist` `CFBundleURLTypes` so the OS routes the redirect back.
  *
  * Consent opens in an `ASWebAuthenticationSession` via Readest's native bridge
- * command `auth_with_safari` (the same one the Supabase login uses). That session
+ * command `auth_with_safari`. That session
  * intercepts the redirect by its `callbackURLScheme` — so unlike the desktop
  * deep-link runner, no app-wide URL listener is needed: the native command opens
  * consent AND resolves with the redirect URL in one round trip. The callback
@@ -22,7 +22,7 @@
  * Adapted from ratatabananana-bit/Readest-google-drive-mod-patcher (AGPL-3.0),
  * used with the author's explicit permission.
  */
-import { authWithSafari } from '@/app/auth/utils/nativeAuth';
+import { authWithSafari } from '@/services/sync/providers/oauth/nativeAuth';
 import { createPkcePair } from './pkce';
 import { runOAuthFlow, type OAuthClientConfig } from './oauthFlow';
 import { exchangeCode, type FetchFn, type TokenSet } from './tokenEndpoint';
@@ -71,7 +71,6 @@ export const runIosOAuth = (config: OAuthClientConfig, fetchFn: FetchFn): Promis
           code,
           verifier,
           clientId: config.clientId,
-          clientSecret: config.clientSecret,
           redirectUri: uri,
           tokenEndpoint: config.tokenEndpoint,
         },

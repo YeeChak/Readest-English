@@ -19,6 +19,7 @@ use tokio_util::codec::{BytesCodec, FramedRead};
 use read_progress_stream::ReadProgressStream;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::{collections::HashMap, sync::Arc};
 
@@ -26,6 +27,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 // The TransferStats struct tracks both transfer speed and cumulative transfer progress.
 pub struct TransferStats {
+    last_event: Option<Instant>,
     accumulated_chunk_len: usize, // Total length of chunks transferred in the current period
     accumulated_time: u128,       // Total time taken for the transfers in the current period
     pub transfer_speed: u64,      // Calculated transfer speed in bytes per second
@@ -38,6 +40,7 @@ impl TransferStats {
     // Initializes a new TransferStats instance with the specified granularity.
     pub fn start(granularity: u32) -> Self {
         Self {
+            last_event: None,
             accumulated_chunk_len: 0,
             accumulated_time: 0,
             transfer_speed: 0,
@@ -46,6 +49,28 @@ impl TransferStats {
             granularity,
         }
     }
+    fn should_emit(&mut self, now: Instant, complete: bool) -> bool {
+        if !complete
+            && self
+                .last_event
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(100))
+        {
+            return false;
+        }
+        self.last_event = Some(now);
+        true
+    }
+
+    fn report(&mut self, channel: &Channel<ProgressPayload>, total: u64, complete: bool) {
+        if self.should_emit(Instant::now(), complete) {
+            let _ = channel.send(ProgressPayload {
+                progress: self.total_transferred,
+                total,
+                transfer_speed: self.transfer_speed,
+            });
+        }
+    }
+
     // Records the transfer of a data chunk and updates both transfer speed and total progress.
     pub fn record_chunk_transfer(&mut self, chunk_len: usize) {
         let now = Instant::now();
@@ -390,10 +415,25 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn download_client() -> reqwest::ClientBuilder {
-    reqwest::ClientBuilder::new()
+fn pooled_client(relaxed: bool) -> Result<reqwest::Client> {
+    static VERIFIED: OnceLock<reqwest::Client> = OnceLock::new();
+    static RELAXED: OnceLock<reqwest::Client> = OnceLock::new();
+    let pool = if relaxed { &RELAXED } else { &VERIFIED };
+    if let Some(client) = pool.get() {
+        return Ok(client.clone());
+    }
+    let mut builder = reqwest::ClientBuilder::new()
         .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(READ_TIMEOUT)
+        .read_timeout(READ_TIMEOUT);
+    if relaxed {
+        builder = builder
+            .danger_accept_invalid_certs(true)
+            .danger_accept_invalid_hostnames(true)
+            .redirect(reqwest::redirect::Policy::none());
+    }
+    // Keep initialization fallible and allow retry after a build error.
+    let client = builder.build()?;
+    Ok(pool.get_or_init(|| client).clone())
 }
 
 async fn download_into_file(
@@ -412,15 +452,8 @@ async fn download_into_file(
     const PART_SIZE: u64 = 1024 * 1024;
 
     let relaxed = skip_ssl_verification.unwrap_or(false);
-    let mut builder = download_client()
-        .danger_accept_invalid_certs(relaxed)
-        .danger_accept_invalid_hostnames(relaxed);
-    let mut verified = None;
-    if relaxed {
-        builder = builder.redirect(reqwest::redirect::Policy::none());
-        verified = Some(download_client().build()?);
-    }
-    let client = builder.build()?;
+    let client = pooled_client(relaxed)?;
+    let verified = relaxed.then(|| pooled_client(false)).transpose()?;
     let force_single = single_threaded.unwrap_or(false);
 
     async fn single_threaded_download(
@@ -461,13 +494,16 @@ async fn download_into_file(
         while let Some(chunk) = stream.try_next().await? {
             file.write_all(&chunk).await?;
             stats.record_chunk_transfer(chunk.len());
-            let _ = on_progress.send(ProgressPayload {
-                progress: stats.total_transferred,
+            stats.report(
+                &on_progress,
                 total,
-                transfer_speed: stats.transfer_speed,
-            });
+                total != 0 && stats.total_transferred == total,
+            );
         }
         file.flush().await?;
+        if total == 0 {
+            stats.report(&on_progress, stats.total_transferred, true);
+        }
 
         Ok(resp_headers)
     }
@@ -585,11 +621,8 @@ async fn download_into_file(
                 {
                     let mut stat = progress.lock().await;
                     stat.record_chunk_transfer(bytes.len());
-                    let _ = on_progress.send(ProgressPayload {
-                        progress: stat.total_transferred,
-                        total,
-                        transfer_speed: stat.transfer_speed,
-                    });
+                    let complete = stat.total_transferred == total;
+                    stat.report(&on_progress, total, complete);
                 }
                 Ok(())
             }
@@ -625,8 +658,7 @@ pub async fn upload_file<R: tauri::Runtime>(
     .await
 }
 
-/// Send the file, or only `length` bytes from `offset` (clamped to the file):
-/// Dropbox caps one request at 150 MiB, so a larger book goes up in parts.
+/// Send the file, or only `length` bytes from `offset` (clamped to the file).
 async fn upload_from_path(
     url: &str,
     file_path: &Path,
@@ -644,7 +676,7 @@ async fn upload_from_path(
     let body_len = length.map_or(file_len - start, |l| l.min(file_len - start));
     file.seek(std::io::SeekFrom::Start(start)).await?;
 
-    let client = reqwest::Client::new();
+    let client = pooled_client(false)?;
     let mut request = match method.to_uppercase().as_str() {
         "POST" => client.post(url),
         "PUT" => client.put(url),
@@ -665,6 +697,9 @@ async fn upload_from_path(
 
     let response = request.send().await?;
     if response.status().is_success() {
+        if body_len == 0 {
+            TransferStats::default().report(&on_progress, 0, true);
+        }
         response.text().await.map_err(Into::into)
     } else {
         Err(Error::HttpErrorCode(
@@ -686,21 +721,33 @@ fn file_to_body(
         stream,
         Box::new(move |progress_chunk, _progress_total| {
             stats.record_chunk_transfer(progress_chunk as usize);
-            let _ = channel.send(ProgressPayload {
-                progress: stats.total_transferred,
-                total: file_len,
-                transfer_speed: stats.transfer_speed,
-            });
+            stats.report(&channel, file_len, stats.total_transferred == file_len);
         }),
     ))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn progress_is_throttled_except_first_and_last() {
+        let mut stats = super::TransferStats::default();
+        let start = std::time::Instant::now();
+        let emit = |stats: &mut super::TransferStats, ms, done| {
+            stats.should_emit(start + std::time::Duration::from_millis(ms), done)
+        };
+        assert!(emit(&mut stats, 0, false));
+        assert!(!emit(&mut stats, 99, false));
+        assert!(emit(&mut stats, 100, false));
+        assert!(!emit(&mut stats, 101, false));
+        assert!(emit(&mut stats, 101, true));
+    }
+
     use super::{
         download_to_path, has_disallowed_components, is_within_app_storage, is_within_data_dir,
-        resolve_path, resolve_request, send, upload_from_path,
+        send, upload_from_path,
     };
+    #[cfg(unix)]
+    use super::{resolve_path, resolve_request};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

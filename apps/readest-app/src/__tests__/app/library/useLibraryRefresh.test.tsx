@@ -9,20 +9,15 @@ const h = vi.hoisted(() => ({
   router: { push: vi.fn(), replace: vi.fn() },
   login: vi.fn(),
   opds: vi.fn(async (_verbose?: boolean) => {}),
-  abs: vi.fn(async () => {}),
-  bookorbit: vi.fn(async () => {}),
   pull: vi.fn(async (_full?: boolean, _verbose?: boolean) => {}),
   stages: [] as (() => Promise<void>)[],
 }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: h.user }) }));
 vi.mock('@/hooks/useAppRouter', () => ({ useAppRouter: () => h.router }));
 vi.mock('@/utils/nav', () => ({ navigateToLogin: (...args: unknown[]) => h.login(...args) }));
+vi.mock('@/services/features/registry', () => ({ isFeatureEnabled: () => true }));
 vi.mock('@/hooks/useOPDSSubscriptions', () => ({
   useOPDSSubscriptions: () => ({ checkOPDSSubscriptions: h.opds }),
-}));
-vi.mock('@/hooks/useABSSync', () => ({ useABSSync: () => ({ checkABSServers: h.abs }) }));
-vi.mock('@/hooks/useBookOrbitLibrarySync', () => ({
-  useBookOrbitLibrarySync: () => ({ checkBookOrbitLibrary: h.bookorbit }),
 }));
 vi.mock('@/hooks/usePullToRefresh', () => ({
   usePullToRefresh: (_ref: unknown, ...stages: (() => Promise<void>)[]) => {
@@ -31,10 +26,6 @@ vi.mock('@/hooks/usePullToRefresh', () => ({
 }));
 
 import { useSettingsStore } from '@/store/settingsStore';
-import {
-  setCachedUserPlan,
-  setCachedCustomizationPurchased,
-} from '@/services/sync/cloudSyncProvider';
 
 vi.mock('@/services/runtimeConfig', () => ({ getRuntimeConfig: () => ({ selfHosted: false }) }));
 import { useLibraryRefresh } from '@/app/library/hooks/useLibraryRefresh';
@@ -45,15 +36,11 @@ beforeEach(() => {
   h.user = null;
   vi.stubEnv('SELF_HOSTED', 'false');
   vi.stubEnv('NEXT_PUBLIC_SELF_HOSTED', 'false');
-  setCachedUserPlan('plus');
-  setCachedCustomizationPurchased(false);
-  useSettingsStore.setState({ settings: { ...defaults, opdsCatalogs: [], absServers: [] } });
+  useSettingsStore.setState({ settings: { ...defaults, opdsCatalogs: [] } });
 });
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
-  setCachedUserPlan(undefined);
-  setCachedCustomizationPurchased(false);
 });
 
 for (const [stage, fullRefresh] of [false, true].entries()) {
@@ -70,7 +57,6 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       await refresh();
       expect(h.login).not.toHaveBeenCalled();
       expect(h.opds).toHaveBeenCalledWith(true);
-      expect(h.bookorbit).toHaveBeenCalledTimes(1);
       expect(h.pull).toHaveBeenCalledWith(fullRefresh, true);
     });
 
@@ -80,8 +66,6 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       's3',
       'onedrive',
       'icloud',
-      'kosync',
-      'bookorbit',
     ] as const)('does not require a Readest account when %s is enabled', async (provider) => {
       const settings = useSettingsStore.getState().settings;
       useSettingsStore.setState({
@@ -92,19 +76,7 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       expect(h.pull).toHaveBeenCalledWith(fullRefresh, true);
     });
 
-    it('prompts for sign-in when the only file backend is paused by the plan gate', async () => {
-      setCachedUserPlan('free');
-      const settings = useSettingsStore.getState().settings;
-      useSettingsStore.setState({
-        settings: { ...settings, webdav: { ...settings.webdav, enabled: true } },
-      });
-      await refresh();
-      expect(h.login).toHaveBeenCalledWith(h.router);
-      expect(h.pull).not.toHaveBeenCalled();
-    });
-
     it('refreshes OPDS even when a configured file backend is paused', async () => {
-      setCachedUserPlan('free');
       const settings = useSettingsStore.getState().settings;
       useSettingsStore.setState({
         settings: {
@@ -120,37 +92,23 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       expect(h.opds).toHaveBeenCalledWith(true);
     });
 
-    it('refreshes Audiobookshelf without a Readest account', async () => {
-      useSettingsStore.getState().settings.absServers = [
-        { id: 'abs', name: 'Audio', url: 'https://audio.example' },
-      ];
+    it('refreshes locally when no external sources are configured', async () => {
       await refresh();
       expect(h.login).not.toHaveBeenCalled();
-      expect(h.abs).toHaveBeenCalledOnce();
+      expect(h.pull).toHaveBeenCalledWith(fullRefresh, true);
+      expect(h.opds).toHaveBeenCalledWith(true);
     });
 
-    it('prompts for sign-in when no external sources are configured', async () => {
-      await refresh();
-      expect(h.login).toHaveBeenCalledWith(h.router);
-      expect(h.pull).not.toHaveBeenCalled();
-      expect(h.opds).not.toHaveBeenCalled();
-      expect(h.abs).not.toHaveBeenCalled();
-    });
-
-    it('ignores disabled and deleted sources when deciding whether to prompt', async () => {
+    it('ignores disabled and deleted sources without prompting', async () => {
       useSettingsStore.getState().settings.opdsCatalogs = [
         { id: 'off', name: 'Off', url: 'https://books.example', disabled: true },
         { id: 'gone', name: 'Gone', url: 'https://books.example', deletedAt: 1 },
       ];
-      useSettingsStore.getState().settings.absServers = [
-        { id: 'off', name: 'Off', url: 'https://audio.example', disabled: true },
-        { id: 'gone', name: 'Gone', url: 'https://audio.example', deletedAt: 1 },
-      ];
       await refresh();
-      expect(h.login).toHaveBeenCalledOnce();
+      expect(h.login).not.toHaveBeenCalled();
     });
 
-    it('keeps signed-in cloud refresh and waits for source checks to finish', async () => {
+    it('waits for source checks to finish', async () => {
       h.user = { id: 'test-user' };
       let finishOPDS!: () => void;
       h.opds.mockImplementationOnce(
@@ -170,7 +128,6 @@ for (const [stage, fullRefresh] of [false, true].entries()) {
       await pending;
       expect(h.login).not.toHaveBeenCalled();
       expect(h.pull).toHaveBeenCalledWith(fullRefresh, true);
-      expect(h.abs).toHaveBeenCalledOnce();
     });
   });
 }

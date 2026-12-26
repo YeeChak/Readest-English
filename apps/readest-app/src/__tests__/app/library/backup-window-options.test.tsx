@@ -15,9 +15,6 @@ vi.mock('@/services/backupService', () => ({
   saveBackupFile: mocks.saveBackupFile,
   restoreFromBackupZip: mocks.restoreFromBackupZip,
 }));
-vi.mock('@/services/sync/replicaSettingsSync', () => ({
-  flushSettingsPublish: mocks.flushSettingsPublish,
-}));
 vi.mock('@/hooks/useFileSelector', () => ({
   useFileSelector: () => ({ selectFiles: mocks.selectFiles }),
 }));
@@ -240,20 +237,6 @@ describe('BackupWindow restored UI language', () => {
     const applyUILanguage = await restoreUILanguage('en', 'ar');
     expect(applyUILanguage).toHaveBeenCalledWith('ar');
     expect(reload).toHaveBeenCalledOnce();
-  });
-
-  it('pushes the restored settings to the cloud before that reload', async () => {
-    const order: string[] = [];
-    mocks.flushSettingsPublish.mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      order.push('pushed');
-    });
-    vi.spyOn(window.location, 'reload').mockImplementation(() => {
-      order.push('reload');
-    });
-    await restoreUILanguage('en', 'ar');
-    await vi.waitFor(() => expect(order).toContain('reload'));
-    expect(order).toEqual(['pushed', 'reload']);
   });
 });
 

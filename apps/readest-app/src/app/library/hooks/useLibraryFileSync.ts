@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
-import { useQuotaStats } from '@/hooks/useQuotaStats';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryStore } from '@/store/libraryStore';
+import { isDriveTokenConnectionFailure, useTransferStore } from '@/store/transferStore';
 import { debounce } from '@/utils/debounce';
 import { getActiveFileSyncBackends } from '@/services/sync/cloudSyncProvider';
 import { runFileLibrarySyncPass } from '@/services/sync/file/runLibrarySync';
@@ -38,9 +38,10 @@ export const useLibraryFileSync = () => {
   const customFonts = useSettingsStore((s) => s.settings?.customFonts);
   const library = useLibraryStore((s) => s.library);
   const libraryLoaded = useLibraryStore((s) => s.libraryLoaded);
-  const { userProfilePlan } = useQuotaStats();
 
-  const hasBackends = getActiveFileSyncBackends(settings, userProfilePlan ?? 'free').length > 0;
+  const backends = getActiveFileSyncBackends(settings);
+  const hasBackends = backends.length > 0;
+  const driveEnabled = backends.includes('gdrive');
 
   // Keep one stable debounced trigger that always calls the latest pass (via
   // ref), so it isn't recreated — and lost — on every settings change.
@@ -52,6 +53,19 @@ export const useLibraryFileSync = () => {
   // library.json until the user next sat on this screen for 5 s (#7464).
   useEffect(() => () => debouncedSync.flush(), [debouncedSync]);
 
+  // A connectivity change need not change the library. Reconcile current data
+  // through the normal sync pass, never replay an old upload or delete.
+  useEffect(() => {
+    if (!driveEnabled || !libraryLoaded) return;
+    const onOnline = () => {
+      if (useTransferStore.getState().getFailedTransfers().some(isDriveTokenConnectionFailure)) {
+        debouncedSync();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [driveEnabled, libraryLoaded, debouncedSync]);
+
   // Library changes — import (adds a row), delete (sets deletedAt), book close
   // (bumps updatedAt) — all mutate `library`, so this single effect covers them
   // plus the initial load pull. A custom font import or delete saves a new
@@ -60,4 +74,5 @@ export const useLibraryFileSync = () => {
     if (!hasBackends || !libraryLoaded) return;
     debouncedSync();
   }, [library, customFonts, libraryLoaded, hasBackends, debouncedSync]);
+  return () => runFileLibrarySyncPass(envConfig, _);
 };

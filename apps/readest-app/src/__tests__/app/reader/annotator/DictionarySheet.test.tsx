@@ -3,7 +3,7 @@
  * replaces DictionaryPopup for `< sm` viewports.
  *
  * Lookups go through real providers backed by the on-disk dict fixtures in
- * `src/__tests__/fixtures/data/dicts/`. The registry module is mocked per
+ * `test-data/dicts/`. The registry module is mocked per
  * test so we can hand the sheet a controlled provider list (real StarDict /
  * DICT instances + a couple of tiny in-test providers for navigation and
  * abort assertions).
@@ -341,6 +341,7 @@ const buildExactProvider = (storedHeadword: string): DictionaryProvider => {
 
 import DictionarySheet from '@/app/reader/components/annotator/DictionarySheet';
 import { pronounceWord, warmWordAudio } from '@/services/tts/wordPronouncer';
+import { useThemeStore } from '@/store/themeStore';
 
 const renderSheet = (
   props: Partial<{
@@ -376,6 +377,7 @@ const resetStoreToEmpty = () => {
 
 beforeEach(() => {
   providersForNextRender.length = 0;
+  contextLookup.mockClear();
   mockOpenUrl.mockClear();
   mockConvertBlobUrlToDataUrl.mockClear();
   resetStoreToEmpty();
@@ -390,6 +392,29 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('DictionarySheet — header', () => {
+  it('keeps the definitions clear of changing navigation insets without replacing the lookup', async () => {
+    const { safeAreaInsets } = useThemeStore.getState();
+    providersForNextRender.push(buildRealStarDictProvider());
+    const sheet = renderSheet({ word: 'hello' });
+    try {
+      const header = screen.getByTestId('dialog-header').firstElementChild;
+      expect(header?.classList.contains('overflow-y-auto')).toBe(true);
+      expect(header?.classList.contains('max-h-[40dvh]')).toBe(true);
+      const body = screen.getByTestId('dialog-body').firstElementChild as HTMLElement;
+      for (const bottom of [34, 0]) {
+        act(() => {
+          useThemeStore.setState({ safeAreaInsets: { top: 0, left: 0, right: 0, bottom } });
+        });
+        expect(body.style.paddingBottom).toBe(`${bottom}px`);
+        expect(screen.getByTestId('dialog-body').firstElementChild).toBe(body);
+        expect(screen.getByTestId('dict-title').textContent).toBe('hello');
+      }
+    } finally {
+      sheet.unmount();
+      useThemeStore.setState({ safeAreaInsets });
+    }
+  });
+
   it('renders the looked-up word and a manage button; no back button at history length 1', async () => {
     providersForNextRender.push(buildRealStarDictProvider());
     renderSheet({ word: 'hello', onManage: vi.fn() });
@@ -549,30 +574,15 @@ describe('DictionarySheet — expand / collapse', () => {
     await waitFor(() => expect(expanded()).toBe('true'));
   });
 
-  it('keeps a tap that lands before the auto-expand effects settle', async () => {
+  it('keeps a manual fold while the dictionary is still loading', async () => {
     providersForNextRender.push(buildRealStarDictProvider());
     renderSheet({ word: 'hello' });
 
-    // Tap the moment the card first renders expanded, before React flushes
-    // that render's effects: the pending auto-expand pass must not undo it.
-    const card = () => screen.queryByTestId('dict-card');
-    let tapped = false;
-    const observer = new MutationObserver(() => {
-      if (tapped || card()?.getAttribute('aria-expanded') !== 'true') return;
-      tapped = true;
-      card()!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    observer.observe(screen.getByTestId('dialog-body'), {
-      attributes: true,
-      attributeFilter: ['aria-expanded'],
-      subtree: true,
-    });
-    await waitForStarDict(() => expect(tapped).toBe(true));
-    observer.disconnect();
-
-    await waitFor(() => expect(card()?.getAttribute('aria-expanded')).toBe('false'));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(card()?.getAttribute('aria-expanded')).toBe('false');
+    const card = screen.getByTestId('dict-card');
+    expect(card.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(card);
+    await waitForStarDict(() => screen.getByText('CMU American English spelling'));
+    expect(card.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('stays open when the click ends a text selection in the card (#7731)', async () => {
@@ -597,9 +607,9 @@ describe('DictionarySheet — expand / collapse', () => {
     await waitFor(() => expect(expanded()).toBe('false'));
   });
 
-  it('defaults to collapsed when more than 3 providers have results', async () => {
-    // Four providers, all with content → > 3 → default-collapsed.
+  it('shows one dictionary at a time, starting with the highest ranked hit', async () => {
     const providers: DictionaryProvider[] = [];
+    const oxford = "Oxford Advanced Learner's English-Chinese Dictionary (10th edition)";
     for (let i = 0; i < 4; i++) {
       providers.push({
         id: `pseudo:${i}`,
@@ -607,19 +617,33 @@ describe('DictionarySheet — expand / collapse', () => {
         label: `Pseudo ${i}`,
         async lookup(word, ctx) {
           ctx.container.append(document.createTextNode(`def for ${word} #${i}`));
-          return { ok: true, headword: word, sourceLabel: `Pseudo ${i}` };
+          return { ok: true, headword: word, sourceLabel: i === 0 ? oxford : `Pseudo ${i}` };
         },
       });
     }
     providersForNextRender.push(...providers);
     renderSheet({ word: 'hello' });
 
-    await waitFor(() => screen.getByText('Pseudo 0'));
+    await waitFor(() => screen.getByText('def for hello #0'));
     const cards = screen.getAllByTestId('dict-card');
     expect(cards).toHaveLength(4);
-    for (const card of cards) {
-      expect(card.getAttribute('aria-expanded')).toBe('false');
-    }
+    const visible = () => cards.filter((card) => !card.closest('[hidden]'));
+    expect(visible()).toEqual([cards[0]]);
+    const picker = screen.getByLabelText('Switch dictionary') as HTMLSelectElement;
+    expect(picker.title).toBe(oxford);
+    expect(picker.options[0]?.text).toContain('Oxford Advanced (EN–ZH)');
+    expect(picker.options[2]?.text).toBe('Pseudo 2');
+    fireEvent.change(picker, { target: { value: 'pseudo:2' } });
+    expect(visible()).toEqual([cards[2]]);
+    expect(cards[2]?.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.change(picker, { target: { value: 'pseudo:3' } });
+    expect(visible()).toEqual([cards[3]]);
+    const fourth = screen.getByRole('button', { name: 'Pseudo 3' });
+    expect(fourth.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.keyDown(fourth, { key: 'ArrowRight' });
+    expect(document.activeElement?.textContent).toBe('Oxford Advanced');
+    fireEvent.click(document.activeElement!);
+    expect(visible()).toEqual([cards[0]]);
   });
 });
 
@@ -788,14 +812,12 @@ describe('DictionarySheet — context dictionary AI translator (#7669)', () => {
     const contextCard = picker.closest('[data-testid="dict-card"]')!;
     const otherCards = () =>
       screen.getAllByTestId('dict-card').filter((card) => card !== contextCard);
-    // Four results: every card starts collapsed.
-    await waitFor(() =>
-      expect(otherCards().map((c) => c.getAttribute('aria-expanded'))).toEqual([
-        'false',
-        'false',
-        'false',
-      ]),
-    );
+    expect(screen.getAllByTestId('dict-card')[0]).toBe(contextCard);
+    const visible = () => otherCards().filter((card) => !card.closest('[hidden]'));
+    expect(visible()).toEqual([otherCards()[0]]);
+    fireEvent.click(screen.getByRole('button', { name: 'two' }));
+    expect(contextLookup).toHaveBeenCalledTimes(1);
+    expect(visible()).toEqual([otherCards()[1]]);
 
     picker.focus();
     await act(async () => {
@@ -803,11 +825,7 @@ describe('DictionarySheet — context dictionary AI translator (#7669)', () => {
     });
 
     // While the new translator answers, nothing else moves and focus stays put.
-    expect(otherCards().map((c) => c.getAttribute('aria-expanded'))).toEqual([
-      'false',
-      'false',
-      'false',
-    ]);
+    expect(visible()).toEqual([otherCards()[1]]);
     expect(screen.getByLabelText('AI Translator')).toBe(picker);
     expect(document.activeElement).toBe(picker);
     expect(contextCard.querySelector('[data-testid="dict-card-skeleton"]')).not.toBeNull();
@@ -815,11 +833,7 @@ describe('DictionarySheet — context dictionary AI translator (#7669)', () => {
     await act(async () => release());
     await waitFor(() => expect(screen.getByText('claude explains hello')).toBeTruthy());
     expect(contextCard.querySelector('[data-testid="dict-card-skeleton"]')).toBeNull();
-    expect(otherCards().map((c) => c.getAttribute('aria-expanded'))).toEqual([
-      'false',
-      'false',
-      'false',
-    ]);
+    expect(visible()).toEqual([otherCards()[1]]);
   });
 
   it('shows no picker with a single AI translator', async () => {

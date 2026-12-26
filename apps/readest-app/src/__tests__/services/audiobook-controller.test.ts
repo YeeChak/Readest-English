@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { AudiobookController } from '@/services/audiobook/AudiobookController';
 import { SKIP_FORWARD_SEC } from '@/services/playback/playbackSource';
 import type { AudiobookClock } from '@/services/audiobook/AudiobookClock';
-import type { ABSChapter, ABSTrack } from '@/types/audiobookshelf';
+import type { AudioChapter, AudioTrack } from '@/types/audiobook';
 
 class FakeClock implements AudiobookClock {
   currentTime = 0;
@@ -36,7 +36,7 @@ class FakeClock implements AudiobookClock {
   }
 }
 
-const track = (index: number, startOffset: number, duration: number): ABSTrack => ({
+const track = (index: number, startOffset: number, duration: number): AudioTrack => ({
   index,
   startOffset,
   duration,
@@ -51,7 +51,7 @@ const source = () => ({
   chapters: [
     { id: 0, start: 0, end: 90, title: 'One' },
     { id: 1, start: 90, end: 200, title: 'Two' },
-  ] as ABSChapter[],
+  ] as AudioChapter[],
   resolveUrl: (p: string) => `http://x${p}?token=t`,
   startAt: 0,
 });
@@ -310,11 +310,8 @@ describe('AudiobookController', () => {
     expect(onEnd).toHaveBeenCalledExactlyOnceWith(160);
   });
 
-  it('getTitle returns the source title (the episode title when playing a podcast episode)', () => {
-    controller = new AudiobookController(
-      { ...source(), episodeId: 'ep1', title: 'Episode One' },
-      clock,
-    );
+  it('getTitle returns the source title', () => {
+    controller = new AudiobookController({ ...source(), title: 'Episode One' }, clock);
     expect(controller.getTitle()).toBe('Episode One');
   });
 

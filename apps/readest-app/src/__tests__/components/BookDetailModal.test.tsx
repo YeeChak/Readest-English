@@ -403,17 +403,6 @@ describe('Upload to Cloud', () => {
     fireEvent.click(screen.getByTitle('Upload to Cloud'));
   };
 
-  it('sends a signed-out user to sign in instead of queuing an upload', () => {
-    auth.user = null;
-    const onUpload = vi.fn();
-    renderUpload(onUpload);
-
-    expect(onUpload).not.toHaveBeenCalled();
-    expect(router.push).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/^\/auth\?redirect=/),
-    );
-  });
-
   // Sign-in is only for an upload that has to go to Readest Cloud. A
   // self-hosted build syncs WebDAV without an account, and with no provider on
   // the upload's own hint says to turn one on.

@@ -4,19 +4,11 @@ import { NextRequest } from 'next/server';
 import { DELETE, GET, PATCH, POST } from '@/app/api/notion/[...path]/route';
 import { NOTION_API_VERSION } from '@/services/constants';
 
-const READEST_JWT = 'Bearer readest-jwt';
 const NOTION_SECRET = 'Bearer secret_test';
-
-vi.mock('@/utils/access', () => ({
-  validateUserAndToken: vi.fn(async (header: string | null | undefined) =>
-    header === READEST_JWT ? { user: { id: 'user-1' }, token: 'readest-jwt' } : {},
-  ),
-}));
 
 const params = (path: string[]) => ({ params: Promise.resolve({ path }) });
 const sameOriginHeaders = {
   origin: 'https://web.readest.com',
-  authorization: READEST_JWT,
   'x-notion-token': NOTION_SECRET,
 };
 
@@ -51,34 +43,12 @@ describe('Notion proxy', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test('requires an authenticated Readest user, not just a Notion-shaped token', async () => {
-    const anonymous = new NextRequest('https://web.readest.com/api/notion/users/me', {
-      headers: { origin: 'https://web.readest.com', 'x-notion-token': NOTION_SECRET },
-    });
-    // A well-formed Notion secret in `authorization` must not stand in for the
-    // Readest JWT: that was exactly the pre-auth relay hole.
-    const notionSecretAsCallerAuth = new NextRequest(
-      'https://web.readest.com/api/notion/users/me',
-      {
-        headers: {
-          origin: 'https://web.readest.com',
-          authorization: NOTION_SECRET,
-          'x-notion-token': NOTION_SECRET,
-        },
-      },
-    );
-
-    expect((await GET(anonymous, params(['users', 'me']))).status).toBe(403);
-    expect((await GET(notionSecretAsCallerAuth, params(['users', 'me']))).status).toBe(403);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   test('requires a same-origin browser request and a well-formed Notion token', async () => {
     const crossOrigin = new NextRequest('https://web.readest.com/api/notion/users/me', {
       headers: { ...sameOriginHeaders, origin: 'https://evil.example' },
     });
     const missingNotionToken = new NextRequest('https://web.readest.com/api/notion/users/me', {
-      headers: { origin: 'https://web.readest.com', authorization: READEST_JWT },
+      headers: { origin: 'https://web.readest.com' },
     });
     const notBearer = new NextRequest('https://web.readest.com/api/notion/users/me', {
       headers: { ...sameOriginHeaders, 'x-notion-token': 'Basic nope' },
@@ -105,7 +75,6 @@ describe('Notion proxy', () => {
       expect((await GET(request, params(['users', 'me']))).status).toBe(200);
       const headers = fetchMock.mock.calls[0]![1].headers as Record<string, string>;
       expect(headers['authorization']).toBe(secret);
-      expect(headers['authorization']).not.toContain('readest-jwt');
     }
   });
 

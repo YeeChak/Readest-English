@@ -5,7 +5,6 @@ import { configureZip } from '@/utils/zip';
 import { getOSPlatform } from '@/utils/misc';
 import { installPDFImageShrink } from '@/libs/pdfImageShrink';
 import { stripDuplicateMarker } from '@/utils/path';
-import type { WidePagesOptions } from '@/utils/spread';
 import * as epubcfi from 'foliate-js/epubcfi.js';
 
 export const CFI = epubcfi;
@@ -101,28 +100,8 @@ export type BookMetadata = {
 
   calibreColumns?: CalibreCustomColumn[];
   feedUrl?: string;
-
-  // Audiobookshelf mirrors. An ABS stub is fileless: its identity is the
-  // synthetic `abs://<serverId>/<itemId>` filePath, and the library badge is
-  // drawn from duration / media type / episode count. None of those have a
-  // cloud `books` column (and the push strips filePath as device-local), so
-  // they ride across inside this synced metadata payload, exactly as a feed
-  // book carries `feedUrl`. Built and read back in src/utils/audiobook.ts.
-  absSource?: string;
-  absMediaType?: 'podcast' | 'ebook';
-  absEpisodeCount?: number;
-  absDuration?: number;
-  // The partial MD5 of an ABS ebook's file, which KOReader uses as the
-  // book's id; the hash comes from the abs:// path instead (#7088).
-  absFileHash?: string;
-  // The file name KOSync's File Name checksum hashes for this book, set in
-  // Sync Info to match the other reader's file. Overrides the File Name
-  // Format, and syncs here so every Readest device sends the same name (#7864).
-  kosyncFilename?: string;
   // BookOrbit bookshelf sync identity (`bookorbit:ebook:<bookId>:<fileId>`).
   bookOrbitSource?: string;
-  bookOrbitFileHash?: string;
-  bookOrbitHasAudiobook?: boolean;
 };
 
 export type BookMediaSource =
@@ -176,22 +155,14 @@ export const EXTS: Record<BookFormat, string> = {
   MOBI: 'mobi',
   AZW: 'azw',
   AZW3: 'azw3',
-  CBZ: 'cbz',
   FB2: 'fb2',
   FBZ: 'fbz',
   TXT: 'txt',
   MD: 'md',
-  // Kept as a .zip, a TextPack included: the loader tells it from a comic or an
-  // EPUB by what the zip holds, not by its name.
   TEXTBUNDLE: 'zip',
   HTML: 'html',
-  // ABS books stream from the server and never have a real on-disk file, so
-  // this extension is never used to write or look up a file. It exists only
-  // to satisfy the Record<BookFormat, string> exhaustiveness check.
-  ABS: 'abs',
   // Same for OPDS audio: the tracks are fetched from the catalog, never stored.
   OPDSAUDIO: 'opdsaudio',
-  BOOKORBIT: 'bookorbit',
 };
 
 export const MIMETYPES: Record<BookFormat, string[]> = {
@@ -200,20 +171,15 @@ export const MIMETYPES: Record<BookFormat, string[]> = {
   MOBI: ['application/x-mobipocket-ebook'],
   AZW: ['application/vnd.amazon.ebook'],
   AZW3: ['application/vnd.amazon.mobi8-ebook', 'application/x-mobi8-ebook'],
-  CBZ: ['application/vnd.comicbook+zip', 'application/zip', 'application/x-cbz'],
   FB2: ['application/x-fictionbook+xml', 'text/xml', 'application/xml'],
   FBZ: ['application/x-zip-compressed-fb2', 'application/zip'],
   TXT: ['text/plain'],
   MD: ['text/markdown', 'text/x-markdown'],
-  // Listed after CBZ, so an application/zip download still saves as a comic.
   TEXTBUNDLE: ['application/zip'],
   HTML: ['text/html'],
-  // Never matched against a real download; see the EXTS.ABS comment above.
-  ABS: ['application/vnd.audiobookshelf'],
   // OPDS audio is identified from the acquisition link (services/opds/formats),
   // never by looking a BookFormat up here.
   OPDSAUDIO: [],
-  BOOKORBIT: [],
 };
 
 export interface DocumentLoaderOptions {
@@ -226,13 +192,6 @@ export interface DocumentLoaderOptions {
    * EPUB when the prefetch cache is hit.
    */
   nativeFilePath?: string;
-  /**
-   * Lay out each wide page of a comic (a double-page spread stored as one
-   * image) as a spread of its own. The pages are measured up front, reading
-   * every page's header, unless `known` holds what an earlier open found; and
-   * each again as it loads, which `onFound` hears of. Only the reader asks.
-   */
-  widePages?: WidePagesOptions;
 }
 
 type PDFJSGlobal = {
@@ -297,7 +256,6 @@ export { WorkerMessageHandler };`,
 // so the read can be started BEFORE the (slower) Rust prefetch RPC and the
 // two overlap instead of serializing in front of EPUB.init().
 type Entry = import('@zip.js/zip.js').Entry;
-type FileEntry = import('@zip.js/zip.js').FileEntry;
 
 async function openZipEntries(file: File): Promise<Entry[]> {
   await configureZip();
@@ -305,30 +263,6 @@ async function openZipEntries(file: File): Promise<Entry[]> {
   const reader = new ZipReader(new BlobReader(file));
   return reader.getEntries();
 }
-
-const COMIC_IMAGE_EXTS = [
-  '.jpg',
-  '.jpeg',
-  '.png',
-  '.gif',
-  '.bmp',
-  '.webp',
-  '.svg',
-  '.jxl',
-  '.avif',
-];
-
-// A plain .zip of images is a comic without the .cbz name (issue #7038).
-// Directories, macOS resource forks, dotfiles and ComicInfo.xml don't count.
-const isImageArchive = (entries: { filename: string; directory?: boolean }[]) => {
-  const files = entries
-    .filter((e) => !e.directory && !e.filename.startsWith('__MACOSX/'))
-    .map((e) => e.filename.split('/').pop()!.toLowerCase())
-    .filter((name) => name && !name.startsWith('.') && name !== 'comicinfo.xml');
-  return (
-    files.length > 0 && files.every((name) => COMIC_IMAGE_EXTS.some((ext) => name.endsWith(ext)))
-  );
-};
 
 // The Markdown text of a zip that holds one document with its images: the
 // `text.md` of a TextPack (a zipped TextBundle, textbundle.org), or the only
@@ -389,12 +323,10 @@ const makeLegacyNameFinder = (entries: Entry[], text: Entry) => {
 export class DocumentLoader {
   private file: File;
   private nativeFilePath?: string;
-  private widePages?: WidePagesOptions;
 
   constructor(file: File, options: DocumentLoaderOptions = {}) {
     this.file = file;
     this.nativeFilePath = options.nativeFilePath;
-    this.widePages = options.widePages;
   }
 
   private async isZip(): Promise<boolean> {
@@ -480,7 +412,7 @@ export class DocumentLoader {
     const { TextWriter, BlobWriter } = await import('@zip.js/zip.js');
     // The central-directory read may already be in flight (started by the
     // caller before the Rust prefetch, see open()); fall back to starting
-    // it here for formats that never prefetch (CBZ/FBZ).
+    // it here for formats that never prefetch (FBZ).
     const entries = await (entriesPromise ?? openZipEntries(this.file));
     const map = new Map(entries.map((entry) => [entry.filename, entry]));
     const lowercaseMap = new Map<string, Entry | null>();
@@ -534,27 +466,8 @@ export class DocumentLoader {
       return this.nativeFilePath ? { path: this.nativeFilePath, start, end } : null;
     };
 
-    // A comic page stored without compression is read in one range after its
-    // local header, instead of zip.js's chunks (#8853).
-    const comic = this.isCBZ() || (!this.isFBZ() && isImageArchive(entries));
-    const readBlob = async (entry: FileEntry, type = '') => {
-      // Native slices allocate the whole range. Keep large or remote pages on the chunked reader.
-      const direct =
-        !('open' in this.file) ||
-        (this.nativeFilePath && entry.uncompressedSize <= 8 * 1024 * 1024);
-      if (comic && direct && entry.compressionMethod === 0) {
-        const source = await getMediaSource(entry.filename, type);
-        // Snapshot the page before a replacement can invalidate its backing file.
-        if (source && 'blob' in source) return new Response(source.blob.stream()).blob();
-        if (source && 'start' in source) {
-          const bytes = await this.file.slice(source.start, source.end).arrayBuffer();
-          if (bytes.byteLength === entry.uncompressedSize) return new Blob([bytes], { type });
-        }
-      }
-      return entry.getData(new BlobWriter(type));
-    };
     const loadBlob = load((entry: Entry, type?: string) =>
-      !entry.directory ? readBlob(entry, type) : null,
+      !entry.directory ? entry.getData(new BlobWriter(type)) : null,
     );
 
     // Prefetch fast-path: foliate-js's EPUB.init() reads container.xml,
@@ -621,7 +534,6 @@ export class DocumentLoader {
       getMediaSource,
       getSize,
       getComment,
-      comic,
       sha1: undefined,
     };
   }
@@ -634,12 +546,6 @@ export class DocumentLoader {
    */
   private get filename(): string {
     return stripDuplicateMarker(this.file.name ?? '');
-  }
-
-  private isCBZ(): boolean {
-    return (
-      this.file.type === 'application/vnd.comicbook+zip' || this.filename.endsWith(`.${EXTS.CBZ}`)
-    );
   }
 
   private isFB2(): boolean {
@@ -720,10 +626,7 @@ export class DocumentLoader {
       }
       if (await this.isZip()) {
         // EPUB-only fast path: ask Rust to pre-read OPF/nav/ncx + sizes.
-        // CBZ/FBZ skip this -- they have no OPF and Rust has no parser
-        // for them. We probe `isEPUBLike()` (= isZip but not CBZ/FBZ)
-        // so the prefetch RPC only fires when it can actually be used.
-        const isEPUBLike = !this.isCBZ() && !this.isFBZ();
+        const isEPUBLike = !this.isFBZ();
         // The central-directory read has no data dependency on the Rust
         // prefetch (which only feeds loadText's textCache/sizes), so start
         // it first and let the two overlap. On Android a multi-MB central
@@ -746,22 +649,7 @@ export class DocumentLoader {
         const { entries } = loader;
         const bundleText = findBundleText(entries);
 
-        if (loader.comic) {
-          const { makeComicBook } = await import('foliate-js/comic-book.js');
-          if (this.widePages) {
-            const { measureWidePages, trackWidePages } = await import('@/utils/spread');
-            const { known, onFound } = this.widePages;
-            const pages = trackWidePages(loader, onFound);
-            book = await makeComicBook(pages.loader, this.file);
-            pages.attach(
-              book.sections,
-              known ?? (await measureWidePages(this.file, entries, this.nativeFilePath)),
-            );
-          } else {
-            book = await makeComicBook(loader, this.file);
-          }
-          format = 'CBZ';
-        } else if (this.isFBZ()) {
+        if (this.isFBZ()) {
           const entry = entries.find((entry) => entry.filename.endsWith(`.${EXTS.FB2}`));
           const blob = await loader.loadBlob((entry ?? entries[0]!).filename);
           const { makeFB2 } = await import('foliate-js/fb2.js');

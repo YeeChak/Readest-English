@@ -124,8 +124,8 @@ describe('applyFixedlayoutStyles page colors', () => {
     expect(css).not.toMatch(/body\s*{[^}]*background-color/);
   });
 
-  it('still themes app-rendered pages (PDF, comics) in dark mode', () => {
-    for (const format of ['PDF', 'CBZ'] as const) {
+  it('still themes app-rendered pages (PDF) in dark mode', () => {
+    for (const format of ['PDF'] as const) {
       const css = fixedLayoutCss(makeViewSettings(), darkTheme, format);
       expect(css).toContain('color-scheme: dark');
       expect(css).toMatch(/body\s*{[^}]*background-color: var\(--theme-bg-color\)/);
@@ -167,8 +167,6 @@ describe('PDF dark mode (#6548)', () => {
   it('does not invert a PDF page the renderer already recolored to the theme', () => {
     const vs = makeViewSettings({ invertImgColorInDark: true, applyThemeToPDF: true });
     expect(fixedLayoutCss(vs, darkTheme, 'PDF')).not.toContain('invert(');
-    // comics are not recolored by the renderer, so they still invert
-    expect(fixedLayoutCss(vs, darkTheme, 'CBZ')).toContain('invert(100%)');
   });
 
   it('does not blend a themed PDF page into the background again', () => {

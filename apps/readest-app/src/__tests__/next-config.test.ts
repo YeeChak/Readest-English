@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import nextConfig from '../../next.config.mjs';
-import { SEND_INBOX_FILE_MAX_BYTES } from '@/services/constants';
 
 /** Next's own `getCloneableBody` fallback (`DEFAULT_BODY_CLONE_SIZE_LIMIT`). */
 const NEXT_DEFAULT_BODY_CLONE_LIMIT = 10 * 1024 * 1024;
@@ -15,8 +14,31 @@ const loadSelfHostedConfig = async () => {
 };
 
 describe('Next.js static asset headers', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  test('keeps web reader and annotation routes without a hosted book share', async () => {
+    const web = await loadSelfHostedConfig();
+    const rules = await web.rewrites?.();
+    expect(Array.isArray(rules) && rules.map((rule) => rule.source)).toEqual([
+      '/reader/:ids',
+      '/o/book/:hash/annotation/:id',
+    ]);
+  });
+
+  test('omits server routes during static export', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    vi.resetModules();
+    const tauri = (await import('../../next.config.mjs')).default;
+    expect(tauri.output).toBe('export');
+    expect(tauri.rewrites).toBeUndefined();
+    expect(tauri.headers).toBeUndefined();
+  });
   test('keeps bundled workers cross-origin isolated', async () => {
-    const rules = ((await nextConfig.headers?.()) ?? []) as Array<{
+    const web = await loadSelfHostedConfig();
+    const rules = ((await web.headers?.()) ?? []) as Array<{
       source: string;
       headers: Array<{ key: string; value: string }>;
     }>;
@@ -46,22 +68,11 @@ describe('Proxy request body clone limit', () => {
     );
   });
 
-  // The clone is buffered in memory before any handler can reject it, so the
-  // ceiling is also an unauthenticated memory budget on every /api/* route.
-  // Only the self-hosted image — which may proxy whole book files through the
-  // Node server — gets real headroom, so it is also the only build guaranteed
-  // to carry the largest body our own routes accept. Cloudflare and Vercel
-  // never reach this code path, leaving `next start` as the one place where the
-  // narrower budget can still clip an inbox upload.
-  test('only the self-hosted Docker build covers the largest API route body', async () => {
+  test('uses the same request buffer budget in Docker after inbox removal', async () => {
     const selfHosted = await loadSelfHostedConfig();
-
     expect(selfHosted.output).toBe('standalone');
-    expect(selfHosted.experimental?.proxyClientMaxBodySize).toBeGreaterThanOrEqual(
-      SEND_INBOX_FILE_MAX_BYTES,
-    );
-    expect(selfHosted.experimental?.proxyClientMaxBodySize).toBeGreaterThan(
-      nextConfig.experimental?.proxyClientMaxBodySize as number,
+    expect(selfHosted.experimental?.proxyClientMaxBodySize).toEqual(
+      nextConfig.experimental?.proxyClientMaxBodySize,
     );
   });
 });

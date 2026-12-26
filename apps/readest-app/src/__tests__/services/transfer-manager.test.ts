@@ -3,10 +3,10 @@ import { describe, test, expect, beforeEach, afterEach, vi, type Mock } from 'vi
 import { useTransferStore, TransferItem } from '@/store/transferStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import type { SystemSettings } from '@/types/settings';
-import { setCachedUserPlan } from '@/services/sync/cloudSyncProvider';
-import { runFileBookDownload } from '@/services/sync/file/runLibrarySync';
+import { runFileBookDownload, runFileBookUpload } from '@/services/sync/file/runLibrarySync';
 
 vi.mock('@/services/sync/file/runLibrarySync', () => ({
+  runFileBookUpload: vi.fn(async () => true),
   runFileBookDownload: vi.fn(async () => true),
 }));
 
@@ -116,13 +116,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(runFileBookDownload).mockResolvedValue(true);
   localStorage.clear();
-  // Book uploads are gated on the selected cloud sync provider and
-  // deferred until settings hydrate; hydrate with Readest Cloud selected
-  // so the pre-gating behavior under test is preserved.
   useSettingsStore.setState({
     settings: {
       version: 1,
-      webdav: { enabled: false },
+      webdav: { enabled: true },
       googleDrive: { enabled: false },
     } as SystemSettings,
   });
@@ -131,7 +128,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  setCachedUserPlan('free');
   vi.restoreAllMocks();
 });
 
@@ -199,7 +195,7 @@ describe('TransferManager', () => {
   // ── initialize ───────────────────────────────────────────────────
   describe('initialize', () => {
     test('loads persisted queue from localStorage', async () => {
-      const item = makeTransferItem({ id: 'persisted-1', status: 'pending' });
+      const item = makeTransferItem({ id: 'persisted-1', status: 'pending', type: 'download' });
       const data = {
         transfers: { 'persisted-1': item },
         isQueuePaused: true,
@@ -212,6 +208,32 @@ describe('TransferManager', () => {
       const store = useTransferStore.getState();
       expect(store.transfers['persisted-1']).toBeDefined();
       expect(store.isQueuePaused).toBe(true);
+    });
+
+    test('restores provider history and skips pending uploads from the old queue', async () => {
+      const upload = makeTransferItem({ id: 'legacy', type: 'upload', status: 'pending' });
+      const file = makeTransferItem({
+        id: 'dav',
+        kind: 'file',
+        provider: 'webdav',
+        status: 'completed',
+      });
+      localStorage.setItem(
+        'readest_transfer_queue',
+        JSON.stringify({
+          schemaVersion: 1,
+          transfers: { legacy: upload, dav: file },
+          isQueuePaused: false,
+        }),
+      );
+      await transferManager.initialize(
+        makeAppService() as never,
+        () => [makeBook()],
+        vi.fn(),
+        translationFn,
+      );
+      expect(useTransferStore.getState().transfers).toEqual({ dav: file });
+      expect(runFileBookUpload).not.toHaveBeenCalled();
     });
 
     test('persists provider activity completed before manager initialization', async () => {
@@ -234,8 +256,8 @@ describe('TransferManager', () => {
       ]);
       transferManager.queueDownload(book);
       await vi.advanceTimersByTimeAsync(500);
-      expect(first['downloadBook']).toHaveBeenCalledTimes(1);
-      expect(second['downloadBook']).not.toHaveBeenCalled();
+      expect(runFileBookDownload).toHaveBeenCalledTimes(1);
+      expect(await vi.mocked(runFileBookDownload).mock.calls[0]![0].getAppService()).toBe(first);
     });
 
     test('is idempotent — second call is a no-op', async () => {
@@ -291,28 +313,6 @@ describe('TransferManager', () => {
       const id1 = transferManager.queueUpload(makeBook());
       const id2 = transferManager.queueUpload(makeBook());
       expect(id1).toBe(id2);
-    });
-
-    test('never uploads a BookOrbit book to Readest Cloud', async () => {
-      const appService = makeAppService();
-      await transferManager.initialize(
-        appService as never,
-        () => [makeBook()],
-        vi.fn(),
-        translationFn,
-      );
-
-      const book = makeBook({
-        downloadedAt: 1,
-        metadata: {
-          title: 'T',
-          author: 'A',
-          language: 'en',
-          bookOrbitSource: 'bookorbit:ebook:1:2',
-        },
-      });
-      expect(transferManager.queueUpload(book)).toBeNull();
-      expect(Object.keys(useTransferStore.getState().transfers)).toEqual([]);
     });
 
     test('respects custom priority', async () => {
@@ -376,43 +376,6 @@ describe('TransferManager', () => {
       );
 
       const id = transferManager.queueDownload(makeBook(), 10, true);
-      const transfer = useTransferStore.getState().transfers[id!];
-      expect(transfer!.isBackground).toBe(true);
-    });
-  });
-
-  // ── queueDelete ──────────────────────────────────────────────────
-  describe('queueDelete', () => {
-    test('returns null when not initialized', () => {
-      const result = transferManager.queueDelete(makeBook());
-      expect(result).toBeNull();
-    });
-
-    test('queues a delete and returns a transfer id', async () => {
-      const appService = makeAppService();
-      await transferManager.initialize(
-        appService as never,
-        () => [makeBook()],
-        vi.fn(),
-        translationFn,
-      );
-
-      const id = transferManager.queueDelete(makeBook());
-      expect(id).toBeTruthy();
-      const transfer = useTransferStore.getState().transfers[id!];
-      expect(transfer!.type).toBe('delete');
-    });
-
-    test('supports isBackground flag', async () => {
-      const appService = makeAppService();
-      await transferManager.initialize(
-        appService as never,
-        () => [makeBook()],
-        vi.fn(),
-        translationFn,
-      );
-
-      const id = transferManager.queueDelete(makeBook(), 10, true);
       const transfer = useTransferStore.getState().transfers[id!];
       expect(transfer!.isBackground).toBe(true);
     });
@@ -706,22 +669,6 @@ describe('TransferManager', () => {
         );
       };
 
-      test('counts an uploaded book file under Readest Cloud', async () => {
-        const book = makeBook({ hash: 'h1', title: 'Dune' });
-        await setup(makeAppService(), book);
-
-        transferManager.queueUpload(book);
-        await vi.advanceTimersByTimeAsync(500);
-
-        expect(readFlowState().entries[0]).toMatchObject({
-          connector: 'readest-cloud',
-          direction: 'push',
-          kind: 'books',
-          count: 1,
-          bookTitle: 'Dune',
-        });
-      });
-
       test('leaves a file backend download to the backend that served it', async () => {
         const book = makeBook({ hash: 'h1', title: 'Dune' });
         await setup(makeAppService(), book);
@@ -732,103 +679,6 @@ describe('TransferManager', () => {
 
         expect(readFlowState().entries).toEqual([]);
       });
-
-      test('records a transfer only after its last retry fails', async () => {
-        const book = makeBook({ hash: 'h1', title: 'Dune' });
-        const appService = makeAppService();
-        appService['uploadBook'] = vi
-          .fn()
-          .mockRejectedValue(new Error('Insufficient storage quota'));
-        await setup(appService, book);
-
-        transferManager.queueUpload(book);
-        await vi.advanceTimersByTimeAsync(500);
-
-        expect(readFlowState().entries[0]).toMatchObject({
-          direction: 'push',
-          error: 'Insufficient storage quota',
-        });
-      });
-
-      test('flags the file backend when it does not hold a book and there is no cloud copy', async () => {
-        setCachedUserPlan('plus');
-        useSettingsStore.setState({
-          settings: {
-            version: 1,
-            readestCloud: { enabled: false },
-            webdav: { enabled: true, serverUrl: 'http://dav', username: 'u', password: 'p' },
-            googleDrive: { enabled: false },
-          } as unknown as SystemSettings,
-        });
-        vi.mocked(runFileBookDownload).mockResolvedValue(false);
-        const book = makeBook({ hash: 'h1', title: 'Dune' });
-        await setup(makeAppService(), book);
-
-        transferManager.queueDownload(book);
-        await vi.advanceTimersByTimeAsync(30000);
-
-        const { entries } = readFlowState();
-        expect(entries[0]).toMatchObject({ connector: 'webdav', direction: 'pull', kind: 'books' });
-        expect(entries[0]?.error).toBeTruthy();
-        expect(entries.some((entry) => entry.connector === 'readest-cloud')).toBe(false);
-      });
-
-      test('leaves cloud deletes out of the counts', async () => {
-        const book = makeBook({ hash: 'h1', title: 'Dune' });
-        await setup(makeAppService(), book);
-
-        transferManager.queueDelete(book);
-        await vi.advanceTimersByTimeAsync(500);
-
-        expect(readFlowState().entries).toEqual([]);
-      });
-    });
-
-    test('successful upload calls appService.uploadBook and updates book', async () => {
-      const book = makeBook({ hash: 'h1', title: 'Test Upload' });
-      const appService = makeAppService();
-      const updateBook = vi.fn().mockResolvedValue(undefined);
-
-      await transferManager.initialize(
-        appService as never,
-        () => [book],
-        updateBook,
-        translationFn,
-      );
-
-      const id = transferManager.queueUpload(book)!;
-
-      // Let the async queue processing run
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(appService['uploadBook']).toHaveBeenCalled();
-      expect(updateBook).toHaveBeenCalled();
-
-      const transfer = useTransferStore.getState().transfers[id];
-      expect(transfer!.status).toBe('completed');
-    });
-
-    test('successful download calls appService.downloadBook and updates book', async () => {
-      const book = makeBook({ hash: 'h1', title: 'Test Download' });
-      const appService = makeAppService();
-      const updateBook = vi.fn().mockResolvedValue(undefined);
-
-      await transferManager.initialize(
-        appService as never,
-        () => [book],
-        updateBook,
-        translationFn,
-      );
-
-      const id = transferManager.queueDownload(book)!;
-
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(appService['downloadBook']).toHaveBeenCalled();
-      expect(updateBook).toHaveBeenCalled();
-
-      const transfer = useTransferStore.getState().transfers[id];
-      expect(transfer!.status).toBe('completed');
     });
 
     test.each([
@@ -841,11 +691,10 @@ describe('TransferManager', () => {
       const book = makeBook({ uploadedAt: 1000 });
       const appService = makeAppService();
       const updateBook = vi.fn();
-      setCachedUserPlan('plus');
       useSettingsStore.setState({
         settings: {
           ...useSettingsStore.getState().settings,
-          readestCloud: { enabled: false },
+
           [provider]: { enabled: true },
         } as SystemSettings,
       });
@@ -871,45 +720,6 @@ describe('TransferManager', () => {
       expect(useTransferStore.getState().transfers[id]?.status).toBe('completed');
     });
 
-    test.each([
-      true,
-      false,
-    ])('falls back to Readest Cloud only when enabled (%s) after a file-provider miss', async (readestEnabled) => {
-      const book = makeBook({ uploadedAt: 1000 });
-      const appService = makeAppService();
-      const updateBook = vi.fn();
-      setCachedUserPlan('plus');
-      useSettingsStore.setState({
-        settings: {
-          version: 1,
-          readestCloud: { enabled: readestEnabled },
-          s3: { enabled: true },
-        } as SystemSettings,
-      });
-      vi.mocked(runFileBookDownload).mockResolvedValue(false);
-      await transferManager.initialize(
-        appService as never,
-        () => [book],
-        updateBook,
-        translationFn,
-      );
-
-      const id = transferManager.queueDownload(book)!;
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(runFileBookDownload).toHaveBeenCalled();
-      expect(appService['downloadBook']).toHaveBeenCalledTimes(readestEnabled ? 1 : 0);
-      expect(updateBook).toHaveBeenCalledTimes(readestEnabled ? 1 : 0);
-      expect(!!book.downloadedAt).toBe(readestEnabled);
-      const transfer = useTransferStore.getState().transfers[id]!;
-      if (readestEnabled) {
-        expect(transfer.status).toBe('completed');
-      } else {
-        expect(transfer.status).not.toBe('completed');
-        expect(transfer.retryCount).toBeGreaterThan(0);
-      }
-    });
-
     test('provider-owned file activity persists without occupying queue slots or being retried', async () => {
       const book = makeBook();
       const appService = makeAppService();
@@ -926,28 +736,6 @@ describe('TransferManager', () => {
       expect(useTransferStore.getState().transfers[fileId]?.status).toBe('failed');
       const persisted = JSON.parse(localStorage.getItem('readest_transfer_queue')!);
       expect(persisted.transfers[fileId]).toMatchObject({ provider: 's3', status: 'failed' });
-    });
-
-    test('successful delete calls appService.deleteBook', async () => {
-      const book = makeBook({ hash: 'h1', title: 'Test Delete' });
-      const appService = makeAppService();
-      const updateBook = vi.fn().mockResolvedValue(undefined);
-
-      await transferManager.initialize(
-        appService as never,
-        () => [book],
-        updateBook,
-        translationFn,
-      );
-
-      const id = transferManager.queueDelete(book)!;
-
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(appService['deleteBook']).toHaveBeenCalled();
-
-      const transfer = useTransferStore.getState().transfers[id];
-      expect(transfer!.status).toBe('completed');
     });
 
     test('dispatches toast on success for non-background transfers', async () => {
@@ -981,7 +769,7 @@ describe('TransferManager', () => {
         translationFn,
       );
 
-      transferManager.queueDelete(book, 10, true);
+      transferManager.queueDownload(book, 10, true);
       await vi.advanceTimersByTimeAsync(500);
 
       // The toast dispatch should not include an 'info' toast
@@ -995,7 +783,7 @@ describe('TransferManager', () => {
     test('failed transfer with retries schedules retry', async () => {
       const book = makeBook({ hash: 'h1', title: 'Retry Book' });
       const appService = makeAppService();
-      (appService['uploadBook'] as Mock).mockRejectedValue(new Error('Network fail'));
+      vi.mocked(runFileBookUpload).mockRejectedValueOnce(new Error('Network fail'));
 
       await transferManager.initialize(
         appService as never,
@@ -1029,7 +817,7 @@ describe('TransferManager', () => {
       await vi.advanceTimersByTimeAsync(500);
 
       // The upload should not have been called because queue is paused
-      expect(appService['uploadBook']).not.toHaveBeenCalled();
+      expect(runFileBookUpload).not.toHaveBeenCalled();
     });
 
     test('book not found in library dispatches error', async () => {
@@ -1095,249 +883,6 @@ describe('TransferManager', () => {
       await expect(
         transferManager.initialize(appService as never, () => [], vi.fn(), translationFn),
       ).resolves.not.toThrow();
-    });
-  });
-
-  // ── queueReplicaUpload / queueReplicaDownload / queueReplicaDelete ──
-  describe('replica transfer queueing', () => {
-    const dictFiles = [
-      { logical: 'webster.mdx', lfp: 'd1/webster.mdx', byteSize: 1000 },
-      { logical: 'webster.mdd', lfp: 'd1/webster.mdd', byteSize: 4000 },
-    ];
-
-    test('queueReplicaUpload returns null when not initialized', () => {
-      const id = transferManager.queueReplicaUpload(
-        'dictionary',
-        'd1',
-        'Webster',
-        dictFiles,
-        'Dictionaries',
-      );
-      expect(id).toBeNull();
-    });
-
-    test('queueReplicaUpload creates a kind="replica" transfer with files + base', async () => {
-      const appService = makeAppService();
-      appService['uploadReplicaFile'] = vi.fn().mockResolvedValue(undefined);
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id = transferManager.queueReplicaUpload(
-        'dictionary',
-        'd1',
-        'Webster',
-        dictFiles,
-        'Dictionaries',
-        { reincarnation: 'epoch-1' },
-      );
-      expect(id).toBeTruthy();
-      const t = useTransferStore.getState().transfers[id!]!;
-      expect(t.kind).toBe('replica');
-      expect(t.replicaKind).toBe('dictionary');
-      expect(t.replicaId).toBe('d1');
-      expect(t.replicaFiles).toEqual(dictFiles);
-      expect(t.replicaBase).toBe('Dictionaries');
-      expect(t.replicaReincarnation).toBe('epoch-1');
-      expect(t.totalBytes).toBe(5000);
-    });
-
-    test('queueReplicaUpload returns existing id if same (kind, id) is already queued', async () => {
-      const appService = makeAppService();
-      appService['uploadReplicaFile'] = vi.fn().mockResolvedValue(undefined);
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id1 = transferManager.queueReplicaUpload(
-        'dictionary',
-        'd1',
-        'Webster',
-        dictFiles,
-        'Dictionaries',
-      );
-      const id2 = transferManager.queueReplicaUpload(
-        'dictionary',
-        'd1',
-        'Webster',
-        dictFiles,
-        'Dictionaries',
-      );
-      expect(id1).toBe(id2);
-    });
-
-    test('different replicaKinds with same id are distinct queue entries', async () => {
-      const appService = makeAppService();
-      appService['uploadReplicaFile'] = vi.fn().mockResolvedValue(undefined);
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const dictId = transferManager.queueReplicaUpload(
-        'dictionary',
-        'shared-hash',
-        'D',
-        dictFiles,
-        'Dictionaries',
-      );
-      const fontId = transferManager.queueReplicaUpload(
-        'font',
-        'shared-hash',
-        'F',
-        [{ logical: 'roboto.ttf', lfp: 'f/roboto.ttf', byteSize: 200000 }],
-        'Fonts',
-      );
-      expect(dictId).not.toBe(fontId);
-    });
-
-    test('queueReplicaDownload creates a download-typed transfer', async () => {
-      const appService = makeAppService();
-      appService['downloadReplicaFile'] = vi.fn().mockResolvedValue(undefined);
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id = transferManager.queueReplicaDownload(
-        'dictionary',
-        'd1',
-        'Webster',
-        dictFiles,
-        'Dictionaries',
-      );
-      const t = useTransferStore.getState().transfers[id!]!;
-      expect(t.type).toBe('download');
-      expect(t.replicaFiles).toEqual(dictFiles);
-    });
-
-    test('executing a replica download passes the transfer base to downloadReplicaFile', async () => {
-      const appService = makeAppService();
-      const downloadSpy = vi.fn().mockResolvedValue(undefined);
-      appService['downloadReplicaFile'] = downloadSpy;
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      transferManager.queueReplicaDownload(
-        'dictionary',
-        'content-hash-abc',
-        'Webster',
-        [{ logical: 'webster.mdx', lfp: 'bundle-1/webster.mdx', byteSize: 1000 }],
-        'Dictionaries',
-      );
-
-      // Drain the queue.
-      await vi.runAllTimersAsync();
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(downloadSpy).toHaveBeenCalledOnce();
-      // Args: (kind, replicaId, filename, lfp, base, onProgress)
-      const call = downloadSpy.mock.calls[0]!;
-      expect(call[0]).toBe('dictionary');
-      expect(call[1]).toBe('content-hash-abc');
-      expect(call[2]).toBe('webster.mdx');
-      expect(call[3]).toBe('bundle-1/webster.mdx');
-      expect(call[4]).toBe('Dictionaries');
-    });
-
-    test('queueReplicaDelete creates a delete-typed transfer with filename list', async () => {
-      const appService = makeAppService();
-      appService['deleteReplicaBundle'] = vi.fn().mockResolvedValue(undefined);
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id = transferManager.queueReplicaDelete('dictionary', 'd1', 'Webster', [
-        'webster.mdx',
-        'webster.mdd',
-      ]);
-      const t = useTransferStore.getState().transfers[id!]!;
-      expect(t.type).toBe('delete');
-      expect(t.replicaFiles?.map((f) => f.logical)).toEqual(['webster.mdx', 'webster.mdd']);
-    });
-  });
-
-  // Replica transfers are background sync (fonts / textures / dictionaries /
-  // OPDS catalogs pull and push on their own). They must never toast — a
-  // library with a dozen synced fonts otherwise fires a dozen success toasts
-  // on a fresh device, and a dozen "Failed to download file" toasts when the
-  // download breaks (issue #5675).
-  describe('replica transfers are silent background work', () => {
-    const makeReplicaAppService = () =>
-      ({
-        uploadBook: vi.fn().mockResolvedValue(undefined),
-        downloadBook: vi.fn().mockResolvedValue(undefined),
-        deleteBook: vi.fn().mockResolvedValue(undefined),
-        uploadReplicaFile: vi.fn().mockResolvedValue(undefined),
-        downloadReplicaFile: vi.fn().mockResolvedValue(undefined),
-        isMacOSApp: false,
-      }) as Record<string, unknown>;
-
-    const replicaFiles = [{ logical: 'Georgia.ttf', lfp: 'b1/Georgia.ttf', byteSize: 10 }];
-
-    const toastsOfType = (type: string) =>
-      (eventDispatcher.dispatch as Mock).mock.calls.filter(
-        (c) => c[0] === 'toast' && (c[1] as Record<string, unknown>)?.['type'] === type,
-      );
-
-    test('queueReplicaDownload marks the transfer as background', async () => {
-      const appService = makeReplicaAppService();
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id = transferManager.queueReplicaDownload(
-        'font',
-        'c1',
-        'Georgia Regular',
-        replicaFiles,
-        'Fonts',
-      );
-      expect(useTransferStore.getState().transfers[id!]!.isBackground).toBe(true);
-    });
-
-    test('queueReplicaUpload marks the transfer as background', async () => {
-      const appService = makeReplicaAppService();
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id = transferManager.queueReplicaUpload(
-        'font',
-        'c1',
-        'Georgia Regular',
-        replicaFiles,
-        'Fonts',
-      );
-      expect(useTransferStore.getState().transfers[id!]!.isBackground).toBe(true);
-    });
-
-    test('a successful replica download dispatches no toast', async () => {
-      const appService = makeReplicaAppService();
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      transferManager.queueReplicaDownload('font', 'c1', 'Georgia Regular', replicaFiles, 'Fonts');
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(toastsOfType('info')).toHaveLength(0);
-    });
-
-    test('a failing replica download dispatches no error toast once retries are exhausted', async () => {
-      const appService = makeReplicaAppService();
-      // Native Tauri rejections arrive as plain strings, which is what the
-      // real os-error-2 failure looks like.
-      appService['downloadReplicaFile'] = vi
-        .fn()
-        .mockRejectedValue('No such file or directory (os error 2)');
-      await transferManager.initialize(appService as never, () => [], vi.fn(), translationFn);
-
-      const id = transferManager.queueReplicaDownload(
-        'font',
-        'c1',
-        'Georgia Regular',
-        replicaFiles,
-        'Fonts',
-      );
-      await vi.advanceTimersByTimeAsync(60000);
-
-      expect(useTransferStore.getState().transfers[id!]!.status).toBe('failed');
-      expect(toastsOfType('error')).toHaveLength(0);
-    });
-
-    test('a failing foreground book upload still toasts', async () => {
-      const book = makeBook({ hash: 'h1', title: 'Loud Book' });
-      const appService = makeReplicaAppService();
-      (appService['uploadBook'] as Mock).mockRejectedValue(new Error('Network fail'));
-      await transferManager.initialize(appService as never, () => [book], vi.fn(), translationFn);
-
-      transferManager.queueUpload(book);
-      await vi.advanceTimersByTimeAsync(60000);
-
-      expect(toastsOfType('error').length).toBeGreaterThan(0);
     });
   });
 });

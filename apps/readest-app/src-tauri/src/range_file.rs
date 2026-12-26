@@ -16,9 +16,12 @@
 // stack (not the slow Tauri IPC bridge). Security mirrors the asset protocol:
 // only paths allowed by `asset_protocol_scope` are served.
 
+use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
@@ -79,6 +82,155 @@ pub(crate) fn is_safe_path(path: &Path) -> bool {
         && !path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
+const MAX_FILES: usize = 32;
+
+#[derive(PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(windows)]
+    created: u64,
+}
+
+fn stamp(meta: &std::fs::Metadata) -> Option<Stamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+    Some(Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok()?,
+        #[cfg(unix)]
+        identity: (meta.dev(), meta.ino()),
+        #[cfg(windows)]
+        created: meta.creation_time(),
+    })
+}
+
+struct CachedFile {
+    requested: PathBuf,
+    canonical: PathBuf,
+    stamp: Stamp,
+    file: Arc<File>,
+}
+
+#[derive(Default)]
+struct Cache {
+    generation: u64,
+    files: VecDeque<CachedFile>,
+}
+
+type FileCache = Arc<Mutex<Cache>>;
+
+pub(crate) fn install_cache<R: Runtime>(app: &AppHandle<R>) {
+    let cache = FileCache::default();
+    app.manage(cache.clone());
+    // Revoke cached grants on *any* scope change, including in-flight opens.
+    app.asset_protocol_scope().listen(move |_| {
+        let mut cache = cache.lock().unwrap();
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.files.clear();
+    });
+}
+
+fn open_cached(
+    cache: &FileCache,
+    path: &Path,
+    allowed: impl Fn(&Path) -> bool,
+) -> Result<(Arc<File>, u64), StatusCode> {
+    if !is_safe_path(path) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let current = path.metadata().ok().and_then(|m| stamp(&m));
+    let generation = {
+        let mut cache = cache.lock().unwrap();
+        if let Some(i) = cache
+            .files
+            .iter()
+            .position(|e| e.requested == path || e.canonical == path)
+        {
+            let entry = cache.files.remove(i).unwrap();
+            if current.as_ref() == Some(&entry.stamp) {
+                let result = (entry.file.clone(), entry.stamp.len);
+                cache.files.push_back(entry);
+                return Ok(result);
+            }
+        }
+        cache.generation
+    };
+    // On a miss always open the resolved, authorized spelling. No cache lock
+    // is held across scope checks, filesystem operations or positional reads.
+    if !allowed(path) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    fn status(e: io::Error) -> StatusCode {
+        match e.kind() {
+            io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+    let canonical = path.canonicalize().map_err(status)?;
+    if canonical != path && !allowed(&canonical) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let file = Arc::new(File::open(&canonical).map_err(status)?);
+    let meta = file
+        .metadata()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut cache = cache.lock().unwrap();
+    if cache.generation != generation {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if let Some(stamp) = stamp(&meta) {
+        cache
+            .files
+            .retain(|e| e.canonical != canonical && e.requested != path);
+        if cache.files.len() >= MAX_FILES {
+            cache.files.pop_front();
+        }
+        cache.files.push_back(CachedFile {
+            requested: path.to_owned(),
+            canonical,
+            stamp,
+            file: file.clone(),
+        });
+    }
+    Ok((file, meta.len()))
+}
+
+fn read_window(file: &File, start: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0; len];
+    let mut filled = 0;
+    while filled < len {
+        let offset = start + filled as u64;
+        let out = &mut buf[filled..];
+        #[cfg(unix)]
+        let read = std::os::unix::fs::FileExt::read_at(file, out, offset);
+        #[cfg(windows)]
+        let read = std::os::windows::fs::FileExt::seek_read(file, out, offset);
+        #[cfg(not(any(unix, windows)))]
+        let read = {
+            use std::io::{Read, Seek, SeekFrom};
+            static SEEK: Mutex<()> = Mutex::new(());
+            let _guard = SEEK.lock().unwrap();
+            let mut cursor = file;
+            cursor.seek(SeekFrom::Start(offset))?;
+            cursor.read(out)
+        };
+        match read {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    buf.truncate(filled);
+    Ok(buf)
+}
+
 pub fn handle<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
@@ -125,63 +277,35 @@ fn build_response<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) ->
         None => return error(&origin, StatusCode::BAD_REQUEST),
     };
 
-    // Defense-in-depth: reject traversal/NUL/relative paths outright.
-    if !is_safe_path(&query.path) {
-        log::warn!("rangefile: rejected unsafe path: {:?}", query.path);
-        return error(&origin, StatusCode::FORBIDDEN);
+    let cache = app.state::<FileCache>();
+    let (file, total) = match open_cached(&cache, &query.path, |path| {
+        app.asset_protocol_scope().is_allowed(path)
+    }) {
+        Ok(result) => result,
+        Err(status) => return error(&origin, status),
+    };
+
+    let start = query.start;
+    // Preserve the zero-byte size probe on an empty file.
+    if start >= total.max(1) || query.end.is_some_and(|end| end < start) {
+        return error(&origin, StatusCode::RANGE_NOT_SATISFIABLE);
     }
+    let end_exclusive = query
+        .end
+        .map_or(total, |end| end.saturating_add(1).min(total));
+    let nbytes = (end_exclusive - start).min(MAX_RANGE_LEN);
 
-    // Security: identical boundary to the asset protocol — only paths the
-    // importer/picker has granted are readable.
-    if !app.asset_protocol_scope().is_allowed(&query.path) {
-        log::warn!(
-            "rangefile: path not allowed by asset scope: {:?}",
-            query.path
-        );
-        return error(&origin, StatusCode::FORBIDDEN);
-    }
-
-    let mut file = match File::open(&query.path) {
-        Ok(f) => f,
-        Err(e) => {
-            let status = match e.kind() {
-                std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                std::io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            return error(&origin, status);
-        }
-    };
-
-    let total = match file.metadata() {
-        Ok(m) => m.len(),
-        Err(_) => return error(&origin, StatusCode::INTERNAL_SERVER_ERROR),
-    };
-
-    let start = query.start.min(total);
-    let last = total.saturating_sub(1);
-    let end_inclusive = query.end.unwrap_or(last).min(last);
-    let nbytes = if total == 0 || start > end_inclusive {
-        0
-    } else {
-        (end_inclusive + 1 - start).min(MAX_RANGE_LEN)
-    };
-
-    let mut buf = vec![0u8; nbytes as usize];
-    if nbytes > 0 {
-        if file.seek(SeekFrom::Start(start)).is_err() {
+    let buf = match read_window(&file, start, nbytes as usize) {
+        Ok(buf) => buf,
+        Err(_) => {
+            cache
+                .lock()
+                .unwrap()
+                .files
+                .retain(|e| !Arc::ptr_eq(&e.file, &file));
             return error(&origin, StatusCode::INTERNAL_SERVER_ERROR);
         }
-        let mut filled = 0usize;
-        while filled < buf.len() {
-            match file.read(&mut buf[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(_) => return error(&origin, StatusCode::INTERNAL_SERVER_ERROR),
-            }
-        }
-        buf.truncate(filled);
-    }
+    };
 
     // 200 (not 206) and NO `Content-Range`: the range was carried in the URL,
     // not a `Range` header, so the WebView delivers this body verbatim.
@@ -203,6 +327,65 @@ fn build_response<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_positional_reads_and_invalidation() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let bytes: Vec<u8> = (0..8192).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let cache = FileCache::default();
+        let (first, _) = open_cached(&cache, &path, |_| true).unwrap();
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let (file, _) =
+                    open_cached(&cache, &path, |_| panic!("unexpected scope miss")).unwrap();
+                assert!(Arc::ptr_eq(&file, &first));
+                let expected = &bytes[i * 100..i * 100 + 1024];
+                scope.spawn(move || {
+                    assert_eq!(read_window(&file, i as u64 * 100, 1024).unwrap(), expected)
+                });
+            }
+        });
+        std::fs::write(&path, b"updated").unwrap();
+        assert_eq!(
+            open_cached(&cache, &path, |_| false).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        // PathBuf::join normalizes ".." on Windows verbatim paths. Pass the
+        // raw request spelling to actually exercise the traversal check.
+        #[cfg(windows)]
+        let traversal = Path::new(r"C:\books\..\book");
+        #[cfg(not(windows))]
+        let traversal = Path::new("/books/../book");
+        assert_eq!(
+            open_cached(&cache, traversal, |_| true).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn evicts_the_least_recently_used_descriptor() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let cache = FileCache::default();
+        for n in 0..=MAX_FILES {
+            if n == MAX_FILES {
+                open_cached(&cache, &dir.join("0"), |_| panic!("not cached")).unwrap();
+            }
+            let path = dir.join(n.to_string());
+            std::fs::write(&path, [0]).unwrap();
+            open_cached(&cache, &path, |_| true).unwrap();
+        }
+        assert_eq!(cache.lock().unwrap().files.len(), MAX_FILES);
+        assert!(open_cached(&cache, &dir.join("0"), |_| false).is_ok());
+        assert_eq!(
+            open_cached(&cache, &dir.join("1"), |_| false).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn parses_path_start_end() {
@@ -244,10 +427,9 @@ mod tests {
 
     #[test]
     fn safe_path_accepts_absolute_traversal_free() {
-        assert!(is_safe_path(Path::new(
-            "/data/user/0/com.bilingify.readest/Readest/Books/a.epub"
-        )));
-        assert!(is_safe_path(Path::new("/书/堂吉诃德.mobi")));
+        let root = std::env::temp_dir();
+        assert!(is_safe_path(&root.join("Readest/Books/a.epub")));
+        assert!(is_safe_path(&root.join("书/堂吉诃德.mobi")));
     }
 
     #[test]

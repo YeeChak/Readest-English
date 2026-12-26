@@ -4,7 +4,6 @@ import {
   BOOK_CONFIG_SCHEMA_VERSION,
   BookConfig,
   BookSearchConfig,
-  ProofreadRule,
   ViewSettings,
 } from '@/types/book';
 import { deserializeConfig, serializeConfig, serializeRawConfig } from '@/utils/serializer';
@@ -25,7 +24,6 @@ describe('BookConfig serialization', () => {
   it('writes schemaVersion to settings-aware config JSON using camelCase', () => {
     const config: BookConfig = {
       updatedAt: 123,
-      rsvpPosition: { cfi: 'epubcfi(/6/4!/4/2)', wordText: 'hello' },
       viewSettings: { zoomLevel: 120 },
       searchConfig: { query: 'alice' },
     };
@@ -35,7 +33,6 @@ describe('BookConfig serialization', () => {
 
     expect(parsed.schemaVersion).toBe(BOOK_CONFIG_SCHEMA_VERSION);
     expect(parsed.schema_version).toBeUndefined();
-    expect(parsed.rsvpPosition).toEqual({ cfi: 'epubcfi(/6/4!/4/2)', wordText: 'hello' });
     expect(parsed.viewSettings).toEqual({ zoomLevel: 120 });
     expect(parsed.searchConfig).toEqual({ query: 'alice' });
   });
@@ -209,43 +206,5 @@ describe('BookConfig serialization', () => {
       defaultSearchConfig,
     );
     expect(config.booknotes!.every((n) => !n.deletedAt)).toBe(true);
-  });
-
-  // A book's proofread rules are its own list. The library's rules live in the
-  // global settings and are applied next to the book's, so a book that copied
-  // them made them impossible to turn off or delete there (#8448).
-  describe('proofread rules', () => {
-    const rule = (id: string, scope: ProofreadRule['scope']) =>
-      ({ id, scope, pattern: id, replacement: id.toUpperCase(), enabled: true }) as ProofreadRule;
-    const libraryRule = rule('and', 'library');
-    const bookRule = rule('the', 'book');
-
-    it('does not give a book the library rules when it has none of its own', () => {
-      const global = { ...globalViewSettings, proofreadRules: [libraryRule] } as ViewSettings;
-
-      const config = deserializeConfig('{}', global, defaultSearchConfig);
-
-      expect(config.viewSettings!.proofreadRules).toEqual([]);
-    });
-
-    it('drops library rules that a book config saved as its own', () => {
-      const global = { ...globalViewSettings, proofreadRules: [] } as ViewSettings;
-      const str = JSON.stringify({ viewSettings: { proofreadRules: [libraryRule, bookRule] } });
-
-      const config = deserializeConfig(str, global, defaultSearchConfig);
-
-      expect(config.viewSettings!.proofreadRules).toEqual([bookRule]);
-    });
-
-    it("keeps a book's rules through a save when the library list holds the same rules", () => {
-      const global = { ...globalViewSettings, proofreadRules: [bookRule] } as ViewSettings;
-      const config: BookConfig = { updatedAt: 1, viewSettings: { proofreadRules: [bookRule] } };
-
-      const saved = serializeConfig(config, global, defaultSearchConfig);
-
-      expect(
-        deserializeConfig(saved, global, defaultSearchConfig).viewSettings!.proofreadRules,
-      ).toEqual([bookRule]);
-    });
   });
 });

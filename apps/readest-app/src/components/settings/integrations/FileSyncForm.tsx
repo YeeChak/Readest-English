@@ -1,3 +1,5 @@
+import LocalFirstSyncSection from './LocalFirstSyncSection';
+import { syncLocalFirstEntitiesWithStore } from '@/services/sync/file/entityBridge';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import React from 'react';
@@ -109,6 +111,8 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
    * copy differs from the shared index); "Full Sync" re-checks every book. The
    * provider is built by kind through the registry so this stays backend-neutral.
    */
+  const supportsEntities = kind === 'webdav' || kind === 's3';
+  const strategy = stored.strategy === 'prompt' ? 'silent' : (stored.strategy ?? 'silent');
   const handleSyncNow = async () => {
     if (syncNowDisabled) return;
     if (useFileSyncStore.getState().byKind[kind]?.isSyncing) return;
@@ -152,7 +156,6 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
       }
       const store = createAppLocalStore({ appService, settings, envConfig });
       const engine = new FileSyncEngine(provider, store);
-      const strategy = stored.strategy === 'prompt' ? 'silent' : (stored.strategy ?? 'silent');
       const result = await engine.syncLibrary(currentLibrary, {
         strategy,
         syncBooks: stored.syncBooks ?? false,
@@ -175,7 +178,16 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
           console.warn('[cloudSync] font sync failed', kind, e),
         );
       }
-      const failure = formatSyncFailure(result, _);
+      let failure = formatSyncFailure(result, _);
+      if (supportsEntities) {
+        try {
+          await syncLocalFirstEntitiesWithStore(provider, envConfig, false, kind, strategy);
+        } catch {
+          const message = _('Local-first sync failed.');
+          failure ??= message;
+          eventDispatcher.dispatch('toast', { type: 'error', message });
+        }
+      }
       setLastError(kind, failure);
       if (!failure) {
         await persist({ lastSyncedAt: Date.now() });
@@ -195,71 +207,89 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
   };
 
   return (
-    <BoxedList>
-      <SettingsSwitchRow
-        label={_('Upload Book Files')}
-        description={_('Uploads book files to your other devices')}
-        checked={stored.syncBooks ?? false}
-        onChange={handleToggleSyncBooks}
-      />
-      <SettingsSwitchRow
-        label={_('Sync Custom Fonts')}
-        description={_('Syncs custom font files with this provider')}
-        checked={stored.syncFonts ?? true}
-        onChange={handleToggleSyncFonts}
-      />
-      <SettingsSwitchRow
-        label={_('Full Sync')}
-        description={_('Re-check every book instead of only changed ones')}
-        checked={stored.fullSync ?? false}
-        onChange={handleToggleFullSync}
-      />
-      <SettingsRow label={_('Sync Strategy')}>
-        <SettingsSelect
-          value={stored.strategy ?? 'silent'}
-          onChange={handleStrategyChange}
-          ariaLabel={_('Sync Strategy')}
-          options={[
-            { value: 'silent', label: _('Send and receive') },
-            { value: 'send', label: _('Send only') },
-            { value: 'receive', label: _('Receive only') },
-          ]}
+    <>
+      <BoxedList>
+        <SettingsSwitchRow
+          label={_('Upload Book Files')}
+          description={_('Uploads book files to your other devices')}
+          checked={stored.syncBooks ?? false}
+          onChange={handleToggleSyncBooks}
         />
-      </SettingsRow>
-      <SettingsRow
-        label={
-          syncProgressLabel
-            ? syncProgressLabel
-            : stored.lastSyncedAt
-              ? _('Synced {{time}}', { time: dayjs(stored.lastSyncedAt).fromNow() })
-              : _('Never synced')
-        }
-        description={
-          syncProgressDetail ? (
-            <span className='line-clamp-1'>{syncProgressDetail}</span>
-          ) : undefined
-        }
-      >
-        <button
-          type='button'
-          onClick={handleSyncNow}
-          disabled={isSyncing || syncNowDisabled}
-          className={clsx(
-            'btn btn-ghost btn-sm h-8 min-h-8 gap-1 px-2',
-            (isSyncing || syncNowDisabled) && 'opacity-60',
-          )}
-          title={_('Sync now')}
-          aria-label={_('Sync now')}
+        <SettingsSwitchRow
+          label={_('Sync Custom Fonts')}
+          description={_('Syncs custom font files with this provider')}
+          checked={stored.syncFonts ?? true}
+          onChange={handleToggleSyncFonts}
+        />
+        <SettingsSwitchRow
+          label={_('Full Sync')}
+          description={_('Re-check every book instead of only changed ones')}
+          checked={stored.fullSync ?? false}
+          onChange={handleToggleFullSync}
+        />
+        <SettingsRow label={_('Sync Strategy')}>
+          <SettingsSelect
+            value={stored.strategy ?? 'silent'}
+            onChange={handleStrategyChange}
+            ariaLabel={_('Sync Strategy')}
+            options={[
+              { value: 'silent', label: _('Send and receive') },
+              { value: 'send', label: _('Send only') },
+              { value: 'receive', label: _('Receive only') },
+            ]}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={
+            syncProgressLabel
+              ? syncProgressLabel
+              : stored.lastSyncedAt
+                ? _('Synced {{time}}', { time: dayjs(stored.lastSyncedAt).fromNow() })
+                : _('Never synced')
+          }
+          description={
+            syncProgressDetail ? (
+              <span className='line-clamp-1'>{syncProgressDetail}</span>
+            ) : undefined
+          }
         >
-          {isSyncing ? (
-            <span className='loading loading-spinner loading-xs' />
-          ) : (
-            <MdCloudSync className='h-4 w-4' />
-          )}
-          {_('Sync now')}
-        </button>
-      </SettingsRow>
-    </BoxedList>
+          <button
+            type='button'
+            onClick={handleSyncNow}
+            disabled={isSyncing || syncNowDisabled}
+            className={clsx(
+              'btn btn-ghost btn-sm h-8 min-h-8 gap-1 px-2',
+              (isSyncing || syncNowDisabled) && 'opacity-60',
+            )}
+            title={_('Sync now')}
+            aria-label={_('Sync now')}
+          >
+            {isSyncing ? (
+              <span className='loading loading-spinner loading-xs' />
+            ) : (
+              <MdCloudSync className='h-4 w-4' />
+            )}
+            {_('Sync now')}
+          </button>
+        </SettingsRow>
+      </BoxedList>
+      {supportsEntities && (
+        <LocalFirstSyncSection
+          backend={kind}
+          disabled={isSyncing || syncNowDisabled || !stored.enabled}
+          retry={async () => {
+            const provider = await createFileSyncProvider(kind, settings);
+            if (!provider) throw Error('Unavailable');
+            if (!beginSync(kind, _('Retry Pending'))) return;
+            try {
+              await syncLocalFirstEntitiesWithStore(provider, envConfig, true, kind, strategy);
+            } finally {
+              endSync(kind);
+            }
+          }}
+        />
+      )}
+    </>
   );
 };
 

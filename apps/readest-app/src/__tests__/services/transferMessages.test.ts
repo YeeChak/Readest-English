@@ -40,11 +40,10 @@ describe('getTransferMessages', () => {
     expect(m.failure.delete).toBe('Failed to delete cloud backup of the book: Moby Dick');
   });
 
-  test('dictionary replica transfer uses generic "File" copy', () => {
+  test('dictionary file transfer uses generic "File" copy', () => {
     const m = getTransferMessages(
       baseTransfer({
-        kind: 'replica',
-        replicaKind: 'dictionary',
+        kind: 'file',
         bookHash: '',
         bookTitle: 'Longman Phrasal Verbs',
       }),
@@ -58,9 +57,9 @@ describe('getTransferMessages', () => {
     expect(m.failure.delete).toBe('Failed to delete cloud copy of the file: Longman Phrasal Verbs');
   });
 
-  test('font replica transfer also uses generic "File" copy', () => {
+  test('font file transfer also uses generic "File" copy', () => {
     const m = getTransferMessages(
-      baseTransfer({ kind: 'replica', replicaKind: 'font', bookTitle: 'Roboto' }),
+      baseTransfer({ kind: 'file', bookTitle: 'Roboto' }),
       passthroughT,
     );
     expect(m.success.upload).toBe('File uploaded: Roboto');

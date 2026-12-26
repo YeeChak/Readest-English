@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Book } from '@/types/book';
-import type { ABSChapter, ABSEpisode } from '@/types/audiobookshelf';
+import type { AudioChapter } from '@/types/audiobook';
 import type { AudiobookController } from '@/services/audiobook/AudiobookController';
 
 // A real render of PlayerView (unlike src/app/player/page.test.tsx, which
@@ -38,7 +38,6 @@ vi.mock('@/app/reader/components/tts/TTSScrubber', () => ({
 const mocks = vi.hoisted(() => ({
   getSessionByHash: vi.fn(() => null as { bookKey: string; controller: unknown } | null),
   sessionListeners: new Set<() => void>(),
-  loadAbsEpisodes: vi.fn(),
 }));
 
 vi.mock('@/services/tts/TTSSessionManager', () => ({
@@ -58,19 +57,14 @@ vi.mock('@/services/tts/TTSSessionManager', () => ({
   },
 }));
 
-vi.mock('@/services/audiobook/openAudiobook', () => ({
-  loadAbsEpisodes: mocks.loadAbsEpisodes,
-}));
-
 import PlayerView from '@/app/player/components/PlayerView';
 
 const book: Book = {
   hash: 'h1',
-  format: 'ABS',
-  filePath: 'abs://srv1/show1',
+  format: 'OPDSAUDIO',
+  filePath: 'opdsaudio://srv1/show1',
   title: 'The Daily Show',
   author: 'A Network',
-  absMediaType: 'podcast',
   createdAt: 0,
   updatedAt: 0,
 };
@@ -88,10 +82,10 @@ class FakeController extends EventTarget {
     super();
     this.#episodeId = episodeId;
   }
-  getCurrentChapter(): ABSChapter | null {
+  getCurrentChapter(): AudioChapter | null {
     return null;
   }
-  getChapters(): ABSChapter[] {
+  getChapters(): AudioChapter[] {
     return [];
   }
   getEpisodeId(): string | undefined {
@@ -124,29 +118,6 @@ describe('PlayerView session-ended guard', () => {
     cleanup();
   });
 
-  it('does not call onGoBack when the session ends while playing a podcast episode', () => {
-    const onGoBack = vi.fn();
-    const controller = new FakeController('ep1');
-
-    render(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={onGoBack}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
-      />,
-    );
-
-    mocks.getSessionByHash.mockReturnValue(null);
-    act(() => {
-      mocks.sessionListeners.forEach((fn) => fn());
-    });
-
-    expect(onGoBack).not.toHaveBeenCalled();
-  });
-
   it('calls onGoBack when the session ends for a plain audiobook (no episodeId)', () => {
     const onGoBack = vi.fn();
     const controller = new FakeController(undefined);
@@ -157,8 +128,6 @@ describe('PlayerView session-ended guard', () => {
         bookKey='h1-book'
         controller={asController(controller)}
         onGoBack={onGoBack}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -191,8 +160,6 @@ describe('PlayerView rate re-sync', () => {
         bookKey='h1-ep1'
         controller={asController(controller1)}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -212,204 +179,10 @@ describe('PlayerView rate re-sync', () => {
         bookKey='h1-ep2'
         controller={asController(controller2)}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
     expect(screen.getByLabelText('Speed').textContent).toContain('1.5×');
-  });
-});
-
-describe('PlayerView embedded Episodes subview', () => {
-  const episode1: ABSEpisode = {
-    id: 'ep1',
-    title: 'Episode One',
-    publishedAt: 2000,
-    duration: 600,
-  };
-  const episode2: ABSEpisode = {
-    id: 'ep2',
-    title: 'Episode Two',
-    publishedAt: 1000,
-    duration: 500,
-  };
-
-  beforeEach(() => {
-    mocks.getSessionByHash.mockReturnValue(null);
-    mocks.sessionListeners.clear();
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [episode1, episode2],
-      progressByEpisodeId: new Map(),
-    });
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
-
-  // pendingEpisodeId is owned by page.tsx now, not PlayerView (only the
-  // parent knows a claim's outcome - see page.tsx's handleSelectEpisode).
-  // These tests drive it via `rerender`, the same way the real parent
-  // would: set it synchronously alongside the tap (page.tsx does this
-  // BEFORE the claim's first await), then land it on a matching controller
-  // once the claim succeeds.
-  it('stays on the Episodes subview with a pending row until the parent hands down a controller for the tapped episode', async () => {
-    const onSelectEpisode = vi.fn();
-    const controller1 = new FakeController('ep1');
-
-    const { rerender } = render(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller1)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId={null}
-      />,
-    );
-
-    fireEvent.click(screen.getByLabelText('Episodes'));
-    await waitFor(() => expect(screen.getByText('Episode Two')).toBeTruthy());
-
-    fireEvent.click(screen.getByText('Episode Two'));
-    expect(onSelectEpisode).toHaveBeenCalledWith(episode2);
-
-    // The parent (page.tsx) sets pendingEpisodeId synchronously on tap,
-    // before the claim's first await - simulated here as an immediate
-    // rerender with the SAME (stale) controller.
-    rerender(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller1)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId='ep2'
-      />,
-    );
-
-    // Still on the Episodes subview (now a Dialog sheet) - not the stale
-    // transport for episode one - with the tapped row marked pending. The
-    // transport underneath stays mounted the whole time the sheet is open,
-    // so the scrubber is still in the DOM.
-    expect(screen.getByText('Episode Two')).toBeTruthy();
-    expect(screen.queryByTestId('scrubber')).toBeTruthy();
-    const pendingRow = screen.getByText('Episode Two').closest('button');
-    expect(pendingRow?.getAttribute('aria-busy')).toBe('true');
-
-    // The claim lands: the parent hands down a controller for episode two,
-    // with pendingEpisodeId still 'ep2' (page.tsx's own matching effect
-    // clears it a render later, same as here).
-    const controller2 = new FakeController('ep2');
-    rerender(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep2'
-        controller={asController(controller2)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId='ep2'
-      />,
-    );
-
-    await waitFor(() => expect(screen.getByTestId('scrubber')).toBeTruthy());
-    // The sheet fades out as one piece, so its rows outlive the close by the
-    // length of that transition rather than blanking on the spot.
-    await waitFor(() => expect(screen.queryByText('Episode Two')).toBeNull());
-  });
-
-  it('switches back to the transport view immediately when re-tapping the already-playing episode', async () => {
-    const onSelectEpisode = vi.fn();
-    const controller = new FakeController('ep1');
-
-    const { rerender } = render(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId={null}
-      />,
-    );
-
-    fireEvent.click(screen.getByLabelText('Episodes'));
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-
-    fireEvent.click(screen.getByText('Episode One'));
-
-    // The controller reference never changes for this case
-    // (openAudiobookSession's reuse path resolves against the SAME
-    // controller) - only pendingEpisodeId needs to land, matching it
-    // immediately.
-    rerender(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId='ep1'
-      />,
-    );
-
-    await waitFor(() => expect(screen.getByTestId('scrubber')).toBeTruthy());
-  });
-
-  it('clears the pending row without switching views when pendingEpisodeId is cleared for a failed claim', async () => {
-    const onSelectEpisode = vi.fn();
-    const controller = new FakeController('ep1');
-
-    const { rerender } = render(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId={null}
-      />,
-    );
-
-    fireEvent.click(screen.getByLabelText('Episodes'));
-    await waitFor(() => expect(screen.getByText('Episode Two')).toBeTruthy());
-
-    fireEvent.click(screen.getByText('Episode Two'));
-    rerender(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId='ep2'
-      />,
-    );
-    expect(screen.getByText('Episode Two').closest('button')?.getAttribute('aria-busy')).toBe(
-      'true',
-    );
-
-    // The claim failed (page.tsx clears pendingEpisodeId directly on a null
-    // result or a throw, WITHOUT ever handing down a new controller).
-    rerender(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={onSelectEpisode}
-        pendingEpisodeId={null}
-      />,
-    );
-
-    expect(screen.getByText('Episode Two').closest('button')?.getAttribute('aria-busy')).toBe(
-      'false',
-    );
-    // Still on the Episodes subview (sheet stays open) - a failed claim must
-    // not switch views. The transport underneath stays mounted regardless.
-    expect(screen.getByText('Episode Two')).toBeTruthy();
-    expect(screen.queryByTestId('scrubber')).toBeTruthy();
   });
 });
 
@@ -441,8 +214,6 @@ describe('PlayerView picker sheets', () => {
         bookKey='h1-ep1'
         controller={asController(controller)}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -469,8 +240,6 @@ describe('PlayerView picker sheets', () => {
         bookKey='h1-ep1'
         controller={asController(controller)}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -494,8 +263,6 @@ describe('PlayerView picker sheets', () => {
         bookKey='h1-ep1'
         controller={asController(controller)}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -517,8 +284,6 @@ describe('PlayerView picker sheets', () => {
         bookKey='h1-ep1'
         controller={asController(controller)}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -531,36 +296,7 @@ describe('PlayerView picker sheets', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByTestId('scrubber')).toBeTruthy();
   });
-
-  it('opens the Episodes picker in a dialog over the transport', async () => {
-    mocks.loadAbsEpisodes.mockResolvedValue({
-      episodes: [
-        { id: 'ep1', title: 'Episode One', publishedAt: 2000, duration: 600 },
-        { id: 'ep2', title: 'Episode Two', publishedAt: 1000, duration: 500 },
-      ],
-      progressByEpisodeId: new Map(),
-    });
-    const controller = audiobookOf('ep1');
-    render(
-      <PlayerView
-        book={book}
-        bookKey='h1-ep1'
-        controller={asController(controller)}
-        onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
-      />,
-    );
-
-    fireEvent.click(screen.getByLabelText('Episodes'));
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(screen.getByTestId('scrubber')).toBeTruthy();
-
-    await waitFor(() => expect(screen.getByText('Episode One')).toBeTruthy());
-  });
 });
-
-// On desktop the window has no OS title bar: WindowButtons binds the drag
 // listeners to the header it is given, so a route that omits it leaves the
 // window unmovable from that page.
 describe('PlayerView desktop window chrome', () => {
@@ -578,8 +314,6 @@ describe('PlayerView desktop window chrome', () => {
         bookKey='h1'
         controller={asController(new FakeController(undefined))}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 
@@ -595,8 +329,6 @@ describe('PlayerView desktop window chrome', () => {
         bookKey='h1'
         controller={asController(new FakeController(undefined))}
         onGoBack={vi.fn()}
-        onSelectEpisode={vi.fn()}
-        pendingEpisodeId={null}
       />,
     );
 

@@ -1,3 +1,5 @@
+import { useChapterTools } from './ChapterTools';
+import { useFeatureEnabled } from '@/services/features/registry';
 import clsx from 'clsx';
 import React from 'react';
 
@@ -5,11 +7,7 @@ import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { useSettingsStore } from '@/store/settingsStore';
-import { BUILTIN_PROVIDER_IDS } from '@/services/dictionaries/types';
-import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 import { NotebookTab } from '@/store/notebookStore';
-import { useReaderStore } from '@/store/readerStore';
-import { useSidebarStore } from '@/store/sidebarStore';
 import { getNotebookTabs } from './notebookTabs';
 
 interface NotebookTabNavigationProps {
@@ -25,23 +23,14 @@ const NotebookTabNavigation: React.FC<NotebookTabNavigationProps> = ({
   const isUiRtl = getDirFromUILanguage() === 'rtl';
   const { appService } = useEnv();
   const { settings } = useSettingsStore();
-  const aiEnabled = settings?.aiSettings?.enabled ?? false;
+  const aiEnabled = !!useChapterTools() || settings?.aiSettings?.enabled;
 
   // The Dictionary tab keeps the latest lookup beside the notes (#7730). The
-  // X-Ray tab is there once the X-Ray is on, in the dictionaries or on the
-  // toolbar, or was pinned.
-  const xrayProvider = useCustomDictionaryStore(
-    (s) => s.settings.providerEnabled[BUILTIN_PROVIDER_IDS.xray],
-  );
-  const bookKey = useSidebarStore((s) => s.sideBarBookKey);
-  const xrayTool = useReaderStore(
-    (s) => !!bookKey && !!s.getViewSettings(bookKey)?.annotationToolbarItems?.includes('xray'),
-  );
-  const xrayEnabled = xrayProvider || xrayTool;
   const tabs: NotebookTab[] = ['notes'];
   if (aiEnabled) tabs.push('ai');
   tabs.push('dictionary');
-  if (xrayEnabled || activeTab === 'xray') tabs.push('xray');
+  const xrayEnabled = useFeatureEnabled('xray');
+  if (xrayEnabled) tabs.push('xray');
   const tabInfo = getNotebookTabs(_);
   const getTabLabel = (tab: NotebookTab) => tabInfo[tab].label;
   const getTabIcon = (tab: NotebookTab) => {

@@ -103,13 +103,13 @@ describe('BufferedTTSClient with a windowed provider', () => {
   describe('fatal errors', () => {
     test('end the session at once: no retry, no skip, no further marks', async () => {
       const synthesize = vi.fn(async () => {
-        throw new types.SpeechSynthesisFatalError('DAILY_QUOTA_EXCEEDED');
+        throw new types.SpeechSynthesisFatalError('PROVIDER_UNAVAILABLE');
       });
       const client = await start(makeProvider({ synthesize }));
       const { events, done } = speak(client, new AbortController().signal);
       await done;
       expect(events.map((e) => e.code)).toEqual(['error']);
-      expect(events[0]!.message).toBe('DAILY_QUOTA_EXCEEDED');
+      expect(events[0]!.message).toBe('PROVIDER_UNAVAILABLE');
       expect(synthesize).toHaveBeenCalledTimes(1);
     });
 
@@ -118,7 +118,7 @@ describe('BufferedTTSClient with a windowed provider', () => {
       const store = { get: async () => null, put: async () => {} };
       const fatal = makeProvider({
         synthesize: vi.fn(async () => {
-          throw new types.SpeechSynthesisFatalError('DAILY_QUOTA_EXCEEDED');
+          throw new types.SpeechSynthesisFatalError('PROVIDER_UNAVAILABLE');
         }),
       });
       const client = await start(new CachingProvider(fatal, store));

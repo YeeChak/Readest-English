@@ -6,9 +6,7 @@ use winreg::{
 
 const PROVIDER: &str = "{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}";
 const THUMBNAIL_HANDLER: &str = "{e357fccd-a995-4576-b01f-234630154e96}";
-const EXTENSIONS: [&str; 9] = [
-    "epub", "mobi", "azw", "azw3", "kf8", "fb2", "cbz", "cbr", "pdf",
-];
+const EXTENSIONS: [&str; 7] = ["epub", "mobi", "azw", "azw3", "kf8", "fb2", "pdf"];
 const PREFERENCE_KEY: &str = r"Software\Readest";
 const PREFERENCE_VALUE: &str = "ExplorerThumbnails";
 
@@ -293,7 +291,7 @@ mod tests {
             .0
             .set_value("", &OTHER_PROVIDER)
             .unwrap();
-        let user_slot = format!(r"Software\Classes\{}", Registry::slot("cbz"));
+        let user_slot = format!(r"Software\Classes\{}", Registry::slot("mobi"));
         registry
             .user
             .create_subkey(&user_slot)
@@ -316,7 +314,7 @@ mod tests {
             "must not shadow a merged provider"
         );
         assert_eq!(
-            registry.user_handler("cbz").as_deref(),
+            registry.user_handler("mobi").as_deref(),
             Some(OTHER_PROVIDER)
         );
         assert_eq!(

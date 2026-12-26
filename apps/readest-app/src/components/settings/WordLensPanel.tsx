@@ -5,6 +5,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import ReadingGestureSection from './ReadingGestureSection';
 import { saveViewSettings } from '@/helpers/settings';
 import { getLocale } from '@/utils/misc';
 import { formatBytes } from '@/utils/book';
@@ -397,6 +398,8 @@ const WordLensPanel: React.FC<WordLensPanelProps> = ({ bookKey, onBack }) => {
           </div>
         </SettingsRow>
       </BoxedList>
+
+      <ReadingGestureSection bookKey={bookKey} />
 
       <BoxedList title={_('Data')}>
         {renderDataPackRow()}

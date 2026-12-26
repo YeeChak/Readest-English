@@ -1,26 +1,11 @@
 import { create } from 'zustand';
-import type { BaseDir } from '@/types/system';
 import type { CloudSyncProviderKind } from '@/services/sync/cloudSyncProvider';
 import { INDETERMINATE_PROGRESS } from '@/utils/transfer';
 
 export type TransferType = 'upload' | 'download' | 'delete';
 export type TransferStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
-export type TransferKind = 'book' | 'replica' | 'file';
-/**
- * Why a transfer was cancelled. 'user' = an explicit cancel action;
- * 'policy' = the app cancelled it because Readest Cloud is not the
- * selected sync provider. Policy cancellations are not failures: they
- * are excluded from the failed bucket, Retry All, and per-item retry
- * (retrying would either no-op against the provider gate or loop
- * cancel-retry-cancel), and they are pruned on the next restore.
- */
+export type TransferKind = 'book' | 'file';
 export type TransferCancelReason = 'user' | 'policy';
-
-export interface ReplicaTransferFile {
-  logical: string;
-  lfp: string;
-  byteSize: number;
-}
 
 export interface TransferItem {
   id: string;
@@ -29,11 +14,6 @@ export interface TransferItem {
   bookTitle: string;
   provider?: CloudSyncProviderKind;
   filePath?: string;
-  replicaKind?: string;
-  replicaId?: string;
-  replicaReincarnation?: string;
-  replicaFiles?: ReplicaTransferFile[];
-  replicaBase?: BaseDir;
   type: TransferType;
   status: TransferStatus;
   progress: number; // 0-100 percentage
@@ -47,6 +27,8 @@ export interface TransferItem {
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
+  /** A later successful operation on this exact file resolved this failure. */
+  recoveredAt?: number;
   priority: number; // Lower = higher priority
   isBackground: boolean;
 }
@@ -68,19 +50,6 @@ interface TransferState {
     type: TransferType,
     priority?: number,
     isBackground?: boolean,
-  ) => string;
-  addReplicaTransfer: (
-    replicaKind: string,
-    replicaId: string,
-    displayTitle: string,
-    type: TransferType,
-    opts?: {
-      priority?: number;
-      isBackground?: boolean;
-      files?: ReplicaTransferFile[];
-      base?: BaseDir;
-      reincarnation?: string;
-    },
   ) => string;
   addFileTransfer: (provider: CloudSyncProviderKind, path: string, type: TransferType) => string;
   setTransferProvider: (transferId: string, provider: CloudSyncProviderKind) => void;
@@ -115,11 +84,6 @@ interface TransferState {
   getFailedTransfers: () => TransferItem[];
   getCompletedTransfers: () => TransferItem[];
   getTransferByBookHash: (bookHash: string, type: TransferType) => TransferItem | undefined;
-  getReplicaTransfer: (
-    replicaKind: string,
-    replicaId: string,
-    type: TransferType,
-  ) => TransferItem | undefined;
   getQueueStats: () => {
     pending: number;
     active: number;
@@ -147,7 +111,35 @@ const generateTransferId = (): string => {
  * everywhere at once.
  */
 export const isFailedLikeTransfer = (t: TransferItem): boolean =>
-  t.status === 'failed' || (t.status === 'cancelled' && t.cancelReason !== 'policy');
+  (t.status === 'failed' && t.recoveredAt == null) ||
+  (t.kind !== 'file' && t.status === 'cancelled' && t.cancelReason !== 'policy');
+
+// Native HTTP errors persisted by earlier builds include the failed URL.
+export const isDriveTokenConnectionFailure = (t: TransferItem) =>
+  t.kind === 'file' &&
+  t.provider === 'gdrive' &&
+  isFailedLikeTransfer(t) &&
+  !!t.error?.includes('oauth2.googleapis.com/token');
+
+// Only reconcile passive file history. A successful download cannot resolve a
+// failed upload, nor can another book's config.json or another provider.
+const fileKey = (t: TransferItem) => `${t.provider}:${t.type}:${t.filePath}`;
+const markRecovered = (rows: Record<string, TransferItem>, successes: Map<string, number>) => {
+  for (const row of Object.values(rows)) {
+    if (
+      row.kind !== 'file' ||
+      row.status !== 'failed' ||
+      row.recoveredAt != null ||
+      !row.provider ||
+      !row.filePath
+    )
+      continue;
+    const time = successes.get(fileKey(row));
+    if (time != null && time >= (row.completedAt ?? row.createdAt)) {
+      rows[row.id] = { ...row, recoveredAt: time };
+    }
+  }
+};
 
 /**
  * Per-book download progress for the covers' transfer overlay, keyed by book
@@ -220,38 +212,6 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       createdAt: Date.now(),
       priority,
       isBackground,
-    };
-
-    set((state) => ({
-      transfers: { ...state.transfers, [id]: transfer },
-    }));
-
-    return id;
-  },
-
-  addReplicaTransfer: (replicaKind, replicaId, displayTitle, type, opts = {}) => {
-    const id = generateTransferId();
-    const transfer: TransferItem = {
-      id,
-      kind: 'replica',
-      bookHash: '',
-      bookTitle: displayTitle,
-      replicaKind,
-      replicaId,
-      replicaReincarnation: opts.reincarnation,
-      replicaFiles: opts.files,
-      replicaBase: opts.base,
-      type,
-      status: 'pending',
-      progress: 0,
-      totalBytes: opts.files?.reduce((sum, f) => sum + f.byteSize, 0) ?? 0,
-      transferredBytes: 0,
-      transferSpeed: 0,
-      retryCount: 0,
-      maxRetries: 3,
-      createdAt: Date.now(),
-      priority: opts.priority ?? 10,
-      isBackground: opts.isBackground ?? false,
     };
 
     set((state) => ({
@@ -369,12 +329,11 @@ export const useTransferStore = create<TransferState>((set, get) => ({
         updates.completedAt = Date.now();
       }
 
-      return {
-        transfers: {
-          ...state.transfers,
-          [transferId]: { ...transfer, ...updates },
-        },
-      };
+      const transfers = { ...state.transfers, [transferId]: { ...transfer, ...updates } };
+      if (transfer.kind === 'file' && status === 'completed') {
+        markRecovered(transfers, new Map([[fileKey(transfer), updates.completedAt!]]));
+      }
+      return { transfers };
     });
   },
 
@@ -430,7 +389,11 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     set((state) => {
       const remaining: Record<string, TransferItem> = {};
       Object.entries(state.transfers).forEach(([id, transfer]) => {
-        if (transfer.status !== 'completed') {
+        if (
+          transfer.status !== 'completed' &&
+          transfer.recoveredAt == null &&
+          !(transfer.kind === 'file' && transfer.status === 'cancelled')
+        ) {
           remaining[id] = transfer;
         }
       });
@@ -442,7 +405,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     set((state) => {
       const remaining: Record<string, TransferItem> = {};
       Object.entries(state.transfers).forEach(([id, transfer]) => {
-        if (transfer.status !== 'failed' && transfer.status !== 'cancelled') {
+        if (!isFailedLikeTransfer(transfer) && transfer.cancelReason !== 'policy') {
           remaining[id] = transfer;
         }
       });
@@ -494,17 +457,6 @@ export const useTransferStore = create<TransferState>((set, get) => ({
     );
   },
 
-  getReplicaTransfer: (replicaKind, replicaId, type) => {
-    return Object.values(get().transfers).find(
-      (t) =>
-        t.kind === 'replica' &&
-        t.replicaKind === replicaKind &&
-        t.replicaId === replicaId &&
-        t.type === type &&
-        ['pending', 'in_progress'].includes(t.status),
-    );
-  },
-
   getQueueStats: () => {
     const transfers = Object.values(get().transfers);
     return {
@@ -521,6 +473,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
   restoreTransfers: (transfers, isQueuePaused) => {
     // Legacy rows persisted before the kind discriminator default to 'book'.
     const restoredTransfers: Record<string, TransferItem> = {};
+    const successes = new Map<string, number>();
     Object.entries(transfers).forEach(([id, transfer]) => {
       // Policy-cancelled rows are session-scoped history: a large
       // pre-switch queue must not leave hundreds of permanent
@@ -528,6 +481,11 @@ export const useTransferStore = create<TransferState>((set, get) => ({
       // restore.
       if (transfer.status === 'cancelled' && transfer.cancelReason === 'policy') return;
       const withKind: TransferItem = { ...transfer, kind: transfer.kind ?? 'book' };
+      if (withKind.kind === 'file' && withKind.status === 'completed') {
+        const key = fileKey(withKind);
+        const time = withKind.completedAt ?? withKind.createdAt;
+        successes.set(key, Math.max(time, successes.get(key) ?? 0));
+      }
       if (withKind.kind === 'file' && ['pending', 'in_progress'].includes(withKind.status)) {
         restoredTransfers[id] = {
           ...withKind,
@@ -547,6 +505,7 @@ export const useTransferStore = create<TransferState>((set, get) => ({
         restoredTransfers[id] = withKind;
       }
     });
+    markRecovered(restoredTransfers, successes);
     set({ transfers: restoredTransfers, isQueuePaused });
   },
 }));

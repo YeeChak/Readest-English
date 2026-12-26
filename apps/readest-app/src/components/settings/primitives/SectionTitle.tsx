@@ -12,17 +12,9 @@ type SectionTitleProps<T extends React.ElementType = 'h3'> = {
 } & Omit<React.ComponentPropsWithoutRef<T>, 'as' | 'children' | 'className'>;
 
 /**
- * Canonical small-uppercase section title used across settings panels —
- * Theme Color, Background Image, Reading Sync, Content Sources, BoxedList
- * group titles, and integration form field labels (Server URL, Username,
- * etc.).
- *
- * Sizing rules (see DESIGN.md §5):
- *  - Latin / Cyrillic / Greek (cased scripts): `text-[0.85em]`. Casing
- *    plus tracking carries the visual emphasis.
- *  - Caseless scripts (CJK / Arabic / Hebrew / Indic / Thai / Tibetan):
- *    `text-[1em]`. `uppercase` is a no-op on Han/Hangul/Devanagari etc.,
- *    so the size has to do the work the casing can't.
+ * Shared section title for settings panels and grouped lists.
+ * Cased scripts use tracking for hierarchy. Caseless scripts get slightly
+ * larger glyphs instead, so section names remain readable on tablets.
  *
  * No margin is baked in — callers control spacing via `className` (typical
  * values: `mb-2` for top-of-section, no margin when the parent uses
@@ -38,10 +30,8 @@ function SectionTitle<T extends React.ElementType = 'h3'>({
   return (
     <Tag
       className={clsx(
-        'ps-4',
-        isCaselessUILang()
-          ? 'text-base-content/65 text-[0.8em] font-medium'
-          : 'text-base-content/65 text-[0.8em] font-medium',
+        'ps-4 text-base-content/75 font-semibold',
+        isCaselessUILang() ? 'text-[0.95em]' : 'text-[0.875em] tracking-wide',
         className,
       )}
       {...rest}

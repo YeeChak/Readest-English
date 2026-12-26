@@ -81,9 +81,40 @@ vi.mock('@/services/dictionaries/registry', () => ({
 const { default: DictionarySheet } = await import(
   '@/app/reader/components/annotator/DictionarySheet'
 );
+const { default: DictionaryPopup } = await import(
+  '@/app/reader/components/annotator/DictionaryPopup'
+);
 await import('@/styles/globals.css');
 
 afterEach(() => cleanup());
+
+it('keeps mastery controls in one row and the end of a long MDict card reachable on tablets', async () => {
+  render(
+    <DictionaryPopup
+      word='slaughtered'
+      capture={{ lang: 'en' }}
+      position={{ point: { x: 40, y: 40 }, dir: 'up' }}
+      trianglePosition={{ point: { x: 280, y: 500 }, dir: 'up' }}
+      popupWidth={480}
+      popupHeight={460}
+    />,
+  );
+  const source = await screen.findByText('Popups');
+  const card = screen.getByTestId('dict-card');
+  await waitFor(() => expect(card.getAttribute('aria-expanded')).toBe('true'));
+  const badge = screen.getByRole('button', { name: 'New' }).getBoundingClientRect();
+  for (const name of ['Learning', 'Familiar', 'Mastered']) {
+    const action = screen.getByRole('button', { name }).getBoundingClientRect();
+    expect(Math.abs(badge.top - action.top)).toBeLessThan(1);
+  }
+  const popup = card.closest('.popup-container')!.getBoundingClientRect();
+  expect(popup.height).toBe(460);
+  expect(card.getBoundingClientRect().top - popup.top).toBeLessThan(120);
+  const scroll = card.closest<HTMLElement>('.overflow-y-auto')!;
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+  scroll.scrollTop = scroll.scrollHeight;
+  expect(source.getBoundingClientRect().bottom).toBeLessThan(scroll.getBoundingClientRect().bottom);
+});
 
 const openCard = async () => {
   render(<DictionarySheet word='beginning' onDismiss={() => {}} />);

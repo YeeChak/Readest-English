@@ -14,6 +14,7 @@ import {
   DEFAULT_SCREEN_CONFIG,
 } from '@/services/constants';
 import type { ViewSettings } from '@/types/book';
+import { saveViewSettings } from '@/helpers/settings';
 
 /**
  * A vertical section resolves vh against the page height after the margins
@@ -47,6 +48,7 @@ const view = {
   book: {},
   renderer: {
     setStyles: vi.fn(),
+    getAttribute: () => null,
     setAttribute: vi.fn(),
     getContents: () => [{ doc, index: 0 }],
   },
@@ -76,6 +78,30 @@ import LayoutPanel from '@/components/settings/LayoutPanel';
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  view.clientWidth = 1200;
+});
+
+it.each([
+  [738, 3],
+  [1179, 1],
+])('keeps a %ipx pane at one column while saving the chosen limit of %i', (width, limit) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15)');
+  view.clientWidth = width;
+  view.renderer.setAttribute.mockClear();
+  const { getByLabelText } = render(<LayoutPanel bookKey='book-1' onRegisterReset={vi.fn()} />);
+  const input = getByLabelText('Maximum Number of Columns');
+  fireEvent.change(input, { target: { value: String(limit) } });
+  fireEvent.blur(input);
+  expect(saveViewSettings).toHaveBeenCalledWith(
+    {},
+    'book-1',
+    'maxColumnCount',
+    limit,
+    false,
+    false,
+  );
+  expect(view.renderer.setAttribute).toHaveBeenCalledWith('max-column-count', '1');
 });
 
 describe('LayoutPanel writing mode', () => {

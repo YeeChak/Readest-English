@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PiSpinner } from 'react-icons/pi';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -9,6 +9,7 @@ import {
   isMiMoService,
   OpenAICompatibleSpeechProvider,
   speechEndpoint,
+  validEndpoint,
 } from '@/services/tts/providers/openaiCompatible';
 import type { CustomTTSService } from '@/types/customTTS';
 import {
@@ -30,6 +31,57 @@ const MODEL_PRESETS = ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd', 'kokoro'];
 
 type Draft = Omit<CustomTTSService, 'id' | 'addedAt' | 'updatedAt'>;
 
+const presets: Draft[] = [
+  {
+    name: 'OpenAI TTS',
+    protocol: 'openai',
+    baseUrl: BASE_URL_PRESETS[0]!,
+    model: 'gpt-4o-mini-tts',
+  },
+  { name: 'Azure Neural TTS', protocol: 'azure', baseUrl: '', region: 'eastus', model: 'neural' },
+  {
+    name: 'ElevenLabs',
+    protocol: 'elevenlabs',
+    baseUrl: 'https://api.elevenlabs.io',
+    model: 'eleven_multilingual_v2',
+  },
+  { name: 'Fish Audio', protocol: 'fish', baseUrl: 'https://api.fish.audio', model: 's2-pro' },
+  {
+    name: 'Kokoro Local',
+    protocol: 'kokoro',
+    baseUrl: BASE_URL_PRESETS[2]!,
+    model: 'kokoro',
+    localOnly: true,
+    maxConcurrency: 1,
+  },
+  {
+    name: 'Piper Local HTTP',
+    protocol: 'piper',
+    baseUrl: 'http://127.0.0.1:5000',
+    model: 'piper',
+    responseFormat: 'wav',
+    localOnly: true,
+    maxConcurrency: 1,
+  },
+  { name: 'Custom OpenAI-Compatible', protocol: 'openai', baseUrl: '', model: '' },
+];
+function parseHeaders(raw: string): Record<string, string> | null {
+  try {
+    const data = JSON.parse(raw || '{}');
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      Array.isArray(data) ||
+      Object.entries(data).some(
+        ([k, v]) => !/^[-\w]+$/.test(k) || typeof v !== 'string' || /[\r\n]/.test(v),
+      )
+    )
+      return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
 const Field: React.FC<{ id: string; label: string; children: React.ReactNode }> = ({
   id,
   label,
@@ -58,16 +110,33 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   const [error, setError] = useState('');
   const [voiceCount, setVoiceCount] = useState<number | null>(null);
 
-  const canSave = !!draft.name.trim() && !!draft.baseUrl.trim() && !!draft.model.trim();
+  const [raw, setRaw] = useState(service?.headers ? JSON.stringify(service.headers, null, 2) : '');
+  const headers = parseHeaders(raw);
+  const preview = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setTesting(false);
+    setVoiceCount(null);
+    setError('');
+    return () => preview.current?.abort();
+  }, [draft, raw]);
+  const azure = draft.protocol === 'azure';
+  const canSave =
+    !!headers &&
+    !!draft.name.trim() &&
+    !!draft.model.trim() &&
+    validEndpoint(
+      draft.baseUrl.trim() ||
+        (azure ? speechEndpoint({ ...draft, id: '', addedAt: 0, updatedAt: 0 }) : ''),
+      draft.localOnly,
+    );
 
   const update = (patch: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...patch }));
-    setError('');
-    setVoiceCount(null);
   };
 
   const cleaned = (): Draft => ({
     ...draft,
+    headers: raw ? (headers ?? undefined) : undefined,
     name: draft.name.trim(),
     baseUrl: draft.baseUrl.trim(),
     model: draft.model.trim(),
@@ -79,16 +148,18 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
   // Lists the service's voices and speaks a short sample with the first one,
   // straight from this device.
   const handleTest = async () => {
+    preview.current?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    preview.current = controller;
     setTesting(true);
     setError('');
     setVoiceCount(null);
     const test: CustomTTSService = { ...cleaned(), id: 'test', addedAt: 0, updatedAt: 0 };
     try {
-      const provider = new OpenAICompatibleSpeechProvider(
-        () => [test],
-        async () => true,
-      );
-      const voices = await provider.getAllVoices();
+      const provider = new OpenAICompatibleSpeechProvider(() => [test]);
+      const voices = await provider.getAllVoices(signal);
+      signal.throwIfAborted();
       const { audio } = await provider.synthesize(
         {
           lang: 'en',
@@ -96,22 +167,29 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
           voice: voices[0]!.id,
           pitch: 1,
         },
-        new AbortController().signal,
+        signal,
       );
+      signal.throwIfAborted();
       setVoiceCount(voices.length);
       const isWav = new TextDecoder().decode(audio.slice(0, 4)) === 'RIFF';
       const url = URL.createObjectURL(
-        new Blob([audio], { type: isWav ? 'audio/wav' : 'audio/mpeg' }),
+        new Blob([audio], {
+          type: isWav ? 'audio/wav' : test.responseFormat === 'opus' ? 'audio/ogg' : 'audio/mpeg',
+        }),
       );
+      signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once: true });
       const player = new Audio(url);
-      player.onended = () => URL.revokeObjectURL(url);
+      signal.addEventListener('abort', () => player.pause(), { once: true });
+      player.onended = player.onerror = () => controller.abort();
       await player.play();
     } catch (err) {
+      if (signal.aborted) return;
+      controller.abort();
       // The URL it tried, so a wrong base URL is easy to spot.
       const message = err instanceof Error ? err.message : String(err);
       setError(`${message}\n${speechEndpoint(test)}`);
     } finally {
-      setTesting(false);
+      if (preview.current === controller) setTesting(false);
     }
   };
 
@@ -138,13 +216,66 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
       <SubPageHeader
         parentLabel={_('Custom TTS Services')}
         currentLabel={service ? service.name : _('Add TTS Service')}
-        description={_(
-          'Use your own API key with an OpenAI-compatible speech service. Requests go directly from this device to the service.',
-        )}
+        description={_('Requests go directly from this device to the service.')}
         onBack={onBack}
       />
 
       <BoxedList>
+        <div className='flex flex-wrap gap-2 py-3'>
+          {presets.map((p) => (
+            <button
+              type='button'
+              key={p.name}
+              className='btn btn-sm'
+              onClick={() => {
+                setDraft({
+                  apiKey: '',
+                  voices: '',
+                  instructions: '',
+                  region: undefined,
+                  localOnly: false,
+                  defaultRate: undefined,
+                  defaultPitch: undefined,
+                  maxConcurrency: undefined,
+                  lookaheadSegments: undefined,
+                  responseFormat: undefined,
+                  ...p,
+                });
+                setRaw('');
+              }}
+            >
+              {_(p.name)}
+            </button>
+          ))}
+        </div>
+        <SettingsRow label={_('Protocol')}>
+          <SettingsSelect
+            ariaLabel={_('Protocol')}
+            value={draft.protocol ?? 'auto'}
+            onChange={(e) => update({ protocol: e.target.value as Draft['protocol'] })}
+            options={[
+              'auto',
+              'openai',
+              'azure',
+              'elevenlabs',
+              'fish',
+              'mimo',
+              'kokoro',
+              'piper',
+            ].map((value) => ({ value, label: value }))}
+          />
+        </SettingsRow>
+        {azure && (
+          <Field id='tts-region' label={_('Azure region or endpoint')}>
+            <input
+              id='tts-region'
+              className={inputClass}
+              value={draft.region ?? ''}
+              onChange={(e) => update({ region: e.target.value })}
+              placeholder='eastus'
+            />
+          </Field>
+        )}
         <Field id='tts-name' label={_('Name')}>
           <input
             id='tts-name'
@@ -164,7 +295,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             value={draft.baseUrl}
             onChange={(e) => update({ baseUrl: e.target.value })}
             list='custom-tts-base-urls'
-            placeholder={BASE_URL_PRESETS[0]}
+            placeholder={azure ? _('Optional endpoint override') : BASE_URL_PRESETS[0]}
           />
           <datalist id='custom-tts-base-urls'>
             {BASE_URL_PRESETS.map((url) => (
@@ -172,7 +303,7 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             ))}
           </datalist>
         </Field>
-        <Field id='tts-api-key' label={_('API Key')}>
+        <Field id='tts-api-key' label={azure ? 'Ocp-Apim-Subscription-Key' : _('API Key')}>
           <input
             id='tts-api-key'
             type='password'
@@ -208,36 +339,103 @@ const CustomTTSServiceEditor: React.FC<CustomTTSServiceEditorProps> = ({ service
             className={inputClass}
             value={draft.voices ?? ''}
             onChange={(e) => update({ voices: e.target.value })}
-            placeholder='Kore, Puck, Zephyr'
+            placeholder={
+              azure
+                ? 'en-US-AvaMultilingualNeural, en-US-AndrewMultilingualNeural, zh-CN-XiaoxiaoNeural'
+                : 'Kore, Puck, Zephyr'
+            }
           />
         </Field>
-        {!isFishService(draft) && !isElevenLabsService(draft) && (
-          <Field id='tts-instructions' label={_('Instructions')}>
-            <textarea
-              id='tts-instructions'
-              className='textarea textarea-sm eink-bordered w-full'
-              rows={3}
-              value={draft.instructions ?? ''}
-              onChange={(e) => update({ instructions: e.target.value })}
-              placeholder={_('Optional, for models that accept a speaking style')}
-            />
-          </Field>
-        )}
-        {!isMiMoService(draft) && !isFishService(draft) && !isElevenLabsService(draft) && (
-          <SettingsRow label={_('Format')}>
-            <SettingsSelect
-              value={draft.responseFormat ?? 'mp3'}
-              onChange={(e) =>
-                update({ responseFormat: e.target.value as CustomTTSService['responseFormat'] })
-              }
-              ariaLabel={_('Format')}
-              options={[
-                { value: 'mp3', label: 'MP3' },
-                { value: 'wav', label: 'WAV' },
-                { value: 'none', label: _('Default') },
-              ]}
-            />
-          </SettingsRow>
+        {!azure &&
+          draft.protocol !== 'piper' &&
+          !isFishService(draft) &&
+          !isElevenLabsService(draft) && (
+            <Field id='tts-instructions' label={_('Instructions')}>
+              <textarea
+                id='tts-instructions'
+                className='textarea textarea-sm eink-bordered w-full'
+                rows={3}
+                value={draft.instructions ?? ''}
+                onChange={(e) => update({ instructions: e.target.value })}
+                placeholder={_('Optional, for models that accept a speaking style')}
+              />
+            </Field>
+          )}
+        {draft.protocol !== 'piper' &&
+          !isMiMoService(draft) &&
+          !isFishService(draft) &&
+          !isElevenLabsService(draft) && (
+            <SettingsRow label={_('Format')}>
+              <SettingsSelect
+                value={draft.responseFormat ?? 'mp3'}
+                onChange={(e) =>
+                  update({ responseFormat: e.target.value as CustomTTSService['responseFormat'] })
+                }
+                ariaLabel={_('Format')}
+                options={[
+                  { value: 'mp3', label: 'MP3' },
+                  { value: 'opus', label: 'Opus' },
+                  { value: 'wav', label: 'WAV' },
+                  { value: 'none', label: _('Default') },
+                ]}
+              />
+            </SettingsRow>
+          )}
+        <SettingsSwitchRow
+          label={_('Local network only')}
+          checked={!!draft.localOnly}
+          onChange={() => update({ localOnly: !draft.localOnly })}
+        />
+        <Field id='tts-headers' label={_('Custom HTTP headers (JSON)')}>
+          <textarea
+            id='tts-headers'
+            value={raw}
+            className='textarea textarea-sm'
+            autoComplete='off'
+            spellCheck={false}
+            placeholder='{"X-Client": "reader"}'
+            onChange={(e) => setRaw(e.target.value)}
+          />
+          {!headers && (
+            <span className='text-error'>{_('Enter a JSON object with string values.')}</span>
+          )}
+        </Field>
+        {(
+          [
+            ['defaultRate', _('Speed'), 0.5, 2.5, 0.1],
+            ['defaultPitch', _('Pitch'), 0.5, 2, 0.1],
+            ['maxConcurrency', _('Concurrent requests'), 1, 8, 1],
+            ['lookaheadSegments', _('Look-ahead segments'), 0, 8, 1],
+          ] as const
+        ).map(
+          ([key, label, min, max, step]) =>
+            (key !== 'defaultPitch' || azure) && (
+              <SettingsRow key={key} label={label}>
+                <input
+                  aria-label={label}
+                  className='input input-sm w-24'
+                  type='number'
+                  min={min}
+                  max={max}
+                  step={step}
+                  placeholder={_('Auto')}
+                  value={draft[key] ?? ''}
+                  onChange={(e) =>
+                    update({
+                      [key]: e.target.value
+                        ? Math.min(
+                            max,
+                            Math.max(
+                              min,
+                              step === 1 ? Math.floor(+e.target.value) : +e.target.value,
+                            ),
+                          )
+                        : undefined,
+                    })
+                  }
+                />
+              </SettingsRow>
+            ),
         )}
         <SettingsSwitchRow
           label={_('Enabled')}

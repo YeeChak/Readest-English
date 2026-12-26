@@ -701,11 +701,13 @@ describe('getColorStyles branches (via getStyles)', () => {
     expect(css).toContain('background: var(--theme-fg-color)');
   });
 
-  it('does not include eink selection styles when isEink is false', () => {
+  it('provides a single blended selection with a translucent native fallback', () => {
     const vs = makeViewSettings({ isEink: false });
     const theme = makeThemeCode();
     const css = getStyles(vs, theme);
-    expect(css).not.toContain('::selection');
+    expect(css).toContain('background: color-mix(in srgb, #00a6df 31%, transparent)');
+    expect(css).toContain('--rd-selection-blend: multiply');
+    expect(css).toMatch(/\[data-rd-selection-overlay\] \*::selection\s*{[^}]*transparent/);
     expect(css).not.toContain('::-moz-selection');
   });
 
@@ -717,6 +719,7 @@ describe('getColorStyles branches (via getStyles)', () => {
     const css = getStyles(vs, theme);
     const rule = css.match(/::selection\s*{([^}]*)}/);
     expect(rule?.[1]).toContain('background: color-mix(in srgb, #3366cc 40%, transparent)');
+    expect(css).toContain('--rd-selection-blend: screen');
     expect(rule?.[1]).not.toMatch(/(^|[\s;])color:/);
   });
 

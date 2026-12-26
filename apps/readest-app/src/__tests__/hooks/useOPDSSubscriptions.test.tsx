@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { Book } from '@/types/book';
@@ -59,8 +60,7 @@ const catalog = {
 
 const settle = async () => {
   await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
   });
 };
 
@@ -194,30 +194,6 @@ describe('useOPDSSubscriptions', () => {
     expect(useLibraryStore.getState().visibleLibrary.map((b) => b.hash)).toEqual(['new-hash']);
   });
 
-  test('queues a cloud upload for a new book when Books sync is on', async () => {
-    vi.useFakeTimers();
-    try {
-      currentUser = { id: 'user-1' };
-      useLibraryStore.getState().setLibrary([]);
-      const book = makeBook('sub-book');
-      mockedSync.mockResolvedValue({ newBooks: [], totalNewBooks: 0, errors: [] });
-      mockedSync.mockImplementationOnce(async (_c, _a, _b, onBooksImported) => {
-        await onBooksImported?.([book]);
-        return { newBooks: [book], totalNewBooks: 1, errors: [] };
-      });
-
-      renderHook(() => useOPDSSubscriptions());
-      await settle();
-      await act(async () => {
-        vi.advanceTimersByTime(3000);
-      });
-
-      expect(mockedQueueUpload).toHaveBeenCalledWith(book);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   test('does NOT queue a cloud upload when the Books sync category is off', async () => {
     vi.useFakeTimers();
     try {
@@ -248,3 +224,5 @@ describe('useOPDSSubscriptions', () => {
     }
   });
 });
+
+setFeatureEnabled('opds', true);

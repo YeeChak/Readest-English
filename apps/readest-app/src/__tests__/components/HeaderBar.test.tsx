@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import HeaderBar from '@/app/reader/components/HeaderBar';
-import { eventDispatcher } from '@/utils/event';
 import { createHoverView } from '@/__tests__/helpers/hover-view';
 
 // jsdom ships no ResizeObserver, and HeaderBar constructs one to track its own
@@ -136,48 +135,6 @@ afterEach(() => {
   view = null;
 });
 
-it('starts Instant Draw directly from the toolbar when Quick Actions are disabled', () => {
-  setViewport(834, 1194);
-  const dispatch = vi.spyOn(eventDispatcher, 'dispatch');
-  try {
-    renderHeader();
-    fireEvent.click(screen.getByRole('button', { name: 'Instant Draw' }));
-    expect(dispatch).toHaveBeenCalledWith('handwriting', { action: 'toggle', bookKey: 'book-1' });
-  } finally {
-    dispatch.mockRestore();
-  }
-});
-
-it('leaves Instant Draw out of the toolbar when it is turned off on this device (#8675)', () => {
-  showInstantDrawButton = false;
-  setViewport(834, 1194);
-  renderHeader();
-  expect(screen.queryByRole('button', { name: 'Instant Draw' })).toBeNull();
-});
-
-describe('HeaderBar button order (#8044)', () => {
-  const controls = (group: Element | null) =>
-    [...group!.querySelectorAll('button, [data-dropdown]')].map(
-      (el) => el.getAttribute('data-dropdown') ?? el.getAttribute('aria-label') ?? el.textContent,
-    );
-
-  it('puts Instant Draw next to the Quick Action button and Translate next to Notebook', () => {
-    enableAnnotationQuickActions = true;
-    setViewport(834, 1194);
-    const { container } = renderHeader();
-
-    expect(controls(container.querySelector('.header-tools-start')).slice(-2)).toEqual([
-      'Instant Draw',
-      'Enable Quick Action on Selection',
-    ]);
-    expect(controls(container.querySelector('.header-tools-end'))).toEqual([
-      'translation-toggler',
-      'notebook-toggler',
-      'View Options',
-    ]);
-  });
-});
-
 describe('HeaderBar sidebar toggle', () => {
   it('is shown on tablet portrait, top-left as on desktop (#7292)', () => {
     setViewport(834, 1194);
@@ -216,17 +173,6 @@ describe('HeaderBar font button', () => {
     // passes whether or not the button is rendered.
     expect(screen.queryByRole('button', { name: 'Font & Layout' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
-  });
-});
-
-describe('HeaderBar mobile toolbar stability', () => {
-  it('reserves room for the bookmark and Instant Draw touch halos inside the scroller', () => {
-    setViewport(392, 872);
-    const { container } = renderHeader();
-    const scroller = container.querySelector('.header-tools-start > .no-scrollbar');
-
-    expect(scroller).not.toBeNull();
-    expect(scroller!.classList.contains('px-1.5')).toBe(true);
   });
 });
 

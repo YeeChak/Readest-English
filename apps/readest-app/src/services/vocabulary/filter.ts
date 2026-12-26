@@ -1,5 +1,9 @@
 import type { VocabularyEntry, VocabularyState } from './types';
 
+/** Older local lookups have no kind. Respect explicit classifications from sync. */
+export const vocabularyKind = (entry: VocabularyEntry) =>
+  entry.kind ?? (/\S\s+\S/u.test(entry.word) ? 'expression' : 'word');
+
 export interface VocabularyFilter {
   state?: VocabularyState;
   bookHashes?: ReadonlySet<string>;

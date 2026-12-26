@@ -33,6 +33,16 @@ import AnnotationToolbarCustomizer from '@/components/settings/AnnotationToolbar
 afterEach(cleanup);
 
 describe('Customize Toolbar hit targets', () => {
+  it('gives all order actions a touch target of at least 32px', () => {
+    const { container } = render(<AnnotationToolbarCustomizer bookKey='test' onBack={() => {}} />);
+    const actions = container.querySelectorAll('ol button');
+    expect(actions).toHaveLength(9);
+    for (const action of actions) {
+      const { width, height } = action.getBoundingClientRect();
+      expect(Math.min(width, height)).toBeGreaterThanOrEqual(32);
+    }
+  });
+
   it('gives a placed separator the 32px box of a tool', () => {
     const { container } = render(<AnnotationToolbarCustomizer bookKey='test' onBack={() => {}} />);
     const toolbar = container.querySelector('.selection-popup')!;

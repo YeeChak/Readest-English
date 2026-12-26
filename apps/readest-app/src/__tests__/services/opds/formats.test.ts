@@ -31,7 +31,6 @@ describe('classifyAcquisitionLink', () => {
         '/dl/book.epub',
         '/dl/book.mobi',
         '/dl/book.azw3',
-        '/dl/book.cbz',
         '/dl/book.fb2',
         '/dl/book.pdf',
         '/dl/book.txt',

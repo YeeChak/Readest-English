@@ -15,33 +15,15 @@ import {
   saveBookshelfDraft,
   updateBookshelf,
 } from '@/services/bookshelves/persistence';
-import {
-  acknowledgeBookshelfOperation,
-  readPendingBookshelves,
-} from '@/services/bookshelves/journal';
-import { getUserID } from '@/utils/access';
+import { readPendingBookshelves } from '@/services/bookshelves/journal';
 
 const mocks = vi.hoisted(() => ({
-  userId: 'account',
-  connected: false,
-  markDirty: vi.fn(),
   saveSettings: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('@/utils/access', () => ({ getUserID: vi.fn(async () => mocks.userId) }));
 const hlc = new HlcGenerator('device');
-vi.mock('@/services/sync/replicaSync', () => ({
-  getReplicaSync: () => (mocks.connected ? { hlc, manager: { markDirty: mocks.markDirty } } : null),
-}));
 const env = {} as EnvConfigType;
 beforeEach(() => {
   localStorage.clear();
-  mocks.userId = 'account';
-  localStorage.setItem('user', JSON.stringify({ id: mocks.userId }));
-  vi.mocked(getUserID)
-    .mockReset()
-    .mockImplementation(async () => mocks.userId);
-  mocks.connected = false;
-  mocks.markDirty.mockClear();
   mocks.saveSettings.mockClear();
   useSettingsStore.setState({
     settings: { ...DEFAULT_SYSTEM_SETTINGS, replicaDeviceId: 'device' } as SystemSettings,
@@ -190,7 +172,6 @@ describe('bookshelf persistence and sync integration', () => {
   ])('recovers a whole order after a crash interrupts chunk journal writes (anonymous: %s)', async (anonymous) => {
     if (anonymous) {
       localStorage.removeItem('user');
-      mocks.userId = '';
     }
     const ids = Array.from({ length: 600 }, (_, i) => `b:${i.toString(16).padStart(32, '0')}`);
     await updateBookshelf(env, 'default', (shelf) => ({
@@ -240,9 +221,7 @@ describe('bookshelf persistence and sync integration', () => {
       ),
     ).toBe(false);
     if (anonymous) {
-      mocks.userId = 'account';
       localStorage.setItem('user', JSON.stringify({ id: 'account' }));
-      mocks.connected = true;
       await replayBookshelfOperations(env);
       expect(
         readBookshelves(useSettingsStore.getState().settings).find(
@@ -268,7 +247,7 @@ describe('bookshelf persistence and sync integration', () => {
     }
   });
 
-  it('durably journals custom item order and publishes it through the existing bookshelf sync', async () => {
+  it('saves custom item order directly in local settings', async () => {
     await updateBookshelf(env, 'default', (shelf) => ({
       ...shelf,
       useGlobalSort: false,
@@ -283,64 +262,10 @@ describe('bookshelf persistence and sync integration', () => {
       'group:Fiction': ['b:third'],
     });
     expect(mocks.saveSettings).toHaveBeenCalled();
-    mocks.connected = true;
-    await replayBookshelfOperations(env);
-    expect(mocks.markDirty).toHaveBeenCalledWith(
-      expect.objectContaining({
-        fields_jsonb: expect.objectContaining({
-          itemOrder: expect.objectContaining({
-            v: expect.objectContaining({
-              shelfId: 'default',
-              scope: 'group:',
-              ids: saved.manualOrder?.['group:'],
-            }),
-          }),
-        }),
-      }),
-    );
-  });
-
-  it.each([
-    false,
-    true,
-  ])('preserves stale-window edits after anonymous publication (acknowledged: %s)', async (acknowledged) => {
-    localStorage.removeItem('user');
-    mocks.userId = '';
-    const base = readBookshelves(useSettingsStore.getState().settings);
-    const custom = createBookshelf('Created in another window');
-    await saveBookshelfDraft(env, base, [...base, custom]);
-    const staleSettings = useSettingsStore.getState().settings;
-    expect(staleSettings.bookshelves?.rows[custom.id]?.localOnly).toBe(true);
-
-    mocks.userId = 'account';
-    localStorage.setItem('user', JSON.stringify({ id: mocks.userId }));
-    mocks.connected = true;
-    await replayBookshelfOperations(env);
-    const published = mocks.markDirty.mock.calls[0]![0] as ReplicaRow;
-    const persistedSettings = useSettingsStore.getState().settings;
-    expect(persistedSettings.bookshelves?.rows[custom.id]?.user_id).toBe('account');
-    expect(persistedSettings.bookshelves?.rows[custom.id]?.localOnly).toBeUndefined();
-    if (acknowledged) acknowledgeBookshelfOperation(published);
-
-    // The other window has not received the settings broadcast yet.
-    useSettingsStore.setState({ settings: staleSettings });
-    await saveBookshelfDraft(
-      env,
-      [...base, custom],
-      [...base, { ...custom, name: 'Edited after publication' }],
-    );
-    const pending = readPendingBookshelves().find((row) => row.replica_id === custom.id);
-    expect(pending?.fields_jsonb['definition']?.v).toMatchObject({
-      name: 'Edited after publication',
-    });
-    expect(
-      readBookshelves(useSettingsStore.getState().settings).find((s) => s.id === custom.id)?.name,
-    ).toBe('Edited after publication');
   });
 
   it('discards anonymous shelves created and deleted locally, including stale cached state', async () => {
     localStorage.removeItem('user');
-    mocks.userId = '';
     const base = readBookshelves(useSettingsStore.getState().settings);
     const custom = createBookshelf('Never published');
     await saveBookshelfDraft(env, base, [...base, custom]);
@@ -350,10 +275,7 @@ describe('bookshelf persistence and sync integration', () => {
     expect(useSettingsStore.getState().settings.bookshelves?.rows[custom.id]).toBeUndefined();
     expect(mergeBookshelfStates(cached).rows[custom.id]).toBeUndefined();
     expect(readBookshelves({ bookshelves: cached }).some((s) => s.id === custom.id)).toBe(false);
-    mocks.userId = 'account';
-    mocks.connected = true;
     await replayBookshelfOperations(env);
-    expect(mocks.markDirty).not.toHaveBeenCalled();
   });
 
   it('does not resurrect a discarded shelf from a stale editor', async () => {
@@ -402,77 +324,23 @@ describe('bookshelf persistence and sync integration', () => {
     expect(readPendingBookshelves()[0]?.deleted_at_ts).toBeTruthy();
   });
 
-  it('retains deletions once an anonymous shelf has been handed to sync', async () => {
-    localStorage.removeItem('user');
-    mocks.userId = '';
-    const base = readBookshelves(useSettingsStore.getState().settings);
-    const custom = createBookshelf('Published');
-    await saveBookshelfDraft(env, base, [...base, custom]);
-    mocks.userId = 'account';
-    localStorage.setItem('user', JSON.stringify({ id: mocks.userId }));
-    mocks.connected = true;
-    await replayBookshelfOperations(env);
-    expect(mocks.markDirty).toHaveBeenCalled();
-    const published = mocks.markDirty.mock.calls[0]![0];
-    expect(published).not.toHaveProperty('localOnly');
-    expect(
-      readBookshelves(useSettingsStore.getState().settings).some((s) => s.id === custom.id),
-    ).toBe(true);
-    await saveBookshelfDraft(env, [...base, custom], base);
-    expect(
-      readPendingBookshelves().find((r) => r.replica_id === custom.id)?.deleted_at_ts,
-    ).toBeTruthy();
-    expect(
-      useSettingsStore.getState().settings.bookshelves?.rows[custom.id]?.deleted_at_ts,
-    ).toBeTruthy();
-  });
-
-  it('saves offline edits under the cached account without waiting for token refresh', async () => {
-    let finishRefresh: (() => void) | undefined;
-    vi.mocked(getUserID).mockImplementationOnce(
-      () => new Promise((resolve) => (finishRefresh = () => resolve(null))),
-    );
-    const base = readBookshelves(useSettingsStore.getState().settings);
-    const custom = createBookshelf('Offline with expired token');
-    const saving = saveBookshelfDraft(env, base, [custom, ...base]);
-    try {
-      expect(readPendingBookshelves()).toContainEqual(
-        expect.objectContaining({ user_id: 'account', replica_id: custom.id }),
-      );
-      await saving;
-      expect(mocks.saveSettings).toHaveBeenCalledOnce();
-      expect(getUserID).not.toHaveBeenCalled();
-      mocks.userId = 'other-account';
-      vi.mocked(getUserID).mockReset().mockResolvedValue(mocks.userId);
-      mocks.connected = true;
-      await replayBookshelfOperations(env);
-      expect(mocks.markDirty).not.toHaveBeenCalled();
-    } finally {
-      finishRefresh?.();
-      await saving;
-    }
-  });
   it('recovers offline edits after restart with original timestamps', async () => {
     const base = readBookshelves(useSettingsStore.getState().settings);
     const custom = createBookshelf('Offline');
     await saveBookshelfDraft(env, base, [custom, ...base]);
     const original = readPendingBookshelves()[0]!;
-    expect(original.user_id).toBe('account');
+    expect(original.user_id).toBe('');
     useSettingsStore.setState({ settings: { ...DEFAULT_SYSTEM_SETTINGS } as SystemSettings });
-    mocks.connected = true;
     await replayBookshelfOperations(env);
     expect(
       readBookshelves(useSettingsStore.getState().settings).find((s) => s.id === custom.id)?.name,
     ).toBe('Offline');
-    expect(mocks.markDirty).toHaveBeenCalledWith(original);
     expect(readPendingBookshelves()[0]!.updated_at_ts).toBe(original.updated_at_ts);
   });
   it('persists a draft once per autosave', async () => {
     const base = readBookshelves(useSettingsStore.getState().settings);
-    mocks.connected = true;
     await saveBookshelfDraft(env, base, [createBookshelf('Once'), ...base]);
     expect(mocks.saveSettings).toHaveBeenCalledOnce();
-    expect(mocks.markDirty).toHaveBeenCalledOnce();
   });
   it('merges remote definitions without publishing them or losing a newer pending edit', async () => {
     const base = readBookshelves(useSettingsStore.getState().settings);
@@ -496,7 +364,6 @@ describe('bookshelf persistence and sync integration', () => {
     };
     await applyRemoteBookshelfRows(env, [remote]);
     expect(readPendingBookshelves()).toEqual([]);
-    expect(mocks.markDirty).not.toHaveBeenCalled();
     const latest = readBookshelves(useSettingsStore.getState().settings);
     await saveBookshelfDraft(
       env,
@@ -509,31 +376,5 @@ describe('bookshelf persistence and sync integration', () => {
       readBookshelves(useSettingsStore.getState().settings).find((s) => s.id === 'default')?.name,
     ).toBe('New local');
     expect(readPendingBookshelves()).toEqual(pending);
-  });
-  it('never queues another account’s pending operations', async () => {
-    const base = readBookshelves(useSettingsStore.getState().settings);
-    await saveBookshelfDraft(env, base, [createBookshelf('Account A'), ...base]);
-    mocks.userId = 'other-account';
-    mocks.connected = true;
-    await replayBookshelfOperations(env);
-    expect(mocks.markDirty).not.toHaveBeenCalled();
-    expect(readPendingBookshelves()[0]!.user_id).toBe('account');
-  });
-  it('follows App settings sync independently of file-provider selection', async () => {
-    const settings = {
-      ...useSettingsStore.getState().settings,
-      syncCategories: { settings: false, dictionary: false },
-      readestCloud: { enabled: false },
-    };
-    useSettingsStore.setState({ settings });
-    mocks.connected = true;
-    const base = readBookshelves(settings);
-    await saveBookshelfDraft(env, base, [createBookshelf('Local only'), ...base]);
-    expect(mocks.markDirty).not.toHaveBeenCalled();
-    useSettingsStore.setState({
-      settings: { ...useSettingsStore.getState().settings, syncCategories: { settings: true } },
-    });
-    await replayBookshelfOperations(env);
-    expect(mocks.markDirty).toHaveBeenCalled();
   });
 });

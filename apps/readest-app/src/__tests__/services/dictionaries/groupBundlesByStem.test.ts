@@ -27,6 +27,49 @@ const mdictBundle = (files: string[]) => {
 };
 
 describe('groupBundlesByStem — MDict companion MDDs', () => {
+  it('keeps Eudic stylesheets and numbered resources in their own folders', () => {
+    const folders = [
+      ['Oxford', 'OALD10', ''],
+      ['朗文当代高级辞典', '朗文当代高级英语辞典6th', 'lm6.css'],
+      ['剑桥英语发音词典', 'Cambridge_English_Pronouncing_Dictionary_18th', 'cepd18.css'],
+      ['柯林斯COBUILD英汉双解词典', 'COBUILD2002', 'COBUILD2002.css'],
+      ['Other/Oxford', 'OALD10', 'other.css'],
+    ] as const;
+    const files = folders.flatMap(([groupKey, stem, css]) =>
+      [`${stem}.mdx`, `${stem}.mdd`, `${stem}.1.mdd`, css]
+        .filter(Boolean)
+        .map((name) => ({ groupKey, name, path: `/${groupKey}/${name}` })),
+    );
+    const { bundles, orphans } = groupBundlesByStem(files);
+    expect(orphans).toEqual([]);
+    expect(bundles).toHaveLength(folders.length);
+    for (const [groupKey, stem, css] of folders) {
+      const bundle = bundles.find((b) => b.kind === 'mdict' && b.mdx.source.groupKey === groupKey);
+      expect(bundle).toMatchObject({
+        mdx: { name: `${stem}.mdx` },
+        mdd: [
+          { name: `${stem}.mdd`, source: { groupKey } },
+          { name: `${stem}.1.mdd`, source: { groupKey } },
+        ],
+        css: css ? [{ name: css }] : [],
+      });
+    }
+  });
+
+  it('pools loose CSS for a flat pick and treats unkeyed files as root in a folder pick', () => {
+    const files = ['one.mdx', 'two.mdx', 'common.css'].map(sf);
+    expect(groupBundlesByStem(files).bundles).toMatchObject([
+      { css: [{ name: 'common.css' }] },
+      { css: [{ name: 'common.css' }] },
+    ]);
+    const { bundles } = groupBundlesByStem([...files, { ...sf('three.mdx'), groupKey: 'sub' }]);
+    expect(bundles).toMatchObject([
+      { css: [{ name: 'common.css' }] },
+      { css: [{ name: 'common.css' }] },
+      { css: [] },
+    ]);
+  });
+
   it('attaches dash-numbered companion MDDs (vocabulary.com layout)', () => {
     const r = mdictBundle([
       'Vocabulary.com Dictionary.mdx',

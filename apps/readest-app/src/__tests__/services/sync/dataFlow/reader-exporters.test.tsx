@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { bookDataStoreHooks } from '@/__tests__/helpers/book-data-store-mock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
@@ -14,7 +15,6 @@ const h = vi.hoisted(() => {
   const settings: Record<string, unknown> = {
     readwise: { enabled: true, accessToken: 't', includeCoverImage: false },
     notion: { enabled: true, accessToken: 't', databaseId: 'd' },
-    hardcover: { enabled: true, accessToken: 't', autoSync: false },
     pagebound: { enabled: true, refreshToken: 'r', autoSync: false },
     obsidian: { enabled: true, folder: '/vault/Readest' },
   };
@@ -29,8 +29,6 @@ const h = vi.hoisted(() => {
     bookData,
     readwisePush: vi.fn(),
     notionSync: vi.fn(),
-    hardcoverNotes: vi.fn(),
-    hardcoverProgress: vi.fn(),
     pageboundPush: vi.fn(),
     obsidianSync: vi.fn(),
   };
@@ -80,25 +78,7 @@ vi.mock('@/services/obsidian/vaultSync', () => ({
   syncBookToVault: h.obsidianSync,
   toVaultHighlights: () => [],
 }));
-vi.mock('@/services/hardcover', () => {
-  class HardcoverUnmatchedError extends Error {}
-  class HardcoverAuthError extends Error {}
-  return {
-    HardcoverClient: class {
-      syncBookNotes = h.hardcoverNotes;
-      pushProgress = h.hardcoverProgress;
-    },
-    HardcoverSyncMapStore: class {},
-    HardcoverAuthError,
-    HardcoverUnmatchedError,
-    isHardcoverConnected: () => true,
-    createHardcoverTokenStore: () => ({}),
-  };
-});
-
-import { HardcoverUnmatchedError } from '@/services/hardcover';
 import { PageboundBookError } from '@/services/pagebound';
-import { useHardcoverSync } from '@/app/reader/hooks/useHardcoverSync';
 import { useNotionSync } from '@/app/reader/hooks/useNotionSync';
 import { useObsidianSync } from '@/app/reader/hooks/useObsidianSync';
 import { usePageboundSync } from '@/app/reader/hooks/usePageboundSync';
@@ -178,46 +158,6 @@ describe('exporters report what they moved', () => {
     expect(readFlowState().entries[0]).toMatchObject({ connector: 'notion', error: 'Forbidden' });
   });
 
-  it('Hardcover: counts new and updated notes', async () => {
-    h.hardcoverNotes.mockResolvedValue({ link: {}, inserted: 2, updated: 1, skipped: 5 });
-    renderHook(() => useHardcoverSync('k'));
-
-    await fire('hardcover-push-notes');
-
-    expect(readFlowState().entries[0]).toMatchObject({
-      connector: 'hardcover',
-      kind: 'notes',
-      count: 3,
-    });
-  });
-
-  it('Hardcover: reports progress pushes', async () => {
-    h.hardcoverProgress.mockResolvedValue({});
-    renderHook(() => useHardcoverSync('k'));
-
-    await fire('hardcover-push-progress');
-
-    expect(readFlowState().entries[0]).toMatchObject({ connector: 'hardcover', kind: 'progress' });
-  });
-
-  it('Hardcover: logs a failed push', async () => {
-    h.hardcoverProgress.mockRejectedValue(new Error('Rate limited'));
-    renderHook(() => useHardcoverSync('k'));
-
-    await fire('hardcover-push-progress');
-
-    expect(readFlowState().entries[0]).toMatchObject({ error: 'Rate limited' });
-  });
-
-  it('Hardcover: a book it cannot match is not a broken sync', async () => {
-    h.hardcoverProgress.mockRejectedValue(new HardcoverUnmatchedError('No match'));
-    renderHook(() => useHardcoverSync('k'));
-
-    await fire('hardcover-push-progress');
-
-    expect(readFlowState().entries).toEqual([]);
-  });
-
   it('Pagebound: reports progress pushes and failures', async () => {
     h.pageboundPush.mockResolvedValueOnce({});
     renderHook(() => usePageboundSync('k'));
@@ -275,3 +215,5 @@ describe('exporters report what they moved', () => {
     });
   });
 });
+
+setFeatureEnabled('readwise', true);

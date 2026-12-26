@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setFeatureEnabled } from '@/services/features/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -589,3 +590,5 @@ describe('the X-Ray of an open book', () => {
     expect(dest.lists).toBe(1);
   });
 });
+
+setFeatureEnabled('xray', true);

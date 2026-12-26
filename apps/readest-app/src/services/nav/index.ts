@@ -1,3 +1,4 @@
+import { isFeatureEnabled } from '@/services/features/registry';
 import { ConvertChineseVariant } from '@/types/book';
 import { BookDoc, SectionFragment, TOCItem } from '@/libs/document';
 import { initSimpleCC, runSimpleCC } from '@/utils/simplecc';
@@ -118,7 +119,11 @@ export const updateToc = async (
   const items = bookDoc?.toc || [];
   if (!items.length) return;
 
-  if (convertChineseVariant && convertChineseVariant !== 'none') {
+  if (
+    isFeatureEnabled('advancedTypography') &&
+    convertChineseVariant &&
+    convertChineseVariant !== 'none'
+  ) {
     await initSimpleCC();
     convertTocLabels(items, convertChineseVariant);
   }

@@ -4,10 +4,9 @@
  *
  * Two facts shape the whole design:
  *
- *  - **`drive.file` scope.** The app sees *only* the files it created, so Drive
- *    behaves like a private app folder rooted at `'root'`. That makes Drive's
- *    real root a safe namespace for our `/Readest/...` layout — no clash with the
- *    user's own files is possible because we cannot even see them.
+ *  - **`drive.file` scope.** The logical /Readest folder may live inside a
+ *    user-managed parent that isn't visible to the app. Resolve it independently
+ *    of its parent. New libraries live under APP Data/Readest.
  *  - **Drive is ID-addressed, not path-addressed.** A logical path like
  *    `/Readest/books/<hash>/config.json` must be resolved segment-by-segment into
  *    Drive file ids via `files.list` search queries, then operated on by id.
@@ -34,6 +33,7 @@
  */
 
 import { isTauriAppPlatform } from '@/services/environment';
+import { TokenEndpointError } from '@/services/sync/providers/oauth/tokenEndpoint';
 import { tauriDownload, tauriUpload } from '@/utils/transfer';
 import type { ProgressHandler } from '@/utils/transfer';
 import {
@@ -77,7 +77,8 @@ export interface GoogleDriveProviderOptions {
   sleep?: SleepFn;
 }
 
-/** Drive's real root, which `drive.file` scope makes our private namespace root. */
+const BACKUP_PARENT = 'APP Data';
+const LIBRARY_FOLDER = 'Readest';
 const DRIVE_ROOT_ID = 'root';
 
 const HTTP_GET = 'GET';
@@ -140,6 +141,7 @@ type DriveOperation =
 
 /** Raw Drive JSON for a single file/folder, restricted to requested `fields`. */
 interface DriveFile {
+  shared?: boolean;
   id: string;
   name?: string;
   /** Equals {@link FOLDER_MIME} for folders; absent/other for file blobs. */
@@ -572,7 +574,11 @@ class DriveProviderImpl {
         this.idCache.set(prefix, found);
         return found;
       }
-      const created = await this.createFolder(segment, parentId);
+      const target =
+        prefix === `/${LIBRARY_FOLDER}`
+          ? await this.resolveOrCreateFolder(`/${BACKUP_PARENT}`, BACKUP_PARENT, DRIVE_ROOT_ID)
+          : parentId;
+      const created = await this.createFolder(segment, target);
       // Re-query so concurrent creators of the same name converge on one id
       // (findChild picks the lexicographically smallest), not their own create.
       const winner = (await this.findChild(segment, parentId)) ?? created;
@@ -594,9 +600,25 @@ class DriveProviderImpl {
    * children exist, so racing resolvers converge on one; null when none exist.
    */
   private async findChild(name: string, parentId: string): Promise<string | null> {
-    const res = await this.authedFetch(listUrl(listQuery(name, parentId)), HTTP_GET);
+    const library = name === LIBRARY_FOLDER && parentId === DRIVE_ROOT_ID;
+    const container = name === BACKUP_PARENT && parentId === DRIVE_ROOT_ID;
+    // The existing folder keeps its id when moved. A root-only lookup would
+    // miss it and silently start a second library. Child lookups stay scoped.
+    const query = library
+      ? `name = '${LIBRARY_FOLDER}' and mimeType = '${FOLDER_MIME}' and 'me' in owners and trashed = false`
+      : listQuery(name, parentId);
+    const res = await this.authedFetch(listUrl(query, undefined, container), HTTP_GET);
     await this.ensureOk(res, 'list', name);
     const data = (await res.json()) as DriveFileListPage;
+    if (library || container) {
+      if (data.nextPageToken || (data.files?.length ?? 0) > 1) {
+        throw new FileSyncError(`Multiple Google Drive folders named ${name}`, 'CONFLICT');
+      }
+      const match = data.files?.[0];
+      if (container && match && (match.shared || match.mimeType !== FOLDER_MIME)) {
+        throw new FileSyncError('APP Data must be a private folder', 'CONFLICT');
+      }
+    }
     const ids = (data.files ?? []).map((f) => f.id);
     if (ids.length === 0) return null;
     ids.sort();
@@ -845,6 +867,18 @@ class DriveProviderImpl {
       try {
         res = await fn();
       } catch (e) {
+        // A rejected grant requires reconnecting. Replaying it consumes the
+        // backoff window and obscures the original response after token cleanup.
+        if (e instanceof FileSyncError && e.code === 'AUTH_FAILED') throw e;
+        if (
+          e instanceof TokenEndpointError &&
+          e.status >= 400 &&
+          e.status < 500 &&
+          e.status !== HTTP_REQUEST_TIMEOUT &&
+          e.status !== HTTP_TOO_MANY_REQUESTS
+        ) {
+          throw new FileSyncError(e.message, 'AUTH_FAILED', e.status);
+        }
         // Out of retries: let the transport error propagate to mapDriveError.
         if (attempt >= MAX_BACKOFF_RETRIES) throw e;
         await this.sleep(BASE_BACKOFF_MS * 2 ** attempt);

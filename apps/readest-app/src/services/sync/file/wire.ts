@@ -34,9 +34,8 @@ export interface RemoteBookConfig {
    * edition rather than a device preference, so it crosses devices like the
    * book's own stylesheets below.
    *
-   * It rides its own envelope key instead of `config.viewSettings` on purpose:
-   * `mergeBookConfig` spreads `config` wholesale, so a nested viewSettings
-   * would replace a peer's entire view settings object. Optional + additive —
+   * It rides its own envelope key because `mergeBookConfig` ignores nested
+   * `config.viewSettings` to preserve the device layout. Optional + additive —
    * a client that predates it simply drops the key, and the merge policy in
    * `resolveReferencePageCount` treats an absent count as "no opinion".
    */
@@ -79,10 +78,8 @@ export interface RemoteBookConfig {
  *     when adding a new BookConfig field, decide here whether it's a
  *     "reading state" (include) or a "device preference" (skip).
  *
- * Anything not in `trimmed` therefore never reaches the server, and
- * conversely the config merge (see `mergeBookConfig` in merge.ts) only
- * ever merges fields the server actually carries — so a malicious or
- * buggy server can't somehow inject viewSettings into a local config.
+ * The receiver also filters out nested viewSettings in case a peer sends
+ * an untrimmed config.
  */
 export const buildRemotePayload = (
   book: Book,

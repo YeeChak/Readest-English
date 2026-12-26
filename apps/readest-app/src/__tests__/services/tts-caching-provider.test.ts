@@ -381,10 +381,14 @@ describe('CachingProvider.prefetch', () => {
   test('fills the cache of a background prefetch without making it foreground', async () => {
     const { inner } = windowed();
     const provider = new CachingProvider(inner, new MemoryStore());
-    const s = signal();
-    provider.prefetch!([req('a')], 'listen', s, { background: true });
+    const preload = new AbortController();
+    provider.prefetch!([req('a')], 'listen', preload.signal, { background: true });
     await flush();
-    expect(inner.synthesize).toHaveBeenCalledWith(req('a'), s, { background: true });
+    const shared = vi.mocked(inner.synthesize).mock.calls[0]![1];
+    expect(inner.synthesize).toHaveBeenCalledWith(req('a'), shared, { background: true });
+    expect(shared.aborted).toBe(false);
+    preload.abort();
+    expect(shared.aborted).toBe(true);
   });
 
   test('reports cached sentences to onDelivered instead of forwarding them', async () => {

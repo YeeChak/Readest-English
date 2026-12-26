@@ -1,11 +1,39 @@
 import java.util.Properties
 import java.io.FileInputStream
 import org.apache.tools.ant.taskdefs.condition.Os
+import com.android.build.api.artifact.SingleArtifact
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("rust")
+}
+
+// Older generated projects still declare the retired OAuth scheme in both
+// a manual and a Tauri-generated intent filter. Leave the source manifest alone.
+abstract class FilterLegacyRedirects : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputFile
+    abstract val result: RegularFileProperty
+
+    @TaskAction
+    fun filterRedirects() {
+        val manifest = source.get().asFile.readText()
+        val filters = Regex("""<intent-filter\b[^>]*>.*?</intent-filter>""", RegexOption.DOT_MATCHES_ALL)
+        result.get().asFile.writeText(filters.replace(manifest) {
+            if (it.value.contains("android:scheme=\"readest-dropbox\"")) "" else it.value
+        })
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val filter = tasks.register<FilterLegacyRedirects>("filterLegacyRedirects${variant.name}")
+    variant.artifacts.use(filter)
+        .wiredWithFiles(FilterLegacyRedirects::source, FilterLegacyRedirects::result)
+        .toTransform(SingleArtifact.MERGED_MANIFEST)
 }
 
 val tauriProperties = Properties().apply {
@@ -17,36 +45,27 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 36
-    namespace = "com.bilingify.readest"
-    if (project.findProperty("penFlavor") == "booxPen") {
-        // The BOOX Pen SDK and its mmkv dependency both bundle libc++_shared.
-        packaging.jniLibs.pickFirsts.add("lib/*/libc++_shared.so")
+    // Use the same toolchain as Cargo for AGP's native symbol extraction.
+    System.getenv("NDK_HOME")?.let { home ->
+        val metadata = File(home, "source.properties")
+        if (metadata.isFile) {
+            val properties = Properties().apply { metadata.inputStream().use { load(it) } }
+            ndkPath = home
+            ndkVersion = properties.getProperty("Pkg.Revision")
+        }
     }
+    namespace = "com.bilingify.readest"
     val keystorePropertiesFile = rootProject.file("keystore.properties")
     val keystoreProperties = Properties()
     if (keystorePropertiesFile.exists()) {
         keystoreProperties.load(FileInputStream(keystorePropertiesFile))
     }
     defaultConfig {
-        // Plain-http LAN media servers (Audiobookshelf and friends) stream through
+        // Plain-http LAN media servers (including OPDS) stream through
         // the webview audio element, which obeys this manifest flag; native plugin
         // HTTP already allows cleartext. Scoped alternative (custom-scheme stream
         // proxy) is tracked as a follow-up.
         manifestPlaceholders["usesCleartextTraffic"] = "true"
-        // Sentry DSN precedence: environment (CI secret / shell export) wins,
-        // else the gitignored .env.local, else .env at the app root (../../../
-        // from this module). Empty => Sentry auto-init no-ops.
-        manifestPlaceholders["sentryDsn"] = System.getenv("SENTRY_DSN")?.takeIf { it.isNotBlank() }
-            ?: listOf("../../../.env.local", "../../../.env")
-                .map { rootProject.file(it) }
-                .filter { it.exists() }
-                .firstNotNullOfOrNull { f ->
-                    f.readLines()
-                        .map { it.trim() }
-                        .firstOrNull { it.startsWith("SENTRY_DSN=") }
-                        ?.substringAfter("=")?.trim()?.trim('"', '\'')?.takeIf { it.isNotEmpty() }
-                }
-            ?: ""
         applicationId = "com.bilingify.readest"
         minSdk = 26
         targetSdk = 36
@@ -54,10 +73,6 @@ android {
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
         val storeFlavor = project.findProperty("storeFlavor")?.toString() ?: "foss"
         missingDimensionStrategy("store", storeFlavor)
-        // Handwriting (issue #3673): -PpenFlavor=booxPen links the BOOX Pen SDK
-        // (plugins/tauri-plugin-native-bridge/android/README-pen.md).
-        val penFlavor = project.findProperty("penFlavor")?.toString() ?: "genericPen"
-        missingDimensionStrategy("pen", penFlavor)
         // Android Auto ships to the FOSS/GitHub builds only. Play's Auto
         // review rejected version code 11020 for inconsistent in-car audio and
         // blocked the entire release (#5038, #5235), so the Play build resolves
@@ -122,13 +137,9 @@ rust {
 // AGP's own strip step only drops the .debug_* sections, so the Rust library
 // reached the APK carrying 22MB of symbol tables (.symtab + .strtab) — a
 // quarter of the download. Strip those too, after AGP has run and on the copy
-// it packages: `target/` keeps the unstripped library, which is what the
-// release workflow uploads to Sentry so Rust panics still symbolicate.
+// it packages: `target/` keeps the unstripped library.
 //
-// The NDK is located by hand because this module declares no `ndkVersion`, so
-// `android.ndkDirectory` throws "NDK is not installed". The Tauri CLI sets
-// NDK_HOME for the cargo linkers; the SDK scan covers a reused Gradle daemon
-// that started without it in its environment.
+// Some Gradle callers omit NDK_HOME. Fall back to scanning the SDK for llvm-strip.
 val llvmStripExecutable = if (Os.isFamily(Os.FAMILY_WINDOWS)) "llvm-strip.exe" else "llvm-strip"
 
 fun findLlvmStrip(): File {
@@ -145,17 +156,12 @@ fun findLlvmStrip(): File {
         ?: throw GradleException("$llvmStripExecutable not found; looked in $ndkRoots")
 }
 
-// The BOOX Pen SDK's prebuilt libraries ship stripped, and llvm-strip rejects them.
-val prestrippedLibs =
-    if (project.findProperty("penFlavor") == "booxPen") listOf("libneo_pen.so", "libc++.so") else emptyList()
-
 tasks.configureEach {
     if (!name.startsWith("strip") || !name.endsWith("ReleaseDebugSymbols")) return@configureEach
     doLast {
         val llvmStrip = findLlvmStrip()
         val libs = outputs.files.asFileTree.matching {
             include("**/*.so")
-            prestrippedLibs.forEach { exclude("**/$it") }
         }
         libs.forEach { lib ->
             providers.exec {
@@ -165,29 +171,12 @@ tasks.configureEach {
     }
 }
 
-// The BOOX pen flavor's SDK is served only from BOOX's Maven host
-// (plugins/tauri-plugin-native-bridge/android/README-pen.md).
-if (project.findProperty("penFlavor") == "booxPen") {
-    repositories {
-        maven { url = uri("https://repo.boox.com/repository/maven-public/") }
-    }
-}
-
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
-    implementation("io.sentry:sentry-android:8.47.0") {
-        // androidx.lifecycle:lifecycle-common-java8 was merged into
-        // lifecycle-common and is no longer published at 2.9.0+. The project
-        // pins androidx.lifecycle to 2.10.0 (lifecycle-process above), which
-        // version-aligns this Sentry transitive to a nonexistent 2.10.0 and
-        // breaks dependency resolution. The Java8 lifecycle APIs Sentry uses now
-        // live in lifecycle-common, pulled in transitively via lifecycle-process.
-        exclude(group = "androidx.lifecycle", module = "lifecycle-common-java8")
-    }
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

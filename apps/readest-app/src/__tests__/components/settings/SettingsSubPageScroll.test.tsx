@@ -107,7 +107,7 @@ const userScroll = (viewport: HTMLElement, top: number) => {
 // The Settings header's back arrow: the mocked Dialog has no Escape handling.
 const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }));
 
-/** Integrations → Send to Readest: a long panel and a one-screen form. */
+/** Integrations → OneDrive: a long panel and a one-screen form. */
 const ShortSubPagePanel = () => {
   const [open, setOpen] = useState(false);
   if (open)
@@ -115,14 +115,14 @@ const ShortSubPagePanel = () => {
       <Block h={520}>
         <SubPageHeader
           parentLabel='Integrations'
-          currentLabel='Send to Readest'
+          currentLabel='OneDrive'
           onBack={() => setOpen(false)}
         />
       </Block>
     );
   return (
     <Block h={1341}>
-      <button onClick={() => setOpen(true)}>Send to Readest</button>
+      <button onClick={() => setOpen(true)}>OneDrive</button>
     </Block>
   );
 };
@@ -201,7 +201,7 @@ const LoadingPanel = () => {
 };
 
 /**
- * Audiobookshelf: the server list keeps its header above a server's detail,
+ * Readwise: the server list keeps its header above a server's detail,
  * and both the panel and the list load their rows late.
  */
 const ServerDetail = ({ onBack }: { onBack: () => void }) => {
@@ -212,7 +212,7 @@ const ServerList = ({ onBack }: { onBack: () => void }) => {
   const [detail, setDetail] = useState(false);
   return (
     <div>
-      <SubPageHeader parentLabel='Integrations' currentLabel='Audiobookshelf' onBack={onBack} />
+      <SubPageHeader parentLabel='Integrations' currentLabel='Readwise' onBack={onBack} />
       {detail ? (
         <ServerDetail onBack={() => setDetail(false)} />
       ) : (
@@ -229,7 +229,7 @@ const KeptHeaderLoadingPanel = () => {
   if (open) return <ServerList onBack={() => setOpen(false)} />;
   return (
     <div>
-      <button onClick={() => setOpen(true)}>Audiobookshelf</button>
+      <button onClick={() => setOpen(true)}>Readwise</button>
       <LoadingRows />
     </div>
   );
@@ -261,11 +261,11 @@ describe('Settings sub-page scroll position', () => {
     const viewport = fakeViewport();
     userScroll(viewport, 841);
 
-    fireEvent.click(screen.getByText('Send to Readest'));
+    fireEvent.click(screen.getByText('OneDrive'));
     expect(viewport.scrollTop).toBe(0);
 
     back();
-    expect(screen.getByRole('button', { name: 'Send to Readest' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'OneDrive' })).toBeTruthy();
     await waitFor(() => expect(viewport.scrollTop).toBe(841));
   });
 
@@ -339,7 +339,7 @@ describe('Settings sub-page scroll position', () => {
     await waitFor(() => expect(viewport.scrollHeight).toBe(1400));
     userScroll(viewport, 900);
 
-    fireEvent.click(screen.getByText('Audiobookshelf'));
+    fireEvent.click(screen.getByText('Readwise'));
     await waitFor(() => expect(viewport.scrollHeight).toBe(1400));
     userScroll(viewport, 300);
     fireEvent.click(screen.getByText('My server'));
@@ -348,7 +348,7 @@ describe('Settings sub-page scroll position', () => {
     back();
     await new Promise((resolve) => setTimeout(resolve, 0));
     back();
-    expect(screen.getByRole('button', { name: 'Audiobookshelf' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Readwise' })).toBeTruthy();
     await waitFor(() => expect(viewport.scrollHeight).toBe(1400));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(viewport.scrollTop).toBe(900);
@@ -360,7 +360,7 @@ describe('Settings sub-page scroll position', () => {
     render(<SettingsDialog bookKey='' />);
     const viewport = fakeViewport();
     userScroll(viewport, 841);
-    fireEvent.click(screen.getByText('Send to Readest'));
+    fireEvent.click(screen.getByText('OneDrive'));
 
     fireEvent.click(screen.getByTitle('Layout'));
     expect(screen.getByText('Layout rows')).toBeTruthy();

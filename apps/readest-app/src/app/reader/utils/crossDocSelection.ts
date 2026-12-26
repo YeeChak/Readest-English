@@ -127,9 +127,11 @@ export const getDocTextBounds = (
   });
   const first = walker.nextNode() as Text | null;
   if (!first) return null;
-  let last = first;
-  let next: Node | null;
-  while ((next = walker.nextNode())) last = next as Text;
+  // SHOW_TEXT flattens element wrappers. Search from the end instead of
+  // visiting every word in both sections on each cross-page drag update.
+  walker.currentNode = doc.body;
+  const last = walker.lastChild() as Text | null;
+  if (!last) return null;
   return { start: { node: first, offset: 0 }, end: { node: last, offset: last.length } };
 };
 
@@ -154,6 +156,8 @@ export const getCaretPositionInText = (doc: Document, x: number, y: number): Doc
     if (rect.width === 0 && rect.height === 0) continue;
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
+    // Further boxes can only widen this vertical span.
+    if (y >= top && y <= bottom) break;
   }
   if (y < top) return bounds.start;
   if (y > bottom) return bounds.end;
@@ -223,15 +227,26 @@ export const applyCrossDocSegments = (
 ) => {
   const docs = new Set(segments.map((segment) => segment.doc));
   for (const { doc } of contents) {
-    if (doc && !docs.has(doc)) doc.getSelection()?.removeAllRanges();
+    if (!doc || docs.has(doc)) continue;
+    const sel = doc.getSelection();
+    if (sel?.rangeCount) sel.removeAllRanges();
   }
   for (const { doc, start, end } of segments) {
     const sel = doc.getSelection();
     if (!sel) continue;
     const anchoredAtEnd =
       anchor?.doc === doc && anchor.pos.node === end.node && anchor.pos.offset === end.offset;
-    if (anchoredAtEnd) sel.setBaseAndExtent(end.node, end.offset, start.node, start.offset);
-    else sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    const base = anchoredAtEnd ? end : start;
+    const focus = anchoredAtEnd ? start : end;
+    if (
+      sel.rangeCount === 1 &&
+      sel.anchorNode === base.node &&
+      sel.anchorOffset === base.offset &&
+      sel.focusNode === focus.node &&
+      sel.focusOffset === focus.offset
+    )
+      continue;
+    sel.setBaseAndExtent(base.node, base.offset, focus.node, focus.offset);
   }
 };
 

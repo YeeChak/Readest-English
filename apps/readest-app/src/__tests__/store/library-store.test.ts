@@ -272,7 +272,7 @@ describe('libraryStore', () => {
     });
 
     test('loads the library from disk first when not yet loaded — never clobbers', async () => {
-      // Reproduces the /send page bug: a caller adds a book without having
+      // Reproduces a cold-start import: a caller adds a book without having
       // loaded the library, and the merge runs against an empty in-memory
       // copy. updateBooks must self-protect by loading from disk first.
       const existing = [makeBook({ hash: 'old1' }), makeBook({ hash: 'old2' })];

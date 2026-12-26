@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import clsx from 'clsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RiArrowDownLine } from 'react-icons/ri';
@@ -55,7 +56,9 @@ interface BookmarkPullDownProps {
  */
 const BookmarkPullDown: React.FC<BookmarkPullDownProps> = ({ bookKey, ribbonHidden, slideRef }) => {
   const _ = useTranslation();
-  const { safeAreaInsets, isIPhoneDuo } = useThemeStore();
+  const { safeAreaInsets, isIPhoneDuo } = useThemeStore(
+    useShallow(({ safeAreaInsets, isIPhoneDuo }) => ({ safeAreaInsets, isIPhoneDuo })),
+  );
   const ribbonVisible = useReaderStore((s) => !!s.viewStates[bookKey]?.ribbonVisible);
   // A native page turn captures the next or previous page with the ribbon
   // over it (#8076): while it does, the ribbon shows that page's bookmark.

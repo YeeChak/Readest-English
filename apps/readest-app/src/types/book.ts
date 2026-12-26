@@ -1,5 +1,4 @@
 import type { TTSPacks } from '@/utils/ttsPacks';
-import type { InkStroke } from '@/services/handwriting/model';
 import { BookMetadata } from '@/libs/document';
 import { TTSHighlightOptions } from '@/services/tts/types';
 import { TTSHighlightGranularity } from '@/services/tts/types';
@@ -14,7 +13,6 @@ export type BookFormat =
   | 'MOBI'
   | 'AZW'
   | 'AZW3'
-  | 'CBZ'
   | 'FB2'
   | 'FBZ'
   | 'TXT'
@@ -22,15 +20,11 @@ export type BookFormat =
   // A zip of one Markdown file and its images: a TextPack, or a plain .zip (#8341)
   | 'TEXTBUNDLE'
   | 'HTML'
-  // Streaming audiobook from an Audiobookshelf server; filePath is abs://<serverId>/<itemId>
-  | 'ABS'
   // Streaming audiobook from an OPDS catalog; filePath is opdsaudio://<encoded entry> (#6224)
-  | 'OPDSAUDIO'
-  // Streaming audiobook from BookOrbit's audiobook API; filePath is bookorbit://<bookId> (#6224)
-  | 'BOOKORBIT';
+  | 'OPDSAUDIO';
 // A `form` note is the answer in one of the book's own form fields (see
 // app/reader/utils/formFields); it is listed nowhere.
-export type BookNoteType = 'bookmark' | 'annotation' | 'excerpt' | 'notebook' | 'ink' | 'form';
+export type BookNoteType = 'bookmark' | 'annotation' | 'excerpt' | 'notebook' | 'form';
 export type ReadingStatus = 'unread' | 'reading' | 'finished' | 'abandoned';
 export type HighlightStyle = 'highlight' | 'underline' | 'squiggly';
 // Predefined highlight colors, can be extended with custom hex colors
@@ -50,7 +44,7 @@ export interface ParagraphModeConfig {
 
 export type ImageViewerGesture = 'tap' | 'longPress';
 
-export const FIXED_LAYOUT_FORMATS: Set<BookFormat> = new Set(['PDF', 'CBZ']);
+export const FIXED_LAYOUT_FORMATS: Set<BookFormat> = new Set(['PDF']);
 
 /**
  * Lookup tables built from a Book[] for O(1) hash and metaHash queries during
@@ -104,6 +98,8 @@ export interface ImportBookOptions {
 }
 
 export interface Book {
+  /** Legacy device-local field excluded by the file-sync wire format. */
+  absDownloadedAt?: number | null;
   // if Book is a remote book we just lazy load the book content via url
   url?: string;
   // if Book is a transient local book we can load the book content via filePath
@@ -172,18 +168,7 @@ export interface Book {
   // an unopened book can show and sort by it (#6662). Like `hasNarration`, it is
   // re-derived on every import; once opened, `progress[1]` holds the same total.
   pageCount?: number;
-  duration?: number; // total audio length in seconds (ABS audiobooks)
-  // Marks this ABS stub as a podcast show or ebook rather than an audiobook.
-  // Audio books remain unmarked (absMediaType undefined).
-  absMediaType?: 'podcast' | 'ebook';
-  // Episode count for an ABS podcast show stub. Drives the library grid's
-  // episode-count badge and lets reconcileAbsBooks detect a new episode as a
-  // change even though title/author/duration are otherwise unchanged.
-  episodeCount?: number;
-  // When this device finished downloading an ABS stub's media for offline use
-  // (audio tracks, or an ebook-only item's file). Device-local like
-  // `downloadedAt`: the files exist only here, so it never syncs.
-  absDownloadedAt?: number | null;
+  duration?: number; // total audio length in seconds
 
   metadata?: BookMetadata;
   // Field-level LWW timestamp for the metadata group (title, author, tags,
@@ -230,35 +215,9 @@ export interface BookNote {
    * bookmarks and excerpts, and for fixed-layout formats (e.g. PDF).
    */
   global?: boolean;
-  /**
-   * Handwriting of an `ink` note: strokes pinned to the content at `cfi` (a
-   * reflowable book) or drawn on the page at `cfi` (fixed layout). See
-   * services/handwriting.
-   */
-  ink?: InkStroke[];
-  /**
-   * Where a CrossPoint reader anchors this highlight, the way `xpointer0` is
-   * KOReader's. Set on a clipping a reader synced, or by a Readest app for a
-   * highlight in an EPUB. See utils/crosspointClipping.
-   */
-  crosspoint?: CrossPointAnchor | null;
-
   createdAt: number;
   updatedAt: number;
   deletedAt?: number | null;
-}
-
-/**
- * A CrossPoint clipping's position: its spine index and the [start, end) code
- * points it covers in that section's text. The firmware's own clippings also
- * carry its layout hints (pages, words, paragraph, chapter title), kept as
- * sent so the reader gets them back unchanged.
- */
-export interface CrossPointAnchor {
-  spine: number;
-  start_offset?: number;
-  end_offset?: number;
-  [hint: string]: unknown;
 }
 
 export interface BooknoteGroup {
@@ -558,7 +517,6 @@ export interface AnnotatorConfig {
   // The Instant Draw button in the reader's header. Like the rest of
   // viewSettings it stays on this device, so a pen tablet can keep it while a
   // phone turns it off (#8675).
-  showInstantDrawButton: boolean;
   // Hand the word back selected, with the toolbar, when an instant dictionary
   // lookup closes (#6213). Off: closing it returns straight to reading (#6454).
   keepSelectionAfterLookup: boolean;
@@ -585,34 +543,6 @@ export interface ScreenConfig {
   screenOrientation: 'auto' | 'portrait' | 'landscape';
 }
 
-export type ProofreadScope = 'selection' | 'book' | 'library';
-
-export interface ProofreadRule {
-  id: string;
-  scope: ProofreadScope;
-  pattern: string;
-  replacement: string;
-  cfi?: string;
-  sectionHref?: string;
-  enabled: boolean;
-  isRegex: boolean;
-  order: number; // Lower numbers apply first
-  wholeWord?: boolean; // Match whole words only (uses \b word boundaries)
-  caseSensitive?: boolean; // Case-sensitive matching (default true)
-  onlyForTTS?: boolean; // Only replace text for TTS, not in the book display (only for book/library scope)
-  // CRDT sync fields (book/selection scope rides the book-config sync). `updatedAt`
-  // is the last-write-wins key for the per-id merge; `deletedAt` is a tombstone so a
-  // deletion survives the merge instead of being resurrected by the peer's copy.
-  // Library-scope rules sync via the settings replica (whole-field LWW) and don't
-  // need a tombstone, so these stay optional for back-compat with older configs.
-  updatedAt?: number;
-  deletedAt?: number | null;
-}
-
-export interface ProofreadRulesConfig {
-  proofreadRules?: ProofreadRule[];
-}
-
 export interface ViewSettingsConfig {
   isGlobal: boolean;
 }
@@ -626,7 +556,6 @@ export interface ViewSettings
     TTSConfig,
     TranslatorConfig,
     ScreenConfig,
-    ProofreadRulesConfig,
     AnnotatorConfig,
     WordLensConfig,
     ViewSettingsConfig {}
@@ -718,33 +647,10 @@ export interface BookSearchResult {
 
 export const BOOK_CONFIG_SCHEMA_VERSION = 3;
 
-/**
- * The Hardcover book this file syncs to. Set explicitly from the book menu
- * ("Link Book") or recorded from the first successful automatic match; once
- * present it bypasses ISBN and title matching entirely (#5846). Device-local:
- * the cloud config push only carries the columns in `transformBookConfigToDB`.
- */
-export interface HardcoverBookLink {
-  bookId: number;
-  /** Display only — lets the menu show the linked book without a request. */
-  title: string;
-}
-
-/** The Pagebound book this file syncs to; device-local like `hardcover`. */
 export interface PageboundBookLink {
   bookId: number;
   uuid: string;
   title: string;
-}
-
-/** The NeoDB edition this file syncs to; device-local like `hardcover`. */
-export interface NeoDBBookLink {
-  /** Catalog items are per server, so a link only holds on the server it came from. */
-  server: string;
-  uuid: string;
-  title: string;
-  /** The NeoDB note posted for each highlight, by highlight id: the only notes a sync may change. */
-  notes?: Record<string, string>;
 }
 
 export interface BookConfig {
@@ -755,20 +661,16 @@ export interface BookConfig {
   location?: string; // CFI of the current location
   xpointer?: string; // XPointer of the current location (for Koreader interoperability)
   booknotes?: BookNote[];
-  rsvpPosition?: { cfi: string; wordText: string };
   searchConfig?: Partial<BookSearchConfig>;
   viewSettings?: Partial<ViewSettings>;
   /**
    * A device-local recording paired with this ebook. The audio files live
-   * under Books/<hash>/audiobook/, or stream from an Audiobookshelf server
-   * (see PairedAudiobook.source); either way the pairing is deliberately
+   * under Books/<hash>/audiobook/. The pairing is
    * excluded from cloud sync, and ordinary reading progress remains the
    * shared cross-device state.
    */
   audiobook?: PairedAudiobook;
-  hardcover?: HardcoverBookLink;
   pagebound?: PageboundBookLink;
-  neodb?: NeoDBBookLink;
   /**
    * Downloaded read-aloud packs each sync destination holds, by destination
    * id. Both syncs carry it and merge it as a union, never by updatedAt, so
@@ -778,16 +680,9 @@ export interface BookConfig {
    */
   ttsPacks?: TTSPacks;
   /**
-   * The pages of a comic laid out as spreads of their own (wide images), by
-   * page path: a device-local cache of measuring them, so a later open skips
-   * it and a streamed comic keeps what earlier reading found. Neither sync
-   * carries it; both copy an explicit list of fields.
-   */
-  widePages?: string[];
-  /**
    * Where a zoomed fixed-layout page was panned under the horizontal pan lock,
    * as a fraction of its horizontal overflow, restored on reopen. Device-local
-   * like widePages: it depends on this screen's zoom and size.
+   * as it depends on this screen's zoom and size.
    */
   panX?: number;
   /**

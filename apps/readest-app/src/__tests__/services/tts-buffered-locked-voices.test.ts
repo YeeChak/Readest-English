@@ -8,24 +8,24 @@ import { TTSUtils } from '@/services/tts/TTSUtils';
 import type { SpeechProvider } from '@/services/tts/providers/types';
 
 const provider: SpeechProvider = {
-  id: 'locked-test',
-  label: 'Locked',
+  id: 'availability-test',
+  label: 'Availability',
   init: async () => true,
   getAllVoices: async () => [
-    { id: 'pro-1', name: 'Pro', lang: 'en-US', tier: 'pro', disabled: true },
-    { id: 'plus-1', name: 'Plus', lang: 'en-US', tier: 'plus' },
+    { id: 'val-1', name: 'Val', lang: 'en-US', disabled: true },
+    { id: 'amy-1', name: 'Amy', lang: 'en-US' },
   ],
   synthesize: async () => ({ audio: new ArrayBuffer(0), boundaries: [] }),
 };
 
-describe('BufferedTTSClient with voices the plan lacks', () => {
-  it('never picks a locked voice, even a remembered one', async () => {
+describe('BufferedTTSClient with unavailable provider voices', () => {
+  it('never picks a disabled voice, even a remembered one', async () => {
     const client = new BufferedTTSClient(provider);
     await client.init();
-    expect(await client.getVoiceIdFromLang('en')).toBe('plus-1');
-    // Remembered before a downgrade.
-    TTSUtils.setPreferredVoice('locked-test', 'en', 'pro-1');
-    expect(await client.getVoiceIdFromLang('en')).toBe('plus-1');
+    expect(await client.getVoiceIdFromLang('en')).toBe('amy-1');
+    // Remembered before the voice became unavailable.
+    TTSUtils.setPreferredVoice('availability-test', 'en', 'val-1');
+    expect(await client.getVoiceIdFromLang('en')).toBe('amy-1');
   });
 
   it('lists voices in the order the provider gives, when it has one', async () => {
@@ -34,6 +34,6 @@ describe('BufferedTTSClient with voices the plan lacks', () => {
       compareVoices: (a, b) => b.name.localeCompare(a.name),
     });
     await client.init();
-    expect((await client.getVoices('en'))[0]!.voices.map((v) => v.id)).toEqual(['pro-1', 'plus-1']);
+    expect((await client.getVoices('en'))[0]!.voices.map((v) => v.id)).toEqual(['val-1', 'amy-1']);
   });
 });

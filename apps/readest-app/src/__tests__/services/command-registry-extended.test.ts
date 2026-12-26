@@ -64,7 +64,6 @@ function createMockOptions(
     reloadPage: vi.fn(),
     toggleOpenLastBooks: vi.fn(),
     showAbout: vi.fn(),
-    toggleTelemetry: vi.fn(),
     isDesktop: false,
     ...overrides,
   };
@@ -101,7 +100,7 @@ describe('buildCommandRegistry', () => {
     expect(actionIds).toContain('action.fullscreen');
     expect(actionIds).toContain('action.reload');
     expect(actionIds).toContain('action.about');
-    expect(actionIds).toContain('action.telemetry');
+    expect(actionIds).not.toContain('action.telemetry');
   });
 
   it('should use the provided translation function for localized labels', () => {
@@ -184,11 +183,16 @@ describe('buildCommandRegistry', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('should include AI panel items in non-production', () => {
-    const items = buildCommandRegistry(createMockOptions());
-    const aiItems = items.filter((i) => i.panel === 'AI');
-    // In test environment (not production), AI items should be included
-    expect(aiItems.length).toBeGreaterThan(0);
+  it.each(['development', 'production'])('finds AI settings in %s', (env) => {
+    vi.stubEnv('NODE_ENV', env);
+    try {
+      const items = buildCommandRegistry(createMockOptions());
+      expect(searchCommands('ollama', items).map(({ item }) => item)).toContainEqual(
+        expect.objectContaining({ id: 'settings.ai.provider', panel: 'AI' }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('should give each settings item keywords and section', () => {
@@ -247,6 +251,12 @@ describe('searchCommands', () => {
     expect(typeof first.score).toBe('number');
     expect(first.positions).toBeDefined();
     expect(first.highlightIndices).toBeDefined();
+  });
+
+  it.each(['S Pen', '手写笔', '阅读手势', '查词'])('finds shared touch lookup for %s', (query) => {
+    expect(
+      searchCommands(query, items).some(({ item }) => item.id === 'settings.control.tapToLookup'),
+    ).toBe(true);
   });
 
   it('should search across keywords', () => {

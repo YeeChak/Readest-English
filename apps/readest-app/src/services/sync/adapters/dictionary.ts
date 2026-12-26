@@ -1,9 +1,5 @@
 import { md5 } from '@/utils/md5';
-import { buildLocalDictFromRow } from '@/services/sync/replicaDictionaryApply';
 import type { ImportedDictionary } from '@/services/dictionaries/types';
-import type { ReplicaAdapter } from '@/services/sync/replicaRegistry';
-import type { ReplicaRow } from '@/types/replica';
-import { parsePluginDictionaryMetadata } from '@/services/dictionaries/plugins/record';
 
 export const DICTIONARY_KIND = 'dictionary';
 export const DICTIONARY_SCHEMA_VERSION = 1;
@@ -90,53 +86,4 @@ export const computeDictionaryReplicaId = (
 ): string => {
   const sortedFilenames = [...filenames].sort();
   return md5(`${partialMd5}|${byteSize}|${sortedFilenames.join(',')}`);
-};
-
-export const dictionaryAdapter: ReplicaAdapter<ImportedDictionary> = {
-  kind: DICTIONARY_KIND,
-  schemaVersion: DICTIONARY_SCHEMA_VERSION,
-
-  pack(d: ImportedDictionary): Record<string, unknown> {
-    const fields: Record<string, unknown> = {
-      name: d.name,
-      kind: d.kind,
-      addedAt: d.addedAt,
-    };
-    if (d.lang !== undefined) fields['lang'] = d.lang;
-    if (d.unsupported) fields['unsupported'] = true;
-    if (d.unsupportedReason) fields['unsupportedReason'] = d.unsupportedReason;
-    if (d.kind === 'plugin' && d.plugin) fields['plugin'] = d.plugin;
-    return fields;
-  },
-
-  unpack(fields: Record<string, unknown>): ImportedDictionary {
-    const kind = fields['kind'] as ImportedDictionary['kind'];
-    const plugin = kind === 'plugin' ? parsePluginDictionaryMetadata(fields['plugin']) : undefined;
-    return {
-      id: '',
-      kind,
-      name: String(fields['name'] ?? ''),
-      bundleDir: '',
-      files: {},
-      lang: fields['lang'] !== undefined ? String(fields['lang']) : undefined,
-      addedAt: Number(fields['addedAt'] ?? 0),
-      unsupported: fields['unsupported'] === true ? true : undefined,
-      unsupportedReason:
-        fields['unsupportedReason'] !== undefined ? String(fields['unsupportedReason']) : undefined,
-      ...(plugin ? { plugin } : {}),
-    };
-  },
-
-  async computeId(d: ImportedDictionary): Promise<string> {
-    return d.id;
-  },
-
-  unpackRow(row: ReplicaRow, bundleDir: string): ImportedDictionary | null {
-    return buildLocalDictFromRow(row, bundleDir);
-  },
-
-  binary: {
-    localBaseDir: 'Dictionaries',
-    enumerateFiles: enumerateDictionaryFiles,
-  },
 };

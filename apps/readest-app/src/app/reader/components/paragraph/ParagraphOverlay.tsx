@@ -761,7 +761,7 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
       containerRef.current?.focus({ preventScroll: true });
       // A showing selection toolbar or lookup popup takes the tap to dismiss
       // itself, as it does for a tap on the book page (#6200).
-      if (eventDispatcher.dispatchSync('iframe-single-click')) return;
+      if (eventDispatcher.dispatchSync('iframe-single-click', { bookKey })) return;
       // Tapping the empty area around the paragraph used to exit, which made it
       // easy to leave paragraph mode by accident. Reveal the controls instead so
       // exiting stays an explicit action (the bar's exit button or Escape).
@@ -801,7 +801,7 @@ const ParagraphOverlay: React.FC<ParagraphOverlayProps> = ({
 
       // A showing selection toolbar or lookup popup takes the tap to dismiss
       // itself, as it does for a tap on the book page (#6200).
-      if (eventDispatcher.dispatchSync('iframe-single-click')) {
+      if (eventDispatcher.dispatchSync('iframe-single-click', { bookKey })) {
         lastTapTimeRef.current = 0;
         return;
       }

@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { NOTION_API_BASE_URL, NOTION_API_VERSION } from '@/services/constants';
 import { isTauriAppPlatform } from '@/services/environment';
-import { getAccessToken } from '@/utils/access';
 import {
   DEFAULT_NOTION_NOTE_TEMPLATE,
   normalizeNotionObjectId,
@@ -16,7 +15,6 @@ import { buildAnnotationAppUrl, buildAnnotationWebUrl } from '@/utils/deeplink';
 
 vi.mock('@tauri-apps/plugin-http', () => ({ fetch: vi.fn() }));
 vi.mock('@/services/environment', () => ({ isTauriAppPlatform: vi.fn(() => false) }));
-vi.mock('@/utils/access', () => ({ getAccessToken: vi.fn(async () => 'readest-jwt') }));
 
 const TARGET_ID = '1234567890abcdef1234567890abcdef';
 const PAGE_ID = 'page-id';
@@ -103,7 +101,7 @@ describe('NotionClient transport credentials', () => {
     vi.clearAllMocks();
   });
 
-  test('web builds send the Readest JWT as auth and the Notion secret separately', async () => {
+  test('web builds send only the configured Notion secret', async () => {
     vi.mocked(isTauriAppPlatform).mockReturnValue(false);
 
     await new NotionClient(makeSettings()).validateToken();
@@ -111,20 +109,8 @@ describe('NotionClient transport credentials', () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     const headers = init.headers as Record<string, string>;
     expect(url).toBe('/api/notion/users/me');
-    // The proxy authenticates the caller, so the Notion secret must not be the
-    // thing in `Authorization` on this path.
-    expect(headers['Authorization']).toBe('Bearer readest-jwt');
+    expect(headers['Authorization']).toBeUndefined();
     expect(headers['X-Notion-Token']).toBe('Bearer secret_test');
-  });
-
-  test('web builds refuse to sync when the user is not signed in to Readest', async () => {
-    vi.mocked(isTauriAppPlatform).mockReturnValue(false);
-    vi.mocked(getAccessToken).mockResolvedValueOnce(null);
-
-    const result = await new NotionClient(makeSettings()).validateToken();
-
-    expect(result).toEqual({ valid: false, isNetworkError: true });
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   test('native builds call Notion directly with the secret and no proxy header', async () => {
@@ -138,7 +124,6 @@ describe('NotionClient transport credentials', () => {
     expect(url).toBe(`${NOTION_API_BASE_URL}/users/me`);
     expect(headers['Authorization']).toBe('Bearer secret_test');
     expect(headers['X-Notion-Token']).toBeUndefined();
-    expect(getAccessToken).not.toHaveBeenCalled();
   });
 });
 

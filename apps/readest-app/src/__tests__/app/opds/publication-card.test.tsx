@@ -75,7 +75,7 @@ describe('PublicationCard list row (#8127)', () => {
     );
 
   it.each([
-    ['/books/Series%20v12%20(2020).cbz', 'Series v12 (2020).cbz'],
+    ['/books/Series%20v12%20(2020).epub', 'Series v12 (2020).epub'],
     ['/books/Volume%2312.txt', 'Volume#12.txt'],
     ['/opds/books/12/file/Series%20%2312.epub?apikey=x', 'Series #12.epub'],
     ['/fetch.php?id=12&type=epub', null],
@@ -94,10 +94,10 @@ describe('PublicationCard list row (#8127)', () => {
 
   it('does not repeat a file name the catalog already uses as the title', () => {
     renderRow(
-      { links: [{ rel: 'http://opds-spec.org/acquisition', href: '/books/Series%2012.cbz' }] },
-      'Series 12.cbz',
+      { links: [{ rel: 'http://opds-spec.org/acquisition', href: '/books/Series%2012.epub' }] },
+      'Series 12.epub',
     );
-    expect(screen.getByRole('button').textContent).toBe('Series 12.cbz');
+    expect(screen.getByRole('button').textContent).toBe('Series 12.epub');
   });
 
   it("names an untitled entry in the reader's language", () => {

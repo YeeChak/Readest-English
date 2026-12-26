@@ -88,14 +88,14 @@ const SectionInfo: React.FC<SectionInfoProps> = ({
   const blended = !!bookData?.isFixedLayout && !isEink && !isChromeStyled(viewSettings);
 
   const handleNotchClick = () => {
-    if (eventDispatcher.dispatchSync('iframe-single-click')) return;
+    if (eventDispatcher.dispatchSync('iframe-single-click', { bookKey })) return;
     if (isScrolled) {
       getView(bookKey)?.renderer.scrollToAnchor?.(0, 'anchor', true);
     }
   };
 
   const handleSectionClick = () => {
-    if (eventDispatcher.dispatchSync('iframe-single-click')) return;
+    if (eventDispatcher.dispatchSync('iframe-single-click', { bookKey })) return;
     setHoveredBookKey(bookKey);
   };
 

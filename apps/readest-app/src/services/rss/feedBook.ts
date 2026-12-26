@@ -1,11 +1,11 @@
 import { md5 } from '@/utils/md5';
 import { buildFeedBookUrl, parseFeedBookUrl } from './feedBookUrl';
-import { generateCoverSvg } from '@/services/send/conversion/coverGenerator';
+import { generateCoverSvg } from '@/services/epubConversion/coverGenerator';
 import { getCoverFilename } from '@/utils/book';
 import type { ParsedFeed } from '@/types/rss';
 import type { Book } from '@/types/book';
 import type { AppService } from '@/types/system';
-import type { EpubImage } from '@/services/send/conversion/types';
+import type { EpubImage } from '@/services/epubConversion/types';
 
 // The classic feed icon (Wikimedia Commons "Generic Feed-icon.svg" geometry):
 // orange gradient rounded square with the white broadcast dot and two arcs.

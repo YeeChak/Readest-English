@@ -63,11 +63,9 @@ export const configChanged = (local: BookConfig, merged: BookConfig) => {
  *
  * Scalars use a per-config `updatedAt` LWW (same as the native cloud sync
  * in `useProgressSync.applyRemoteProgress`); booknotes always merge via the
- * element-set CRDT regardless of which side won the scalar race. Null /
- * undefined remote fields are dropped before the spread so a server can
- * never inject keys the wire envelope isn't supposed to carry (viewSettings,
- * searchConfig, RSVP) — those never appear in `remote.config` because
- * `buildRemotePayload` strips them on push.
+ * element-set CRDT regardless of which side won the scalar race. Drop null
+ * and undefined fields, and keep the device layout local even if a peer
+ * sent an untrimmed config. Reference pages and book CSS merge separately.
  *
  * Returns both the merged config (with `booknotes` populated) and the merged
  * notes separately so callers can drive a live view off the note set.
@@ -79,7 +77,9 @@ export const mergeBookConfig = (
   const remoteConfigUpdated = remote.config.updatedAt ?? remote.updatedAt;
   const localConfigUpdated = local.updatedAt ?? 0;
   const filteredRemote = Object.fromEntries(
-    Object.entries(remote.config).filter(([, v]) => v !== null && v !== undefined),
+    Object.entries(remote.config).filter(
+      ([key, v]) => key !== 'viewSettings' && v !== null && v !== undefined,
+    ),
   ) as Partial<BookConfig>;
   const merged: BookConfig =
     remoteConfigUpdated >= localConfigUpdated
