@@ -21,12 +21,12 @@ vi.mock('@/store/readerStore', () => ({
 vi.mock('@/store/bookDataStore', () => ({ useBookDataStore: () => undefined }));
 vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
 vi.mock('@/hooks/useTranslator', () => ({
-  useTranslator: () => ({ translate: mocks.translate, translator: { concurrency: 5 } }),
+  useTranslator: () => ({
+    translate: mocks.translate,
+    translator: { name: 'test', concurrency: 5, preservesMarkup: mocks.preservesMarkup },
+  }),
 }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
-vi.mock('@/services/translators', () => ({
-  getTranslators: () => [{ name: 'test', preservesMarkup: mocks.preservesMarkup }],
-}));
 
 const observers: Array<{ targets: Element[]; intersect: () => void }> = [];
 
@@ -89,9 +89,10 @@ describe('page translation with ruby', () => {
       '<p><ruby><strong>漢字</strong><rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>を読む。</p>',
     );
 
-    expect(mocks.translate).toHaveBeenCalledExactlyOnceWith([
-      preservesMarkup ? '<strong>漢字</strong>を読む。' : '漢字を読む。',
-    ]);
+    expect(mocks.translate).toHaveBeenCalledExactlyOnceWith(
+      [preservesMarkup ? '<strong>漢字</strong>を読む。' : '漢字を読む。'],
+      { signal: expect.any(AbortSignal) },
+    );
     expect(view.querySelector('rt')?.textContent).toBe('かんじ');
     expect(Array.from(view.querySelectorAll('rp'), (node) => node.textContent)).toEqual(['(', ')']);
     expect(view.querySelector('.translation-target')?.textContent).toBe('译文');
@@ -102,14 +103,18 @@ describe('page translation with ruby', () => {
       '<p><ruby><rb>漢字</rb><rp>(</rp><rt><span>かんじ</span></rt><rp>)</rp></ruby></p>',
     );
 
-    expect(mocks.translate).toHaveBeenCalledExactlyOnceWith(['漢字']);
+    expect(mocks.translate).toHaveBeenCalledExactlyOnceWith(['漢字'], {
+      signal: expect.any(AbortSignal),
+    });
     expect(view.querySelector('rt')?.innerHTML).toBe('<span>かんじ</span>');
   });
 
   it('uses cleaned text for WordLens readings with a plain-text provider', async () => {
     await translatePage('<p>The <ruby class="wl-gloss">辞書<rt>じしょ</rt></ruby> is open.</p>');
 
-    expect(mocks.translate).toHaveBeenCalledExactlyOnceWith(['The 辞書 is open.']);
+    expect(mocks.translate).toHaveBeenCalledExactlyOnceWith(['The 辞書 is open.'], {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('does not request a translation when only a reading remains', async () => {

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 
 const { generateTextMock, getFromCacheMock, storeInCacheMock, isTauriMock, auth, h } = vi.hoisted(
   () => ({
@@ -64,6 +64,8 @@ const deepl: CustomTranslator = {
   updatedAt: 1,
 };
 
+afterEach(cleanup);
+
 describe('custom translators in the registry and useTranslator', () => {
   beforeEach(() => {
     generateTextMock.mockReset();
@@ -74,9 +76,106 @@ describe('custom translators in the registry and useTranslator', () => {
     useCustomTranslatorStore.setState({ translators: [llm, deepl], prompts: [], loaded: true });
   });
 
+  it('stays idle until enabled and waits for the requested custom translator to load', async () => {
+    useCustomTranslatorStore.setState({ loaded: false, translators: [] });
+    const state = useCustomTranslatorStore.getState();
+    const load = vi.spyOn(state, 'loadCustomTranslators').mockResolvedValue();
+    const list = vi.spyOn(state, 'getAvailableTranslators');
+    const add = vi.spyOn(document, 'addEventListener');
+    const remove = vi.spyOn(document, 'removeEventListener');
+    const hook = renderHook(
+      (enabled) => useTranslator({ enabled, bookHash: 'idle-book', provider: 'custom:llm' }),
+      { initialProps: false },
+    );
+    try {
+      hook.rerender(false);
+      expect(load).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+      expect(add.mock.calls.filter(([name]) => name === 'visibilitychange')).toHaveLength(0);
+      expect(hook.result.current.translators).toEqual([]);
+      expect(await hook.result.current.translate(['offline'])).toEqual(['offline']);
+      expect(getFromCacheMock).not.toHaveBeenCalled();
+
+      hook.rerender(true);
+      expect(load).toHaveBeenCalled();
+      expect(hook.result.current.translator).toBeUndefined();
+      act(() => useCustomTranslatorStore.setState({ loaded: true, translators: [llm] }));
+      expect(hook.result.current.translator?.name).toBe('custom:llm');
+      const listener = add.mock.calls.find(([name]) => name === 'visibilitychange');
+      expect(listener).toBeDefined();
+      hook.rerender(false);
+      expect(remove).toHaveBeenCalledWith('visibilitychange', listener![1]);
+      expect(hook.result.current.translator).toBeUndefined();
+    } finally {
+      hook.unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not contact a provider when the reader cancels during a cache lookup', async () => {
+    const abort = new AbortController();
+    getFromCacheMock.mockImplementationOnce(async () => {
+      abort.abort();
+      return null;
+    });
+    const hook = renderHook(() => useTranslator({ provider: 'custom:llm' }));
+    try {
+      await expect(
+        hook.result.current.translate(['Hello'], { signal: abort.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(generateTextMock).not.toHaveBeenCalled();
+      expect(storeInCacheMock).not.toHaveBeenCalled();
+    } finally {
+      hook.unmount();
+    }
+  });
+
   it('lists custom translators after the built-ins', () => {
     const names = getTranslators().map((t) => t.name);
     expect(names.slice(-2)).toEqual(['custom:llm', 'custom:dl']);
+  });
+
+  it('retains a cache hit even if it is evicted before the rest of the batch finishes', async () => {
+    getFromCacheMock.mockResolvedValueOnce('Bonjour').mockResolvedValueOnce('Monde');
+    const { result } = renderHook(() =>
+      useTranslator({ provider: 'custom:llm', targetLang: 'fr' }),
+    );
+    const translated = await result.current.translate(['Hello', 'World']);
+    expect(translated).toEqual(['Bonjour', 'Monde']);
+    expect(getFromCacheMock).toHaveBeenCalledTimes(2);
+    expect(generateTextMock).not.toHaveBeenCalled();
+  });
+
+  it('sends misses in reading order when cache lookups resolve out of order', async () => {
+    const first = Promise.withResolvers<string | null>();
+    getFromCacheMock.mockImplementation(async (text: string) => {
+      if (text === 'first') return first.promise;
+      return text === 'second' ? 'cached' : null;
+    });
+    const { result } = renderHook(() =>
+      useTranslator({
+        provider: 'custom:llm',
+        enablePolishing: false,
+        enablePreprocessing: false,
+      }),
+    );
+    const provider = result.current.translators.find((t) => t.name === 'custom:llm')!;
+    const send = vi
+      .spyOn(provider, 'translate')
+      .mockImplementation(async (texts) => texts.map((t) => t.toUpperCase()));
+    try {
+      await act(async () => {
+        const response = result.current.translate(['first', 'second', ' ', 'third']);
+        await Promise.resolve();
+        first.resolve(null);
+        expect(await response).toEqual(['FIRST', 'cached', ' ', 'THIRD']);
+      });
+      expect(send.mock.calls[0]![0]).toEqual(['first', 'third']);
+      expect(getFromCacheMock).toHaveBeenCalledTimes(3);
+      expect(storeInCacheMock).toHaveBeenCalledTimes(2);
+    } finally {
+      send.mockRestore();
+    }
   });
 
   it('greys out the DeepL type on web and enables it in the app', () => {

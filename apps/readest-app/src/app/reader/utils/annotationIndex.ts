@@ -1,5 +1,23 @@
 import { BookNote } from '@/types/book';
-import { createCfiLocationMatcher, getCfiSpinePrefix } from '@/utils/cfi';
+import { createCfiLocationMatcher, getCfiSpinePrefix, getIndexFromCfi } from '@/utils/cfi';
+
+// A preload or a paragraph clone only needs anchors in one section.
+// Let Foliate resolve each unfamiliar spine. Skip the remaining anchors of
+// other sections only for simple, unambiguous paths. Always parse the full
+// CFI for matches and for escaped assertions or malformed paths.
+export function createAnnotationSectionMatcher(index: number) {
+  const elsewhere = new Set<string>();
+  return (note: BookNote): boolean => {
+    const spine = getCfiSpinePrefix(note.cfi);
+    if (spine && elsewhere.has(spine)) return false;
+    const section = getIndexFromCfi(note.cfi);
+    if (section === index) return true;
+    if (spine && Number.isFinite(section) && /^(?:\/\d+)+(?:\[[\w.-]+\])?$/.test(spine)) {
+      elsewhere.add(spine);
+    }
+    return false;
+  };
+}
 
 export interface AnnotationIndex {
   /** Live annotations bucketed by CFI spine prefix (the chapter id). */

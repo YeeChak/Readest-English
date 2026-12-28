@@ -344,6 +344,8 @@ describe('Page turn styles (browser)', () => {
     // The rightmost 18% is a page-turn fast path. Two pixels toward the page
     // interior are enough to claim without waiting for the fallback slop.
     fireTouch('touchstart', 790, 300);
+    fireTouch('touchmove', 789.625, 300);
+    expect(phases).toEqual([]);
     fireTouch('touchmove', 788, 300);
     expect(phases[0]).toBe('before-capture');
     await vi.waitFor(() => expect(phases).toContain('ready'));

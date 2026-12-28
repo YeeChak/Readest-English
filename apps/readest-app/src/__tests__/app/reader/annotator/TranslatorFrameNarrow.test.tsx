@@ -14,6 +14,56 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each([
+  ['down', true],
+  ['down', false],
+  ['up', true],
+  ['up', false],
+] as const)('uses the available 240px %s from the selection (saved=%s)', (dir, saved) => {
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('innerHeight', 530);
+  const preferred = saved ? JSON.stringify({ w: 650, h: 480 }) : null;
+  if (preferred) localStorage.setItem(sizeKey, preferred);
+  const { container } = render(
+    <TranslatorFrame
+      tabs='Translate'
+      position={{ dir, point: { x: 10, y: dir === 'up' ? 30 : 231 } }}
+      trianglePosition={{ dir, point: { x: 185, y: dir === 'up' ? 270 : 250 } }}
+      popupWidth={370}
+      popupHeight={265}
+      cellInsets={{ top: 20, bottom: 24, left: 0, right: 0 }}
+    >
+      Text
+    </TranslatorFrame>,
+  );
+  const { style } = container.querySelector<HTMLElement>('.popup-container')!;
+  expect(saved ? style.height : style.minHeight).toBe('240px');
+  if (!saved) expect(style.maxHeight).toBe('240px');
+  if (dir === 'down') expect(style.top).toBe('256px');
+  else if (saved) expect(style.top).toBe('30px');
+  else expect(style.bottom).toBe('260px');
+  expect(localStorage.getItem(sizeKey)).toBe(preferred);
+});
+
+it('anchors a growing translation by its bottom edge before the first measurement', () => {
+  vi.stubGlobal('innerWidth', 1280);
+  vi.stubGlobal('innerHeight', 800);
+  const { container } = render(
+    <TranslatorFrame
+      tabs='Translate'
+      position={{ dir: 'up', point: { x: 400, y: 275 } }}
+      trianglePosition={{ dir: 'up', point: { x: 640, y: 540 } }}
+      popupWidth={480}
+      popupHeight={265}
+      cellInsets={{ top: 20, bottom: 24, left: 0, right: 0 }}
+    >
+      {'Text '.repeat(300)}
+    </TranslatorFrame>,
+  );
+  const { style } = container.querySelector<HTMLElement>('.popup-container')!;
+  expect([style.top, style.bottom, style.maxHeight]).toEqual(['auto', '260px', '510px']);
+});
+
 it.each(['up', 'down'] as const)('keeps a restored popup %s from the selected text', (dir) => {
   vi.stubGlobal('innerWidth', 360);
   vi.stubGlobal('innerHeight', 640);

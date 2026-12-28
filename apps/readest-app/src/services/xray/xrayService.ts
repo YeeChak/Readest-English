@@ -285,16 +285,18 @@ if (isTauriAppPlatform() && typeof window !== 'undefined') {
 }
 
 /** Syncs the X-Ray of a book; true when that took in something. */
-const syncXRayOf = async (bookHash: string): Promise<boolean> => {
+const syncXRayOf = async (bookHash: string, signal: AbortSignal): Promise<boolean> => {
   const unlock = await lock(bookHash);
   try {
+    if (signal.aborted) return false;
     const appService = await environmentConfig.getAppService();
     const [{ getBookDataDestinations }, { syncXRay }] = await Promise.all([
       import('@/services/sync/bookData/destinationsFor'),
       import('./sync'),
     ]);
+    if (signal.aborted) return false;
     const destinations = await getBookDataDestinations(appService, bookHash);
-    return destinations.length > 0 && (await syncXRay(appService, bookHash, destinations));
+    return destinations.length > 0 && (await syncXRay(appService, bookHash, destinations, signal));
   } catch (err) {
     console.warn('X-Ray sync failed', err);
     return false;
@@ -311,8 +313,17 @@ const syncXRayOf = async (bookHash: string): Promise<boolean> => {
 export const syncBookXRay = async (bookKey: string): Promise<void> => {
   try {
     if (!isXRayOn(bookKey)) return;
-    for (const bookHash of [bookHashOf(bookKey), ...earlierInSeries(bookKey)]) {
-      if (await syncXRayOf(bookHash)) bump(bookHash);
+    const controller = new AbortController();
+    const unsubscribe = useFeatureFlagsStore.subscribe(() => {
+      if (!isFeatureEnabled('xray')) controller.abort();
+    });
+    try {
+      for (const bookHash of [bookHashOf(bookKey), ...earlierInSeries(bookKey)]) {
+        if (controller.signal.aborted) break;
+        if (await syncXRayOf(bookHash, controller.signal)) bump(bookHash);
+      }
+    } finally {
+      unsubscribe();
     }
   } catch (err) {
     console.warn('X-Ray sync failed', err);

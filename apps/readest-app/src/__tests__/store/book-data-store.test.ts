@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, test, expect, beforeEach, vi } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('@/services/environment', () => ({
   isTauriAppPlatform: () => false,
@@ -337,6 +337,8 @@ describe('bookDataStore', () => {
   });
 
   describe('saveConfig', () => {
+    afterEach(flushPendingLibrarySave);
+
     function makeLibraryBook(overrides: Partial<Book> = {}): Book {
       return {
         hash: 'h1',
@@ -348,6 +350,22 @@ describe('bookDataStore', () => {
         ...overrides,
       };
     }
+
+    test('saving a notes-only pull keeps the last read timestamp, shelf order and percentage', async () => {
+      const saveBookConfig = vi.fn().mockResolvedValue(undefined);
+      const envConfig = makeEnvConfig({ saveBookConfig, saveLibraryBooks: vi.fn() });
+      const book = makeLibraryBook({ progress: [7, 80] });
+      useLibraryStore.getState().setLibrary([makeLibraryBook({ hash: 'other' }), book]);
+      const before = useLibraryStore.getState().library;
+      const data = makeBookData('h1', { updatedAt: 20 });
+      useBookDataStore.setState({ booksData: { h1: data } });
+      await useBookDataStore
+        .getState()
+        .saveConfig(envConfig, 'h1', data.config!, FAKE_SETTINGS, 'sync-notes');
+      expect(saveBookConfig).toHaveBeenCalledWith(book, data.config, FAKE_SETTINGS);
+      expect(useBookDataStore.getState().getConfig('h1')?.updatedAt).toBe(20);
+      expect(useLibraryStore.getState().library).toBe(before);
+    });
 
     test('creates a new library array reference (Zustand change-detection)', async () => {
       const saveBookConfig = vi.fn().mockResolvedValue(undefined);
@@ -474,32 +492,37 @@ describe('bookDataStore', () => {
       ['still saves what is read or marked in a book deleted elsewhere', [1, 100], 1],
       ['writes nothing back for a book purged elsewhere', null, 0],
     ] as const)('%s', async (_name, progress, saves) => {
+      // A purge blocks later saves for the same hash, including a stale delete.
+      const hash = progress === null ? 'purged' : 'deleted';
       const saveBookConfig = vi.fn().mockResolvedValue(undefined);
       const saveLibraryBooks: AppService['saveLibraryBooks'] = vi.fn(async (_books, options) => {
         options?.reading?.onDeleted({
-          ...makeLibraryBook({ hash: 'h1', deletedAt: 5000 }),
+          ...makeLibraryBook({ hash, deletedAt: 5000 }),
           progress: progress as Book['progress'],
         });
       });
       const envConfig = makeEnvConfig({ saveBookConfig, saveLibraryBooks });
-      useLibraryStore.getState().setLibrary([makeLibraryBook({ hash: 'h1' })]);
+      useLibraryStore.getState().setLibrary([makeLibraryBook({ hash })]);
       const { saveConfig } = useBookDataStore.getState();
-      await saveConfig(envConfig, 'h1', makeBookData('h1').config!, FAKE_SETTINGS);
+      await saveConfig(envConfig, hash, makeBookData(hash).config!, FAKE_SETTINGS);
       await flushPendingLibrarySave();
       saveBookConfig.mockClear();
 
       const booknotes = [makeBookNote()];
-      useBookDataStore.setState({ booksData: { h1: makeBookData('h1') } });
-      await saveConfig(envConfig, 'h1', { updatedAt: 1000, booknotes }, FAKE_SETTINGS);
+      useBookDataStore.setState({ booksData: { [hash]: makeBookData(hash) } });
+      await saveConfig(envConfig, hash, { updatedAt: 1000, booknotes }, FAKE_SETTINGS);
       await flushPendingLibrarySave();
 
       expect(
         saveBookConfig.mock.calls.map(([book, config]) => [book.hash, config.booknotes]),
-      ).toEqual(Array(saves).fill(['h1', booknotes]));
+      ).toEqual(Array(saves).fill([hash, booknotes]));
       // Progress sync sends the stamp of the config in the store.
-      const { updatedAt } = useBookDataStore.getState().getConfig('h1')!;
+      const { updatedAt } = useBookDataStore.getState().getConfig(hash)!;
       expect(updatedAt).toBe(saveBookConfig.mock.calls[0]?.[1].updatedAt ?? 1000);
       expect(useLibraryStore.getState().library).toEqual([]);
+      saveBookConfig.mockClear();
+      await saveConfig(envConfig, hash, makeBookData(hash).config!, FAKE_SETTINGS, 'sync-notes');
+      expect(saveBookConfig).toHaveBeenCalledTimes(saves);
       expect(saveLibraryBooks).toHaveBeenCalledOnce();
     });
 

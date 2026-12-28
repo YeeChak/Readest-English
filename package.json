@@ -4,6 +4,8 @@
   "repository": "readest/readest",
   "scripts": {
     "test": "pnpm --filter @readest/readest-app test",
+    "test:changed": "node scripts/test-changed.mjs",
+    "test:full": "corepack pnpm -C apps/readest-app test run src/__tests__/",
     "test:lua": "pnpm --filter @readest/readest-app test:lua",
     "lint": "pnpm --filter @readest/readest-app lint",
     "lint:lua": "pnpm --filter @readest/readest-app lint:lua",

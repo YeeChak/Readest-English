@@ -6,19 +6,13 @@ import { RiDeleteBinLine } from 'react-icons/ri';
 
 import * as CFI from 'foliate-js/epubcfi.js';
 import { useEnv } from '@/context/EnvContext';
-import {
-  BookNote,
-  BooknoteGroup,
-  HighlightColor,
-  HighlightStyle,
-  NoteExportFormat,
-} from '@/types/book';
-import { FoliateView, NOTE_PREFIX } from '@/types/view';
+import { BookNote, HighlightColor, HighlightStyle } from '@/types/book';
+import type { FoliateView } from '@/types/view';
 import { NativeTouchEventType } from '@/types/system';
-import { getLocale, getOSPlatform, makeSafeFilename, uniqueId } from '@/utils/misc';
+import { getLocale, getOSPlatform, uniqueId } from '@/utils/misc';
 import { useThemeStore } from '@/store/themeStore';
 import { useBookDataStore } from '@/store/bookDataStore';
-import { getBookProgress, useBookProgress } from '@/store/readerProgressStore';
+import { getBookProgress } from '@/store/readerProgressStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useNotebookStore } from '@/store/notebookStore';
@@ -44,12 +38,9 @@ import { useDeviceControlStore } from '@/store/deviceStore';
 import { useFoliateEvents } from '../../hooks/useFoliateEvents';
 import { useRendererInputListeners } from '../../hooks/useRendererInputListeners';
 import { useReadwiseSync } from '../../hooks/useReadwiseSync';
-import { usePageboundSync } from '../../hooks/usePageboundSync';
 import { useNotionSync } from '../../hooks/useNotionSync';
 import { useObsidianSync } from '../../hooks/useObsidianSync';
 import { useTextSelector } from '../../hooks/useTextSelector';
-import { useXRayAutoUpdate } from '../../hooks/useXRayAutoUpdate';
-import { useXRayNames } from '../../hooks/useXRayNames';
 import { useSaveBooknoteNoteText } from '../../hooks/useSaveBooknoteNoteText';
 import { placeToolbar, Point, Position, Rect, TextSelection } from '@/utils/sel';
 import {
@@ -64,7 +55,6 @@ import {
 import { getPopupBounds, offsetPosition } from '@/utils/insets';
 import { getTTSMiniPlayerClearance } from '../../utils/ttsMiniPlayerPosition';
 import { eventDispatcher } from '@/utils/event';
-import { findTocItemBS } from '@/services/nav';
 import { throttle } from '@/utils/throttle';
 import {
   beginGesture,
@@ -75,7 +65,6 @@ import {
 } from '../../utils/deferredAction';
 import { Insets } from '@/types/misc';
 import { isSingleLookupTerm } from '@/utils/word';
-import { getIndexFromCfi } from '@/utils/cfi';
 import { writeTextToClipboard } from '@/utils/clipboard';
 import { formatCitation, getPublishedYear, getTocPathLabels } from '@/utils/citation';
 import { AnnotationLinkType, buildAnnotationUrl } from '@/utils/deeplink';
@@ -98,17 +87,15 @@ import {
   removeBookNoteOverlays,
   removeEmptyAnnotationPlaceholder,
   resolveAnnotationClick,
+  restoreAnnotationOverlay,
 } from '../../utils/annotatorUtil';
-import {
-  type AnnotationIndex,
-  buildAnnotationIndex,
-  selectLocationAnnotations,
-} from '../../utils/annotationIndex';
+import { buildAnnotationIndex, createAnnotationSectionMatcher } from '../../utils/annotationIndex';
+import PositionFollowers from './PositionFollowers';
 import { findContentAtPoint } from '../../utils/crossDocSelection';
 import { glossWordRange } from '../../utils/wordlensRuby';
 import {
   expandAllRenderedSections,
-  expandGlobalAnnotation,
+  expandAfterOverlayAttached,
   removeGlobalAnnotationOverlays,
 } from '../../utils/globalAnnotations';
 import { annotationToolButtons } from './AnnotationTools';
@@ -124,29 +111,15 @@ import DictionarySheet from './DictionarySheet';
 import NoteEditorSheet from './NoteEditorSheet';
 import TranslatorPopup from './TranslatorPopup';
 import useShortcuts from '@/hooks/useShortcuts';
-import ExportMarkdownDialog from './ExportMarkdownDialog';
-import ImportAnnotationsDialog from './ImportAnnotationsDialog';
-import Alert from '@/components/Alert';
-import ModalPortal from '@/components/ModalPortal';
-import { SelectedFile, useFileSelector } from '@/hooks/useFileSelector';
-import { parseMrexpt } from '@/utils/mrexpt';
+import AnnotationFileActions from './AnnotationFileActions';
 import { nextBooknoteStamp } from '@/utils/booknoteStamp';
-import {
-  convertMrexptEntriesToBookNotes,
-  mergeImportedBookNotes,
-} from '@/services/annotation/providers/mrexpt';
-import {
-  convertAnnotationExportToBookNotes,
-  parseAnnotationExport,
-} from '@/services/annotation/providers/readest';
-import {
-  extractReadEraLibrary,
-  findReadEraDocByFileMd5,
-  findReadEraDocForBook,
-  getReadEraFileMd5,
-  parseReadEraBackup,
-} from '@/utils/readera';
-import { convertReadEraDocToBookNotes } from '@/services/annotation/providers/readera';
+
+// The toolbar and its lookup surfaces are mutually exclusive. Capture the
+// dictionary layout on open so the keyboard cannot swap a sheet for a popup.
+type SelectionPopup =
+  | { kind: 'toolbar' }
+  | { kind: 'dictionary'; mode: 'all' | 'context' | 'xray'; inSheet: boolean }
+  | { kind: 'translator'; tab: 'translate' | 'syntax' };
 
 const ZERO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
@@ -155,55 +128,6 @@ const isSameRange = (a: Range, b: Range) =>
   a.startOffset === b.startOffset &&
   a.endContainer === b.endContainer &&
   a.endOffset === b.endOffset;
-
-// A page turn writes the book's progress and location. Keep position updates separate from the popup state.
-const PositionFollowers: React.FC<{
-  bookKey: string;
-  annotationIndex: AnnotationIndex;
-  contentEpoch: number;
-}> = ({ bookKey, annotationIndex, contentEpoch }) => {
-  const getView = useReaderStore((s) => s.getView);
-  const progress = useBookProgress(bookKey);
-  useXRayAutoUpdate(bookKey, progress?.location);
-  useXRayNames(bookKey, getView(bookKey), progress?.location, contentEpoch);
-  usePageboundSync(bookKey);
-
-  useEffect(() => {
-    if (!progress) return;
-    const { location } = progress;
-    const view = getView(bookKey);
-    // Single pass over the *current chapter's* candidates: classify each
-    // one into the in-page annotations / notes lists. Using the bucket
-    // keeps this fast even when the user has thousands of highlights
-    // elsewhere in the book.
-    const { annotations, notes } = selectLocationAnnotations(annotationIndex, location);
-
-    try {
-      Promise.all(annotations.map((annotation) => view?.addAnnotation(annotation)));
-      Promise.all(
-        notes.map((note) => view?.addAnnotation({ ...note, value: `${NOTE_PREFIX}${note.cfi}` })),
-      );
-      // Fan-out for any annotation flagged `global`. Semantics is
-      // book-wide, so we don't filter by `location` here: every note
-      // with `global=true` gets expanded across every section that
-      // happens to be rendered right now. Sections rendered later are
-      // covered by `onCreateOverlay`. Using the pre-built `globals`
-      // array avoids re-walking booknotes per page turn.
-      for (const annotation of annotationIndex.globals) {
-        // Same stale-index guard as selectLocationAnnotations: a global deleted
-        // in place after the memoized index was built must not be re-fanned out
-        // across sections, which would orphan its overlays (#4773).
-        if (annotation.deletedAt) continue;
-        if (view) expandAllRenderedSections(view, annotation);
-      }
-    } catch (e) {
-      console.warn(e);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress, annotationIndex, contentEpoch]);
-
-  return null;
-};
 
 // Below `sm` (or short landscape) the note editor and the dictionary are bottom
 // sheets rather than popups pinned to the selection: an anchored editor would
@@ -224,7 +148,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // Per-field selectors — see store/readerProgressStore.ts header for the
   // "destructure-subscribes-the-whole-store" rationale.
   const getConfig = useBookDataStore((s) => s.getConfig);
-  const setConfig = useBookDataStore((s) => s.setConfig);
   const saveConfig = useBookDataStore((s) => s.saveConfig);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const updateBooknotes = useBookDataStore((s) => s.updateBooknotes);
@@ -232,10 +155,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const getViewsById = useReaderStore((s) => s.getViewsById);
   const getViewSettings = useReaderStore((s) => s.getViewSettings);
   const { setNotebookVisible, setNotebookActiveTab } = useNotebookStore();
-  const { clearBooknotesNav, isSideBarVisible } = useSidebarStore();
+  const { isSideBarVisible } = useSidebarStore();
   const { listenToNativeTouchEvents } = useDeviceControlStore();
   const { loadCustomDictionaries, settings: dictionarySettings } = useCustomDictionaryStore();
-  const { selectFiles } = useFileSelector(appService, _);
 
   const saveBooknoteNoteText = useSaveBooknoteNoteText(bookKey);
 
@@ -251,7 +173,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   }, []);
 
   const osPlatform = getOSPlatform();
-  const config = getConfig(bookKey)!;
+  // The annotation index follows edits even when all exporters are disabled.
+  const savedNotes = useBookDataStore((s) => s.getConfig(bookKey)?.booknotes);
   const bookData = getBookData(bookKey)!;
   const view = getView(bookKey);
   const viewSettings = getViewSettings(bookKey)!;
@@ -286,18 +209,12 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     [],
   );
   const [contentEpoch, setContentEpoch] = useState(0);
-  const [showAnnotPopup, setShowAnnotPopup] = useState(false);
-  const [showDictionaryPopup, setShowDictionaryPopup] = useState(false);
-  // Decided when the lookup opens, as for the note editor: the keyboard for a
-  // Learning word's hint field must not swap the popup for the sheet (#7570).
-  const [dictionaryInSheet, setDictionaryInSheet] = useState(false);
-  // Set by the Context Dictionary tool: the lookup asks the AI alone (#7497).
-  const [dictionaryContextOnly, setDictionaryContextOnly] = useState(false);
-  // Set by the X-Ray tool: the lookup asks the X-Ray alone.
+  const [popup, setPopup] = useState<SelectionPopup | null>(null);
+  const showAnnotPopup = popup?.kind === 'toolbar';
+  const showDictionaryPopup = popup?.kind === 'dictionary';
+  const showTranslatorPopup = popup?.kind === 'translator';
+  const closeToolbar = () => setPopup((current) => (current?.kind === 'toolbar' ? null : current));
   const xrayEnabled = useFeatureEnabled('xray');
-  const [dictionaryXRayOnly, setDictionaryXRayOnly] = useState(false);
-  const [showDeepLPopup, setShowDeepLPopup] = useState(false);
-  const [translatorPopupTab, setTranslatorPopupTab] = useState<'translate' | 'syntax'>('translate');
   const [trianglePosition, setTrianglePosition] = useState<Position>();
   const [lookupAnchor, setLookupAnchor] = useState<Position>();
   const [annotPopupPosition, setAnnotPopupPosition] = useState<Position>();
@@ -321,17 +238,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const [annotationNotes, setAnnotationNotes] = useState<BookNote[]>([]);
   const [editingAnnotation, setEditingAnnotation] = useState<BookNote | null>(null);
   const [externalDragPoint, setExternalDragPoint] = useState<Point | null>(null);
-  const [showExportDialog, setShowExportDialog] = useState(false);
-  const [showImportDialog, setShowImportDialog] = useState(false);
-  const [importingAnnotations, setImportingAnnotations] = useState(false);
-  // "Clear Annotations" confirm dialog. Hosted here (and not in BookMenu)
-  // because the menu unmounts the moment the user picks the entry, which
-  // would otherwise tear down the dialog state immediately.
-  const [clearAnnotationsCount, setClearAnnotationsCount] = useState(0);
-  const [exportData, setExportData] = useState<{
-    booknoteGroups: { [href: string]: BooknoteGroup };
-  } | null>(null);
-
   const [selectedStyle, setSelectedStyle] = useState<HighlightStyle>(
     settings.globalReadSettings.highlightStyle,
   );
@@ -364,12 +270,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // cleared without the dismiss that closes them: the instant highlight quick
   // action clears it on a tap (#6419). Close them in the same render, before
   // they can render without text.
-  if (!selection && (showDictionaryPopup || showDeepLPopup)) {
-    setShowDictionaryPopup(false);
-    setShowDeepLPopup(false);
+  if (!selection && (showDictionaryPopup || showTranslatorPopup)) {
+    setPopup(null);
   }
 
-  const showingPopup = showAnnotPopup || showDictionaryPopup || showDeepLPopup;
+  const showingPopup = popup !== null;
 
   const popupPadding = useResponsiveSize(10);
   const trianglePadding = popupPadding * 2 + 6;
@@ -410,7 +315,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // and whether the toggle should be shown at all (only meaningful for
   // re-flowable formats with a non-empty selection text).
   const currentAnnotation = selection?.cfi
-    ? config.booknotes?.find(
+    ? savedNotes?.find(
         (a) => a.type === 'annotation' && a.style && !a.deletedAt && a.cfi === selection.cfi,
       )
     : undefined;
@@ -482,10 +387,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // Where to anchor the toolbar. A tap on a highlighted link opens the footnote
   // popup at the same word, so the toolbar takes the side the popup left free
   // when it fits there, and otherwise stays put and has the popup make room.
-  const getToolbarPosition = (sel: TextSelection, rect: Rect) => {
+  const getToolbarPosition = (sel: TextSelection, rect: Rect, visibleOnly = false) => {
     const size = annotPopupHeight + (highlightOptionsAvailable ? highlightOptionsBlock : 0);
     const { position, shared } = placeToolbar(
-      (avoidDir) => getPosition(sel, rect, trianglePadding, viewSettings.vertical, avoidDir),
+      (avoidDir) =>
+        getPosition(sel, rect, trianglePadding, viewSettings.vertical, avoidDir, visibleOnly),
       sel.popup ? null : footnotePopupDir,
       rect,
       size,
@@ -564,7 +470,21 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // #6307, #7389). The points come back relative to that region; they are
     // shifted to cell coordinates below.
     const { rect, origin } = getPopupBounds(gridFrame.getBoundingClientRect(), popupInsets);
-    const triangPos = getToolbarPosition(selection, rect);
+    // Hide only the loose selection toolbar. Keep the range so it can show
+    // again when rotating back, and leave editors and lookups mounted.
+    const visibleOnly =
+      showAnnotPopup &&
+      !noteEditorTarget &&
+      !editingAnnotation &&
+      !footnotePopupDir &&
+      !viewSettings.scrolled &&
+      !bookData.isFixedLayout &&
+      !selection.rect;
+    const triangPos = getToolbarPosition(selection, rect, visibleOnly);
+    if (triangPos.point.x === 0 || triangPos.point.y === 0) {
+      if (visibleOnly) setAnnotPopupPosition(undefined);
+      return;
+    }
     const annotPopupPos = getPopupPosition(
       triangPos,
       rect,
@@ -576,7 +496,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       triangPos.point.y += androidSelectionHandlerHeight;
       annotPopupPos.point.y += androidSelectionHandlerHeight;
     }
-    if (triangPos.point.x == 0 || triangPos.point.y == 0) return;
     setAnnotPopupPosition(offsetPosition(annotPopupPos, origin));
     placeLookups(selection, rect, origin, triangPos);
     setTrianglePosition(offsetPosition(triangPos, origin));
@@ -590,6 +509,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     annotPopupWidth,
     annotPopupHeight,
     footnotePopupDir,
+    showAnnotPopup,
+    noteEditorTarget,
+    editingAnnotation,
+    viewSettings.scrolled,
+    bookData.isFixedLayout,
     resizes,
   ]);
 
@@ -696,11 +620,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const dismissForNewPress = useCallback(() => {
     instantLookupDeselectedRef.current = false;
     setSelection(null);
-    setShowAnnotPopup(false);
+    setPopup(null);
     setShowAnnotationNotes(false);
     setAnnotationNotes([]);
-    setShowDictionaryPopup(false);
-    setShowDeepLPopup(false);
     setEditingAnnotation(null);
     setNoteEditorTarget(null);
   }, []);
@@ -948,7 +870,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     const handleTouchmove = (ev: TouchEvent) => {
       // Available on iOS, on Android not fired
       // To make the popup not follow the selection while dragging
-      setShowAnnotPopup(false);
+      closeToolbar();
       if (!isInstantAnnotating.current) {
         setEditingAnnotation(null);
       }
@@ -1007,7 +929,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // A selection moving under a finger puts the toolbar away until the release
     // publishes it (#8220).
     detail.doc?.addEventListener('selectionchange', () => {
-      if (handleSelectionchange(doc, index)) setShowAnnotPopup(false);
+      if (handleSelectionchange(doc, index)) closeToolbar();
     });
 
     // Fixed-layout books used to wire their own `contextmenu` listener here that
@@ -1022,45 +944,35 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     detail.doc?.addEventListener('contextmenu', (ev: Event) => handleContextmenu(ev));
   };
 
-  const onCreateOverlay = (event: Event) => {
-    const detail = (event as CustomEvent).detail;
-    const { booknotes = [] } = getConfig(bookKey)!;
-    // Resolve the live (doc, overlayer) pair for this section so we can
-    // fan out global annotations across every text-occurrence in it.
-    const sectionContent = view?.renderer?.getContents().find((c) => c.index === detail.index) as
-      | { doc?: Document; index?: number }
-      | undefined;
-    const sectionDoc = sectionContent?.doc;
+  const restoreSection = useCallback(
+    (index: number) => {
+      if (!view || getView(bookKey) !== view) return;
+      const booknotes = getConfig(bookKey)?.booknotes;
+      if (!booknotes?.length) return;
 
-    const activeAnnotations = booknotes.filter((b) => b.type === 'annotation' && !b.deletedAt);
-
-    // 1. Draw native overlays only for notes whose anchor (cfi) lives
-    //    inside this section — same as before.
-    activeAnnotations
-      .filter((booknote) => getIndexFromCfi(booknote.cfi) === detail.index)
-      .map((annotation) => {
-        try {
-          view?.addAnnotation(annotation);
-        } catch (err) {
-          console.warn('Failed to add annotation', { annotation, error: err });
-        }
-      });
-
-    // 2. Fan out every `global` annotation in this newly-rendered
-    //    section, regardless of which section originally anchored it.
-    //    `expandGlobalAnnotation` already skips the home anchor when the
-    //    synthetic CFI collides with `note.cfi`.
-    if (sectionDoc) {
-      for (const annotation of activeAnnotations) {
-        if (!annotation.global) continue;
-        try {
-          expandGlobalAnnotation(view ?? null, annotation, sectionDoc, detail.index);
-        } catch (err) {
-          console.warn('Failed to expand global annotation', { annotation, error: err });
-        }
+      const inSection = createAnnotationSectionMatcher(index);
+      let hasGlobals = false;
+      for (const note of booknotes) {
+        if (note.type !== 'annotation' || note.deletedAt) continue;
+        if (note.global) hasGlobals = true;
+        if (!inSection(note)) continue;
+        if (note.style) void restoreAnnotationOverlay(view, note, 'highlight');
+        if (note.note?.trim()) void restoreAnnotationOverlay(view, note, 'note');
       }
-    }
-  };
+
+      // Adjacent preloads can finish without a relocate. A sync or edit
+      // may replace the notes before Foliate finishes attaching the layer.
+      if (hasGlobals) {
+        expandAfterOverlayAttached(view, () => {
+          if (getView(bookKey) !== view) return;
+          return getConfig(bookKey)?.booknotes?.filter(
+            (note) => note.type === 'annotation' && note.global && !note.deletedAt,
+          );
+        });
+      }
+    },
+    [bookKey, getConfig, getView, view],
+  );
 
   const onDrawAnnotation = (event: Event) => {
     const viewSettings = getViewSettings(bookKey)!;
@@ -1099,7 +1011,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       setHighlightOptionsVisible(false);
       setEditingAnnotation(null);
     } else {
-      setShowAnnotPopup(false);
+      closeToolbar();
       setEditingAnnotation(null);
       setShowAnnotationNotes(false);
       setAnnotationNotes([]);
@@ -1151,12 +1063,24 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
 
   useFoliateEvents(view, {
     onLoad,
-    onCreateOverlay,
+    onCreateOverlay: (event) => restoreSection((event as CustomEvent).detail.index),
     onDrawAnnotation,
     onShowAnnotation,
     onRelocate,
     onRendererRelocate: handleRendererRelocate,
   });
+
+  // A fast initial load can finish before the listeners bind. Catch up
+  // once per already attached section, including multi-chunk chapters.
+  // Subsequent layers are restored by create-overlay, never a load timer.
+  useEffect(() => {
+    if (!view || !getConfig(bookKey)?.booknotes?.length) return;
+    const attached = new Set<number>();
+    for (const { index, overlayer } of view.renderer?.getContents?.() ?? []) {
+      if (overlayer && typeof index === 'number') attached.add(index);
+    }
+    attached.forEach(restoreSection);
+  }, [bookKey, getConfig, restoreSection, view]);
 
   // Mobile native-touch handler (Android MainActivity / iOS touch observer).
   // Registered once per view by useRendererInputListeners; it
@@ -1182,7 +1106,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       } else if (ev.type === 'touchmove' && doc) {
         // Native events also cover popup controls: hide only for a drag
         // that has actually changed the book selection.
-        if (handleNativeTouchMove(ev.x, ev.y, doc)) setShowAnnotPopup(false);
+        if (handleNativeTouchMove(ev.x, ev.y, doc)) closeToolbar();
       } else if (ev.type === 'touchend') {
         iosTouchActiveRef.current = false;
         handleTouchEnd();
@@ -1343,14 +1267,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   }, [bookKey, showingPopup, repositionPopups]);
 
   useEffect(() => {
-    eventDispatcher.on('export-annotations', handleExportMarkdown);
-    eventDispatcher.on('clear-annotations', handleClearAnnotations);
-    eventDispatcher.on('import-annotations', handleImportAnnotations);
     eventDispatcher.on('create-tts-highlight', handleCreateTTSHighlight);
     return () => {
-      eventDispatcher.off('export-annotations', handleExportMarkdown);
-      eventDispatcher.off('clear-annotations', handleClearAnnotations);
-      eventDispatcher.off('import-annotations', handleImportAnnotations);
       eventDispatcher.off('create-tts-highlight', handleCreateTTSHighlight);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1649,7 +1567,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       // answering it with the toolbar (or, worse, re-running the quick action)
       // closed the surface on the frame it opened (#6018). Nothing can select
       // new text while one of these is up — they all sit over the page.
-      if (showDictionaryPopup || showDeepLPopup) return;
+      if (showDictionaryPopup || showTranslatorPopup) return;
 
       const { enableAnnotationQuickActions, annotationQuickAction } = viewSettings;
       if (wantWordLensDict) {
@@ -1690,10 +1608,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // array so we don't re-walk N items each turn just to find the same few
   // global ones. The index is recomputed only when `booknotes` itself
   // changes (add/remove/edit) — not on every page turn.
-  const annotationIndex = useMemo(
-    () => buildAnnotationIndex(config.booknotes ?? []),
-    [config.booknotes],
-  );
+  const annotationIndex = useMemo(() => buildAnnotationIndex(savedNotes ?? []), [savedNotes]);
 
   // Translations are appended long after a section's annotations were drawn, so
   // a highlight anchored inside translated text has nothing to attach to at
@@ -1721,14 +1636,14 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   }, [bookKey]);
 
   useEffect(() => {
-    if (!config.booknotes || !selection?.cfi || !showAnnotationNotes) return;
-    const annotations = config.booknotes.filter(
+    if (!savedNotes || !selection?.cfi || !showAnnotationNotes) return;
+    const annotations = savedNotes.filter(
       (booknote) =>
         booknote.type === 'annotation' && !booknote.deletedAt && booknote.cfi === selection.cfi,
     );
     const notes = annotations.filter((item) => item.note && item.note.trim().length > 0);
     setAnnotationNotes(notes);
-  }, [selection?.cfi, showAnnotationNotes, config.booknotes]);
+  }, [selection?.cfi, showAnnotationNotes, savedNotes]);
 
   const handleShowAnnotPopup = () => {
     // Not while the note editor is open: the highlight Annotate creates
@@ -1738,9 +1653,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     if (!appService?.isMobile && !noteEditorTarget) {
       containerRef.current?.focus();
     }
-    setShowAnnotPopup(true);
-    setShowDeepLPopup(false);
-    setShowDictionaryPopup(false);
+    setPopup({ kind: 'toolbar' });
   };
 
   // The book, chapter and printed page of the passage, for Copy with Citation.
@@ -1785,7 +1698,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     const cfi = selection.popup ? selection.cfi : view?.getCFI(selection.index, selection.range);
     if (!cfi) return;
 
-    const { booknotes: annotations = [] } = config;
+    const annotations = savedNotes ?? [];
     const existingIndex = annotations.findIndex(
       (annotation) =>
         annotation.cfi === cfi && annotation.type === 'excerpt' && !annotation.deletedAt,
@@ -1836,7 +1749,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     const cfi =
       selection.cfi || (selection.popup ? null : view?.getCFI(selection.index, selection.range));
     if (!cfi) return null;
-    const noteId = config.booknotes?.find((note) => note.cfi === cfi && !note.deletedAt)?.id;
+    const noteId = savedNotes?.find((note) => note.cfi === cfi && !note.deletedAt)?.id;
     return buildAnnotationUrl(
       { bookHash: bookKey.split('-')[0]!, noteId: noteId ?? uniqueId(), cfi },
       linkType,
@@ -1888,7 +1801,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   ): BookNote[] => {
     if (!selection || !selection.text) return [];
     setHighlightOptionsVisible(true);
-    const { booknotes: annotations = [] } = config;
+    const annotations = savedNotes ?? [];
     const style = highlightStyle || settings.globalReadSettings.highlightStyle;
     const color = settings.globalReadSettings.highlightStyles[style];
     setSelectedStyle(style);
@@ -2018,7 +1931,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const handleToggleGlobal = () => {
     if (!selection || !selection.cfi || !selection.text) return;
     if (bookData.isFixedLayout) return;
-    const { booknotes: annotations = [] } = config;
+    const annotations = savedNotes ?? [];
     const idx = annotations.findIndex(
       (a) => a.type === 'annotation' && a.style && !a.deletedAt && a.cfi === selection.cfi,
     );
@@ -2251,6 +2164,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     lookUpInApp(true);
   };
 
+  const openDictionaryPopup = (mode: 'all' | 'context' | 'xray') => {
+    void suppressNativeSelectionHandles();
+    setPopup({ kind: 'dictionary', mode, inSheet: isSheetViewport() });
+  };
+
   // Every in-app lookup is kept for the Notebook's Dictionary tab (#7730). While
   // that tab is on screen it shows the lookup there, opens no popup over the
   // word, and returns true; the word stays selected for the toolbar.
@@ -2265,12 +2183,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       contextOnly,
     });
     if (isDocked) return true;
-    setShowAnnotPopup(false);
-    void suppressNativeSelectionHandles();
-    setDictionaryInSheet(isSheetViewport());
-    setDictionaryContextOnly(contextOnly);
-    setDictionaryXRayOnly(false);
-    setShowDictionaryPopup(true);
+    openDictionaryPopup(contextOnly ? 'context' : 'all');
     return false;
   };
 
@@ -2284,12 +2197,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       setXRayLookup(selection.text);
       return true;
     }
-    setShowAnnotPopup(false);
-    void suppressNativeSelectionHandles();
-    setDictionaryInSheet(isSheetViewport());
-    setDictionaryContextOnly(false);
-    setDictionaryXRayOnly(true);
-    setShowDictionaryPopup(true);
+    openDictionaryPopup('xray');
     return false;
   };
 
@@ -2318,10 +2226,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
 
   const openTranslatorPopup = (tab: 'translate' | 'syntax') => {
     if (!selection || !selection.text) return;
-    setTranslatorPopupTab(tab);
-    setShowAnnotPopup(false);
     void suppressNativeSelectionHandles();
-    setShowDeepLPopup(true);
+    setPopup({ kind: 'translator', tab });
   };
   const handleTranslation = () => openTranslatorPopup('translate');
   const handleSyntaxAnalysis = () => openTranslatorPopup('syntax');
@@ -2335,7 +2241,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // TTS walks the main view's documents; a popup-window range can't seed it
     // (the toolbar button is disabled, this guards the keyboard shortcut).
     if (selection.popup) return;
-    setShowAnnotPopup(false);
+    closeToolbar();
     setEditingAnnotation(null);
     eventDispatcher.dispatch('tts-speak', {
       bookKey,
@@ -2351,7 +2257,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   };
 
   const handleStartEditAnnotation = useCallback(() => {
-    setShowAnnotPopup(false);
+    closeToolbar();
   }, []);
 
   // Keyboard shortcuts: trigger actions only if there's an active selection and popup hidden
@@ -2400,548 +2306,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     },
     [selection?.text, selection?.cfi, selection?.popup],
   );
-
-  const handleImportAnnotations = (event: CustomEvent) => {
-    const { bookKey: importBookKey } = event.detail;
-    if (bookKey !== importBookKey) return;
-    setShowImportDialog(true);
-  };
-
-  /** Read the picked file as text on both Web (File) and Tauri (path). */
-  const readSelectedFileText = async (selectedFile: SelectedFile): Promise<string> => {
-    try {
-      if (selectedFile.file) return await selectedFile.file.text();
-      if (selectedFile.path) {
-        return (await appService?.readFile(selectedFile.path, 'None', 'text')) as string;
-      }
-    } catch (e) {
-      console.warn('Failed to read the selected annotations file:', e);
-    }
-    return '';
-  };
-
-  const importFromMoonReader = async () => {
-    setShowImportDialog(false);
-
-    const { bookDoc } = bookData;
-    if (!bookDoc) {
-      eventDispatcher.dispatch('toast', {
-        type: 'warning',
-        message: _('Book is not ready yet, please try again.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    // Pick the .mrexpt file.
-    const result = await selectFiles({
-      type: 'generic',
-      accept: '.mrexpt,text/plain',
-      extensions: ['mrexpt', 'txt'],
-      multiple: false,
-      dialogTitle: _('Select Moon+ Reader Export File'),
-    });
-    if (result.error || result.files.length === 0) return;
-
-    const content = await readSelectedFileText(result.files[0]!);
-    if (!content) {
-      eventDispatcher.dispatch('toast', {
-        type: 'warning',
-        message: _('Failed to read the selected file.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    const entries = parseMrexpt(content);
-    if (entries.length === 0) {
-      eventDispatcher.dispatch('toast', {
-        type: 'info',
-        message: _('No annotations found in the file.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    setImportingAnnotations(true);
-    try {
-      let conversion;
-      try {
-        conversion = await convertMrexptEntriesToBookNotes(entries, bookDoc, {
-          highlightStyle: settings.globalReadSettings.highlightStyle,
-          highlightColor:
-            settings.globalReadSettings.highlightStyles[settings.globalReadSettings.highlightStyle],
-        });
-      } catch (e) {
-        console.warn('Failed to convert mrexpt entries:', e);
-        eventDispatcher.dispatch('toast', {
-          type: 'warning',
-          message: _('Failed to import annotations.'),
-          timeout: 3000,
-        });
-        return;
-      }
-
-      if (conversion.notes.length === 0) {
-        eventDispatcher.dispatch('toast', {
-          type: 'info',
-          message: _('No annotations could be located in this book.'),
-          timeout: 2500,
-        });
-        return;
-      }
-
-      // Merge into the current book config, deduplicating by note id and
-      // preferring the latest updatedAt for any conflicting entries.
-      const config = getConfig(bookKey)!;
-      const { merged, applied, added, updated } = mergeImportedBookNotes(
-        config.booknotes ?? [],
-        conversion.notes,
-      );
-      const updatedConfig = updateBooknotes(bookKey, merged);
-      if (updatedConfig) {
-        saveConfig(envConfig, bookKey, updatedConfig, settings);
-      }
-
-      // Apply imported (or resurrected) annotations to all live views so
-      // they appear immediately. We only re-draw the notes that actually
-      // changed in this round, otherwise duplicate addAnnotation calls
-      // can confuse the overlay layer.
-      const views = getViewsById(bookKey.split('-')[0]!);
-      for (const note of applied) {
-        try {
-          views.forEach((v) => v?.addAnnotation(note));
-        } catch (err) {
-          console.warn('Failed to add imported annotation', { note, err });
-        }
-      }
-
-      // A single result toast: the count if anything changed, otherwise a
-      // plain "nothing new" hint for a repeated import of the same file.
-      const imported = added + updated;
-      eventDispatcher.dispatch('toast', {
-        type: 'info',
-        message:
-          imported > 0
-            ? _('Imported {{count}} annotations', { count: imported })
-            : _('No new annotations to import'),
-        timeout: 2500,
-      });
-    } finally {
-      setImportingAnnotations(false);
-    }
-  };
-
-  /** Read the picked file as bytes on both Web (File) and Tauri (path). */
-  const readSelectedFileBytes = async (selectedFile: SelectedFile): Promise<ArrayBuffer | null> => {
-    try {
-      if (selectedFile.file) return await selectedFile.file.arrayBuffer();
-      if (selectedFile.path) {
-        return (await appService?.readFile(selectedFile.path, 'None', 'binary')) as ArrayBuffer;
-      }
-    } catch (e) {
-      console.warn('Failed to read the selected backup file:', e);
-    }
-    return null;
-  };
-
-  const importFromReadEra = async () => {
-    setShowImportDialog(false);
-
-    const { bookDoc, book, file } = bookData;
-    if (!bookDoc || !book) {
-      eventDispatcher.dispatch('toast', {
-        type: 'warning',
-        message: _('Book is not ready yet, please try again.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    const result = await selectFiles({
-      type: 'generic',
-      accept: '.bak',
-      extensions: ['bak'],
-      multiple: false,
-      dialogTitle: _('Select ReadEra Backup File'),
-    });
-    if (result.error || result.files.length === 0) return;
-
-    setImportingAnnotations(true);
-    try {
-      const data = await readSelectedFileBytes(result.files[0]!);
-      if (!data) {
-        eventDispatcher.dispatch('toast', {
-          type: 'warning',
-          message: _('Failed to read the selected file.'),
-          timeout: 2000,
-        });
-        return;
-      }
-
-      const library = await extractReadEraLibrary(data);
-      const docs = library ? parseReadEraBackup(library) : null;
-      if (!docs) {
-        eventDispatcher.dispatch('toast', {
-          type: 'warning',
-          message: _('This is not a ReadEra backup file.'),
-          timeout: 3000,
-        });
-        return;
-      }
-
-      // The backup carries no book files, so the entry for this book is found
-      // by title/author. When that decides nothing - a renamed file, a title
-      // too short to match on - fall back to the md5 of the whole file, which
-      // is what ReadEra keys its documents by.
-      let readEraDoc = findReadEraDocForBook(docs, book);
-      if (!readEraDoc && file) {
-        readEraDoc = findReadEraDocByFileMd5(docs, await getReadEraFileMd5(book.hash, file));
-      }
-      if (!readEraDoc) {
-        eventDispatcher.dispatch('toast', {
-          type: 'warning',
-          message: _('This book was not found in the ReadEra backup.'),
-          timeout: 3000,
-        });
-        return;
-      }
-      let conversion;
-      try {
-        conversion = await convertReadEraDocToBookNotes(readEraDoc, bookDoc);
-      } catch (e) {
-        console.warn('Failed to convert ReadEra annotations:', e);
-        eventDispatcher.dispatch('toast', {
-          type: 'warning',
-          message: _('Failed to import annotations.'),
-          timeout: 3000,
-        });
-        return;
-      }
-
-      // A ReadEra document may carry nothing but a reading position, which is
-      // still worth importing.
-      if (conversion.notes.length === 0 && !conversion.location) {
-        eventDispatcher.dispatch('toast', {
-          type: 'info',
-          message: _('No annotations found in the file.'),
-          timeout: 2000,
-        });
-        return;
-      }
-
-      const config = getConfig(bookKey)!;
-      const { merged, applied, added, updated } = mergeImportedBookNotes(
-        config.booknotes ?? [],
-        conversion.notes,
-      );
-      let updatedConfig = updateBooknotes(bookKey, merged);
-      // Same rule as the Readest importer: only adopt ReadEra's reading
-      // position when this book has none of its own, so importing into a book
-      // you are midway through never moves you.
-      if (updatedConfig && conversion.location && !config.location) {
-        const position = { location: conversion.location };
-        setConfig(bookKey, position);
-        updatedConfig = { ...updatedConfig, ...position };
-      }
-      if (updatedConfig) {
-        saveConfig(envConfig, bookKey, updatedConfig, settings);
-      }
-
-      const views = getViewsById(bookKey.split('-')[0]!);
-      for (const note of applied) {
-        try {
-          views.forEach((v) => v?.addAnnotation(note));
-        } catch (err) {
-          console.warn('Failed to add imported annotation', { note, err });
-        }
-      }
-
-      const imported = added + updated;
-      const parts: string[] = [
-        imported > 0
-          ? _('Imported {{count}} annotations', { count: imported })
-          : _('No new annotations to import'),
-      ];
-      if (conversion.unmatched > 0) {
-        parts.push(_('{{count}} not found in this book', { count: conversion.unmatched }));
-      }
-      eventDispatcher.dispatch('toast', {
-        type: conversion.unmatched > 0 ? 'warning' : 'info',
-        message: parts.join(' · '),
-        timeout: 3500,
-      });
-    } finally {
-      setImportingAnnotations(false);
-    }
-  };
-
-  const importFromReadest = async () => {
-    setShowImportDialog(false);
-
-    const { bookDoc, book } = bookData;
-    if (!bookDoc || !book) {
-      eventDispatcher.dispatch('toast', {
-        type: 'warning',
-        message: _('Book is not ready yet, please try again.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    const result = await selectFiles({
-      type: 'generic',
-      accept: '.json,application/json',
-      extensions: ['json'],
-      multiple: false,
-      dialogTitle: _('Select Readest Annotations File'),
-    });
-    if (result.error || result.files.length === 0) return;
-
-    const content = await readSelectedFileText(result.files[0]!);
-    if (!content) {
-      eventDispatcher.dispatch('toast', {
-        type: 'warning',
-        message: _('Failed to read the selected file.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    const payload = parseAnnotationExport(content);
-    if (!payload) {
-      eventDispatcher.dispatch('toast', {
-        type: 'warning',
-        message: _('This is not a Readest annotations file.'),
-        timeout: 3000,
-      });
-      return;
-    }
-    if (payload.annotations.length === 0) {
-      eventDispatcher.dispatch('toast', {
-        type: 'info',
-        message: _('No annotations found in the file.'),
-        timeout: 2000,
-      });
-      return;
-    }
-
-    setImportingAnnotations(true);
-    try {
-      let conversion;
-      try {
-        conversion = await convertAnnotationExportToBookNotes(payload, bookDoc);
-      } catch (e) {
-        console.warn('Failed to convert Readest annotations:', e);
-        eventDispatcher.dispatch('toast', {
-          type: 'warning',
-          message: _('Failed to import annotations.'),
-          timeout: 3000,
-        });
-        return;
-      }
-
-      const config = getConfig(bookKey)!;
-      const { merged, applied, added, updated } = mergeImportedBookNotes(
-        config.booknotes ?? [],
-        conversion.notes,
-      );
-      let updatedConfig = updateBooknotes(bookKey, merged);
-      // Only adopt the exported reading position when this book has none of
-      // its own, so importing into a book you are midway through never moves
-      // you. A freshly re-downloaded copy does pick its position back up.
-      if (updatedConfig && payload.location && !config.location) {
-        const position = {
-          location: payload.location,
-          ...(payload.progress ? { progress: payload.progress } : {}),
-        };
-        setConfig(bookKey, position);
-        updatedConfig = { ...updatedConfig, ...position };
-      }
-      if (updatedConfig) {
-        saveConfig(envConfig, bookKey, updatedConfig, settings);
-      }
-
-      const views = getViewsById(bookKey.split('-')[0]!);
-      for (const note of applied) {
-        try {
-          views.forEach((v) => v?.addAnnotation(note));
-        } catch (err) {
-          console.warn('Failed to add imported annotation', { note, err });
-        }
-      }
-
-      const imported = added + updated;
-      const parts: string[] = [
-        imported > 0
-          ? _('Imported {{count}} annotations', { count: imported })
-          : _('No new annotations to import'),
-      ];
-      if (conversion.reanchored > 0) {
-        parts.push(_('{{count}} relocated', { count: conversion.reanchored }));
-      }
-      if (conversion.unmatched > 0) {
-        parts.push(_('{{count}} not found in this book', { count: conversion.unmatched }));
-      }
-      eventDispatcher.dispatch('toast', {
-        type: conversion.unmatched > 0 ? 'warning' : 'info',
-        message: parts.join(' · '),
-        timeout: 3500,
-      });
-    } finally {
-      setImportingAnnotations(false);
-    }
-  };
-
-  const handleExportMarkdown = async (event: CustomEvent) => {
-    const { bookKey: exportBookKey } = event.detail;
-    if (bookKey !== exportBookKey) return;
-
-    const { bookDoc, book } = bookData;
-    if (!bookDoc || !book) return;
-
-    const config = getConfig(bookKey)!;
-    const { booknotes: allNotes = [] } = config;
-    const booknotes = allNotes.filter(
-      (note) => note.type !== 'notebook' && note.type !== 'form' && !note.deletedAt,
-    );
-    if (booknotes.length === 0) {
-      eventDispatcher.dispatch('toast', {
-        type: 'info',
-        message: _('No annotations to export'),
-        className: 'whitespace-nowrap',
-        timeout: 2000,
-      });
-      return;
-    }
-
-    // Organize booknotes into groups by chapter
-    const booknoteGroups: { [href: string]: BooknoteGroup } = {};
-    for (const booknote of booknotes) {
-      const tocItem = findTocItemBS(bookDoc.toc ?? [], booknote.cfi);
-      const href = tocItem?.href || '';
-      const label = tocItem?.label || '';
-      const id = tocItem?.id || 0;
-      if (!booknoteGroups[href]) {
-        booknoteGroups[href] = { id, href, label, booknotes: [] };
-      }
-      booknoteGroups[href].booknotes.push(booknote);
-    }
-
-    Object.values(booknoteGroups).forEach((group) => {
-      group.booknotes.sort((a, b) => {
-        return CFI.compare(a.cfi, b.cfi);
-      });
-    });
-
-    setExportData({ booknoteGroups });
-    setShowExportDialog(true);
-  };
-
-  const handleConfirmExport = async (
-    content: string,
-    format: NoteExportFormat,
-    {
-      share,
-      sharePosition,
-    }: {
-      share: boolean;
-      sharePosition?: { x: number; y: number; preferredEdge?: 'top' | 'bottom' | 'left' | 'right' };
-    },
-  ) => {
-    const { book } = bookData;
-    if (!book) return;
-
-    // The JSON file is meant to be re-imported, not pasted somewhere, so it
-    // doesn't hijack the clipboard the way the prose formats do.
-    if (format !== 'json') {
-      setTimeout(() => {
-        // Delay to ensure it won't be overridden by system clipboard actions
-        void writeTextToClipboard(content);
-      }, 100);
-    }
-
-    const ext = format === 'json' ? 'json' : format === 'text' ? 'txt' : 'md';
-    const mimeType =
-      format === 'json' ? 'application/json' : format === 'text' ? 'text/plain' : 'text/markdown';
-    const safeTitle = makeSafeFilename(book.title);
-    const filename = format === 'json' ? `${safeTitle}-annotations.json` : `${safeTitle}.${ext}`;
-    const saved = await appService?.saveFile(filename, content, {
-      mimeType,
-      share,
-      sharePosition,
-    });
-
-    // The macOS share sheet gives its own feedback; the Save panel does not.
-    if (share && appService?.isMacOSApp) return;
-    // Without the clipboard fallback there is nothing to fall back to, so a
-    // failed JSON save has to be reported as a failure.
-    const failedJson = format === 'json' && !saved;
-    eventDispatcher.dispatch('toast', {
-      type: failedJson ? 'warning' : 'info',
-      message: failedJson
-        ? _('Failed to export annotations.')
-        : saved
-          ? _('Exported successfully')
-          : _('Copied to clipboard'),
-      timeout: 2000,
-    });
-  };
-
-  const handleCancelExport = () => {
-    setShowExportDialog(false);
-    setExportData(null);
-  };
-
-  // Show the confirm dialog when the BookMenu fires "clear-annotations"
-  // for this book. We snapshot the count up-front so the dialog shows a
-  // stable number even if `getConfig` updates underneath us.
-  const handleClearAnnotations = (event: CustomEvent) => {
-    const { bookKey: targetBookKey } = event.detail;
-    if (bookKey !== targetBookKey) return;
-    const cfg = getConfig(bookKey);
-    const count = (cfg?.booknotes ?? []).filter(
-      (n) => n.type === 'annotation' && !n.deletedAt,
-    ).length;
-    if (count === 0) return;
-    setClearAnnotationsCount(count);
-  };
-
-  // Soft-delete every type='annotation' booknote on the active book by
-  // stamping `deletedAt`. Bookmarks and excerpts are intentionally left
-  // alone — they live in distinct sidebar tabs.
-  const performClearAnnotations = () => {
-    const latestConfig = getConfig(bookKey);
-    if (!latestConfig) return;
-    const { booknotes: storedNotes = [] } = latestConfig;
-    const now = Date.now();
-    const views = getViewsById(bookKey.split('-')[0]!);
-    let cleared = 0;
-    storedNotes.forEach((note) => {
-      if (note.type === 'annotation' && !note.deletedAt) {
-        note.deletedAt = nextBooknoteStamp(note, now);
-        cleared += 1;
-        // Drop the rendered overlay so the page reflects the cleared
-        // state immediately without waiting for a relocate.
-        views.forEach((view) => removeBookNoteOverlays(view, note));
-      }
-    });
-    if (cleared === 0) return;
-
-    const updatedConfig = updateBooknotes(bookKey, storedNotes);
-    if (updatedConfig) {
-      saveConfig(envConfig, bookKey, updatedConfig, settings);
-    }
-    // Reset any browse-mode state in the annotations sidebar tab so it
-    // doesn't keep paging through stale (now soft-deleted) entries.
-    clearBooknotesNav(bookKey);
-
-    eventDispatcher.dispatch('toast', {
-      type: 'info',
-      message: _('Cleared {{count}} highlights and notes.', { count: cleared }),
-      timeout: 2000,
-    });
-  };
 
   const selectionAnnotated = selection?.annotated;
   // A popup-window selection without a CFI (data-attribute footnotes render
@@ -3071,23 +2435,24 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // translator or the note editor (#5815). They belong to the
   // toolbar: hide them while any of those is open, and let them come back with
   // the toolbar (or go with the dismiss).
-  const overlaySurfaceOpen = showDictionaryPopup || showDeepLPopup || !!noteEditorTarget;
+  const overlaySurfaceOpen = showDictionaryPopup || showTranslatorPopup || !!noteEditorTarget;
 
   const noteEditorInSheet = !!noteEditorTarget?.inSheet;
   const noteEditorInPopup = !!noteEditorTarget && !noteEditorInSheet;
   const editedNoteText =
-    config.booknotes?.find((annotation) => annotation.id === noteEditorTarget?.annotationId)
-      ?.note || '';
+    savedNotes?.find((annotation) => annotation.id === noteEditorTarget?.annotationId)?.note || '';
 
   return (
     <div ref={containerRef} role='toolbar' tabIndex={-1}>
       <PageTurnHint bookKey={bookKey} contentInsets={contentInsets} hint={turnHint} />
       <PositionFollowers
+        xrayEnabled={xrayEnabled}
         bookKey={bookKey}
         annotationIndex={annotationIndex}
         contentEpoch={contentEpoch}
       />
       {showDictionaryPopup &&
+        selection &&
         (() => {
           const onManage = () => {
             // Dismiss so the user returns to the reader cleanly when they
@@ -3098,19 +2463,21 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
             setActiveSettingsItemId('settings.language.dictionaries.manage');
             setSettingsDialogOpen(true);
           };
-          if (dictionaryInSheet) {
+          const shared = {
+            word: selection.text,
+            lang: bookData.bookDoc?.metadata.language as string,
+            selection: dictionarySelection,
+            capture: dictionaryCapture,
+            contextOnly: popup.mode === 'context',
+            xrayOnly: popup.mode === 'xray',
+            onDismiss: handleDismissPopupShowToolbar,
+            onManage,
+          };
+          if (popup.inSheet) {
+            // The Notebook can pin beside the page on a short landscape screen.
             return (
               <DictionarySheet
-                word={selection?.text as string}
-                lang={bookData.bookDoc?.metadata.language as string}
-                selection={dictionarySelection}
-                capture={dictionaryCapture}
-                contextOnly={dictionaryContextOnly}
-                xrayOnly={dictionaryXRayOnly}
-                onDismiss={handleDismissPopupShowToolbar}
-                onManage={onManage}
-                // The Notebook pins beside the page from 640 px wide, as on a
-                // phone in landscape, which is too short for the popup (#7789).
+                {...shared}
                 onPin={window.innerWidth >= 640 ? handlePinDictionary : undefined}
               />
             );
@@ -3118,30 +2485,23 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
           if (!lookupAnchor || !dictPopupPosition) return null;
           return (
             <DictionaryPopup
-              word={selection?.text as string}
-              lang={bookData.bookDoc?.metadata.language as string}
-              selection={dictionarySelection}
-              capture={dictionaryCapture}
+              {...shared}
               position={dictPopupPosition}
               trianglePosition={lookupAnchor}
               popupWidth={dictPopupWidth}
               popupHeight={dictPopupHeight}
               cellInsets={popupInsets}
-              contextOnly={dictionaryContextOnly}
-              xrayOnly={dictionaryXRayOnly}
-              onDismiss={handleDismissPopupShowToolbar}
-              onManage={onManage}
               onPin={handlePinDictionary}
             />
           );
         })()}
-      {showDeepLPopup && lookupAnchor && translatorPopupPosition && (
+      {showTranslatorPopup && selection && lookupAnchor && translatorPopupPosition && (
         <TranslatorPopup
-          initialTab={translatorPopupTab}
+          initialTab={popup.tab}
           cfi={selection?.cfi}
           selectionRange={selection?.range}
           bookKey={bookKey}
-          text={selection?.text as string}
+          text={selection.text}
           position={translatorPopupPosition}
           trianglePosition={lookupAnchor}
           popupWidth={transPopupWidth}
@@ -3230,71 +2590,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
           onAutoTurn={onAutoTurn}
         />
       )}
-      {showExportDialog && exportData && bookData.book && (
-        <ExportMarkdownDialog
-          bookKey={bookKey}
-          isOpen={showExportDialog}
-          bookHash={bookData.book.hash}
-          bookMetaHash={bookData.book.metaHash}
-          bookTitle={bookData.book.title}
-          bookAuthor={bookData.book.author || ''}
-          bookFormat={bookData.book.format}
-          progress={getConfig(bookKey)?.progress}
-          location={getConfig(bookKey)?.location}
-          booknoteGroups={exportData.booknoteGroups}
-          onCancel={handleCancelExport}
-          onExport={handleConfirmExport}
-        />
-      )}
-      {showImportDialog && (
-        <ImportAnnotationsDialog
-          isOpen={showImportDialog}
-          onClose={() => setShowImportDialog(false)}
-          onImportMoonReader={importFromMoonReader}
-          onImportReadEra={importFromReadEra}
-          onImportReadest={importFromReadest}
-        />
-      )}
-      {clearAnnotationsCount > 0 && (
-        <ModalPortal>
-          <Alert
-            title={_('Clear Annotations')}
-            message={_('Are you sure to clear all {{count}} highlights and notes?', {
-              count: clearAnnotationsCount,
-            })}
-            onCancel={() => setClearAnnotationsCount(0)}
-            onConfirm={() => {
-              setClearAnnotationsCount(0);
-              performClearAnnotations();
-            }}
-          />
-        </ModalPortal>
-      )}
-      {importingAnnotations && (
-        <div
-          data-capture-blocking-overlay='true'
-          className='fixed inset-0 z-50 flex items-center justify-center bg-black/30'
-        >
-          <div className='modal-box bg-base-100 flex flex-col items-center gap-3 px-8 py-6 shadow-2xl'>
-            <svg className='text-primary h-8 w-8 animate-spin' viewBox='0 0 24 24' fill='none'>
-              <circle
-                className='opacity-25'
-                cx='12'
-                cy='12'
-                r='10'
-                stroke='currentColor'
-                strokeWidth='4'
-              />
-              <path
-                className='opacity-75'
-                fill='currentColor'
-                d='M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z'
-              />
-            </svg>
-            <p className='font-size-sm text-base-content'>{_('Importing annotations...')}</p>
-          </div>
-        </div>
-      )}
+      <AnnotationFileActions bookKey={bookKey} />
     </div>
   );
 };

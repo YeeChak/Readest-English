@@ -1,3 +1,28 @@
+set -eu
+
+# Git supplies the actual destination SHA. Never guess it from origin/main.
+base=
+full=false
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_ref" != "(delete)" ] || continue
+  case "$remote_ref" in refs/tags/*) full=true ;; esac
+  if [ "$local_sha" != "$(git rev-parse HEAD)" ] ||
+     ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null ||
+     { [ -n "$base" ] && [ "$base" != "$remote_sha" ]; }; then
+    full=true
+  fi
+  base=$remote_sha
+done
+[ -n "$base" ] || exit 0
+
 pnpm -C apps/readest-app format:check
 pnpm -C apps/readest-app lint
-pnpm -C apps/readest-app test
+# Vitest cannot trace dependencies through native code, patches or build inputs.
+if [ "$full" = true ] ||
+   ! git diff --quiet --diff-filter=DR "$base" HEAD -- apps/readest-app/src ||
+   ! git diff --quiet "$base" HEAD -- \
+    . ':(exclude)apps/readest-app/src' ':(exclude)docs' ':(glob,exclude)**/*.md'; then
+  pnpm test:full
+elif ! git diff --quiet "$base" HEAD -- apps/readest-app/src; then
+  pnpm test:changed "$base"
+fi

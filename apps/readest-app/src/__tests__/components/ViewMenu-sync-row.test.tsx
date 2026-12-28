@@ -146,6 +146,7 @@ describe('ViewMenu sync row (issue #5910)', () => {
     expect(events).toContain('sync-book-progress');
     expect(events).toContain('push-file-sync');
     expect(events).toContain('pull-file-sync');
+    expect(events.indexOf('pull-file-sync')).toBeLessThan(events.indexOf('push-file-sync'));
     expect(mockNavigateToLogin).not.toHaveBeenCalled();
   });
 

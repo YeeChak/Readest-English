@@ -15,13 +15,26 @@ vi.mock('@/context/EnvContext', () => {
 });
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => String }));
 vi.mock('@/store/libraryStore', () => ({ useLibraryStore: () => true }));
-vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: { getState: () => ({ settings: { opdsCatalogs: [] } }) },
-}));
-vi.mock('@/store/bookDataStore', () => ({
-  useBookDataStore: () => Boolean,
-  useBookConfig: () => undefined,
-}));
+vi.mock('@/store/settingsStore', async () => {
+  const { create } = await import('zustand');
+  return {
+    useSettingsStore: create(() => ({
+      settings: {
+        opdsCatalogs: [{ id: 'test', autoDownload: true }],
+        readwise: { enabled: true, accessToken: 'fixture' },
+      },
+    })),
+  };
+});
+vi.mock('@/store/bookDataStore', async () => {
+  const { create } = await import('zustand');
+  return {
+    useBookDataStore: create(() => ({
+      getConfig: () => ({ booknotes: [{ id: 'pending', updatedAt: 2 }] }),
+    })),
+    useBookConfig: () => undefined,
+  };
+});
 vi.mock('@/store/customDictionaryStore', () => ({ useCustomDictionaryStore: () => true }));
 vi.mock('@/store/readerStore', () => ({ useReaderStore: () => true }));
 vi.mock('@/services/xray/xrayService', () => ({

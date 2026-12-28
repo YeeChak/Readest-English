@@ -18,11 +18,10 @@ vi.mock('@/store/bookDataStore', () => ({
     selector({ getBookData: () => null }),
 }));
 vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
-vi.mock('@/hooks/useTranslator', () => ({ useTranslator: () => ({ translate }) }));
-vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
-vi.mock('@/services/translators', () => ({
-  getTranslators: () => [{ name: 'bing', preservesMarkup: true }],
+vi.mock('@/hooks/useTranslator', () => ({
+  useTranslator: () => ({ translate, translator: { name: 'bing', preservesMarkup: true } }),
 }));
+vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
 
 afterEach(cleanup);
 

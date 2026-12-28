@@ -81,6 +81,7 @@ export const BACKUP_SETTINGS_BLACKLIST = [
   'lastSyncedAtNotes',
   'lastSyncedAtReplicas',
   'readwise.lastSyncedAt',
+  'readwise.noteCursors',
   'pagebound.lastSyncedAt',
   'notion.lastSyncedAt',
   'googleDrive.deviceId',
@@ -314,6 +315,14 @@ export function mergeRestoredSettings(
     });
   }
   const merged = deepMerge(base, source) as unknown as SystemSettings;
+  if (
+    merged.readwise &&
+    (merged.readwise.accessToken !== current.readwise?.accessToken ||
+      merged.readwise.baseUrl !== current.readwise?.baseUrl)
+  ) {
+    // Keep the existing legacy cutoff, never apply per-book progress from another account.
+    delete merged.readwise.noteCursors;
+  }
   if (current.bookshelves || backup.bookshelves)
     merged.bookshelves = mergeBookshelfStates(current.bookshelves, backup.bookshelves);
   discardRetiredSettings(merged);

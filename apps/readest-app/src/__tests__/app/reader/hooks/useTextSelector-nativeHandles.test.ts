@@ -253,6 +253,27 @@ describe.each(['touch', 'pen'])('Android %s word hold', (pointerType) => {
     return { result, setSelection, doc, sel, highlights };
   };
 
+  test('stops measuring the iframe once the pager owns the swipe', () => {
+    const { result, doc, highlights, sel } = start();
+    const measure = vi.spyOn(doc.defaultView!.frameElement!, 'getBoundingClientRect');
+    const move = (clientX: number) =>
+      result.current.handlePointerMove(doc, 0, {
+        pointerType,
+        buttons: 1,
+        clientX,
+        clientY: 10,
+      } as PointerEvent);
+    move(11);
+    expect(measure).toHaveBeenCalled();
+    measure.mockClear();
+    setLayeredTurnTouchClaimed('book-1', true);
+    for (let i = 0; i < 100; i++) move(30 + i);
+    expect(measure).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    expect(highlights.size).toBe(0);
+    expect(sel.isCollapsed).toBe(true);
+  });
+
   test('previews at 420 ms without stealing a native hold and supplies handles at release', async () => {
     const { result, setSelection, highlights, sel } = start();
     vi.advanceTimersByTime(419);

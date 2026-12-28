@@ -20,6 +20,17 @@ const html = (fragment: DocumentFragment | null) => {
 };
 
 describe('extractSourcePayload', () => {
+  it('omits nested scripts and styles from both translation payloads without editing the book', () => {
+    const source = el(
+      'Use <em>this</em><style>.note{color:red}</style><script type="application/json">{"hidden":true}</script> sentence.',
+    );
+    const original = source.innerHTML;
+    const payload = extractSourcePayload(source);
+    expect(payload.text).toBe('Use this sentence.');
+    expect(payload.html).toBe('Use <em>this</em> sentence.');
+    expect(source.innerHTML).toBe(original);
+  });
+
   it('reports plain text as having no markup', () => {
     const payload = extractSourcePayload(el('Veganism is growing.'));
     expect(payload.hasMarkup).toBe(false);

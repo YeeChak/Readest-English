@@ -1,35 +1,84 @@
 import { useFeatureEnabled, isFeatureEnabled } from '@/services/features/registry';
 import { useCallback, useEffect, useRef } from 'react';
+import { shallow } from 'zustand/vanilla/shallow';
 import type { Book } from '@/types/book';
+import type { OPDSCatalog } from '@/types/opds';
 import { useEnv } from '@/context/EnvContext';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import { AUTO_CHECK_INTERVAL_MS } from '@/services/opds/types';
+import { AUTO_CHECK_INTERVAL_MS, isSubscribedCatalog } from '@/services/opds/types';
 import { eventDispatcher } from '@/utils/event';
+
+// Reordering or renaming a catalog doesn't revoke its downloads.
+const sameSubscription = (old: OPDSCatalog, next: OPDSCatalog) =>
+  old.id === next.id &&
+  isSubscribedCatalog(next) &&
+  old.url === next.url &&
+  old.reincarnation === next.reincarnation &&
+  old.username === next.username &&
+  old.password === next.password &&
+  old.accessToken === next.accessToken &&
+  shallow(old.customHeaders, next.customHeaders) &&
+  old.allowSelfSignedCert === next.allowSelfSignedCert &&
+  old.redownloadUpdated === next.redownloadUpdated;
 
 export function useOPDSSubscriptions() {
   const enabled = useFeatureEnabled('opds');
   const _ = useTranslation();
   const { appService } = useEnv();
   const libraryLoaded = useLibraryStore((s) => s.libraryLoaded);
-  const isSyncingRef = useRef(false);
+  const trigger = useRef<((verbose: boolean) => Promise<void>) | null>(null);
+  const checkOPDSSubscriptions = useCallback(async (verbose = false) => {
+    await trigger.current?.(verbose);
+  }, []);
+  const subscribed = useSettingsStore(
+    (s) =>
+      enabled &&
+      libraryLoaded &&
+      !!appService &&
+      s.settings.opdsCatalogs?.some(isSubscribedCatalog),
+  );
 
-  const checkOPDSSubscriptions = useCallback(
-    async (verbose = false) => {
-      if (!isFeatureEnabled('opds') || !appService || !libraryLoaded) return;
-      if (isSyncingRef.current) return;
+  useEffect(() => {
+    if (!enabled || !libraryLoaded || !appService) return;
+    let stop: (() => void) | undefined;
+    let recheck = false;
 
-      const { settings } = useSettingsStore.getState();
-      const catalogs = settings.opdsCatalogs ?? [];
-      const hasAutoDownload = catalogs.some((c) => c.autoDownload && !c.disabled);
-      if (!hasAutoDownload) return;
+    const check = async (verbose: boolean): Promise<void> => {
+      if (trigger.current !== check || !isFeatureEnabled('opds')) return;
+      if (stop) {
+        // A new subscription can be enabled before an old native transfer settles.
+        // Coalesce explicit requests but never queue another periodic poll.
+        recheck ||= verbose;
+        return;
+      }
+      const catalogs = useSettingsStore
+        .getState()
+        .settings.opdsCatalogs?.filter(isSubscribedCatalog);
+      if (!catalogs?.length) return;
 
-      console.log(`[OPDS] checking subscriptions`);
+      const jobs = new Map(catalogs.map((c) => [c, new AbortController()]));
+      const current = () =>
+        trigger.current === check &&
+        isFeatureEnabled('opds') &&
+        catalogs.some((c) => !jobs.get(c)!.signal.aborted);
+      const unsubscribe = useSettingsStore.subscribe(({ settings }, previous) => {
+        if (settings.opdsCatalogs === previous.settings.opdsCatalogs) return;
+        const next = new Map(settings.opdsCatalogs?.map((c) => [c.id, c]));
+        for (const [original, controller] of jobs) {
+          const updated = next.get(original.id);
+          if (!updated || !sameSubscription(original, updated)) controller.abort();
+        }
+        if (!current()) unsubscribe();
+      });
+      stop = () => {
+        unsubscribe();
+        jobs.forEach((controller) => controller.abort());
+      };
       try {
-        isSyncingRef.current = true;
         const { syncSubscribedCatalogs } = await import('@/services/opds');
-        if (!isFeatureEnabled('opds')) return;
+        if (!current()) return;
         const librarySnapshot = [...useLibraryStore.getState().library];
         // importBook appends rows to the snapshot past this point.
         const snapshotSize = librarySnapshot.length;
@@ -79,7 +128,9 @@ export function useOPDSSubscriptions() {
           appService,
           librarySnapshot,
           persistImportedBooks,
+          (catalog) => jobs.get(catalog)!.signal,
         );
+        if (!current()) return;
 
         if (verbose && totalNewBooks > 0) {
           eventDispatcher.dispatch('toast', {
@@ -95,44 +146,40 @@ export function useOPDSSubscriptions() {
           });
         }
       } catch (error) {
-        console.error('OPDS subscription sync error:', error);
+        if (current()) console.error('OPDS subscription sync error:', error);
       } finally {
-        isSyncingRef.current = false;
-        // CatalogManager listens for this to refresh the per-catalog status
-        // (last-checked time, failed-entries count) without polling.
-        eventDispatcher.dispatch('opds-sync-complete');
+        unsubscribe();
+        stop = undefined;
+        if (current()) eventDispatcher.dispatch('opds-sync-complete');
+        if (recheck) {
+          recheck = false;
+          void check(true);
+        }
       }
-    },
-    [_, appService, libraryLoaded],
-  );
+    };
 
-  // Auto-trigger on startup after library is loaded
-  useEffect(() => {
-    if (!enabled || !libraryLoaded) return;
-    checkOPDSSubscriptions();
-  }, [enabled, libraryLoaded, checkOPDSSubscriptions]);
+    // CatalogManager owns the debounce when a subscription is enabled.
+    // Run immediately only on library load and feature activation.
+    trigger.current = check;
+    void check(false);
+    return () => {
+      trigger.current = null;
+      stop?.();
+    };
+  }, [enabled, libraryLoaded, appService, _]);
 
-  // Listen for explicit re-check requests (e.g. user enables auto-download
-  // on a catalog and we want to sync immediately rather than wait for the
-  // next app launch).
   useEffect(() => {
-    if (!enabled) return;
+    if (!subscribed) return;
     const handler = () => checkOPDSSubscriptions(true);
     eventDispatcher.on('check-opds-subscriptions', handler);
-    return () => eventDispatcher.off('check-opds-subscriptions', handler);
-  }, [enabled, checkOPDSSubscriptions]);
-
-  // Periodic background check. Silent (no toasts) so it doesn't surprise the
-  // user with notifications every 5 minutes; new books just appear in the
-  // library when they finish downloading. The function is a no-op when no
-  // catalogs have autoDownload enabled, so the timer is cheap.
-  useEffect(() => {
-    if (!enabled || !libraryLoaded) return;
     const intervalId = setInterval(() => {
-      checkOPDSSubscriptions(false);
+      void checkOPDSSubscriptions();
     }, AUTO_CHECK_INTERVAL_MS);
-    return () => clearInterval(intervalId);
-  }, [enabled, libraryLoaded, checkOPDSSubscriptions]);
+    return () => {
+      clearInterval(intervalId);
+      eventDispatcher.off('check-opds-subscriptions', handler);
+    };
+  }, [subscribed, checkOPDSSubscriptions]);
 
   return { checkOPDSSubscriptions };
 }

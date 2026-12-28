@@ -41,6 +41,10 @@ Web 开发入口为 `http://localhost:3000`。`.env.web` 选择 Web 服务端输
 
 ## 2. 验证
 
+日常开发在仓库根目录执行 `corepack pnpm test:changed`。也可以在后面加 `HEAD~1`，覆盖上一次提交。静态文件读取、原生回调和动态路径可能超出依赖图的范围，改动这些路径时单独指定对应测试。发布前用 `corepack pnpm test:full` 执行全量单测。只改文档时，推送前仍检查格式、类型和 lint。
+
+桌面和 Android 共用 `build-tauri` 生成的静态目录。构建会校验阅读页、书库、授权回调和脚本是否齐全。Web 的 `/reader/[ids]` 和 DeepL 接口仍由 `build-web` 提供。两个构建共用 `.next`，请依次执行。
+
 ```bash
 corepack pnpm exec biome lint apps/readest-app/src
 corepack pnpm exec biome check apps/readest-app/bench apps/readest-app/src/__tests__/services/{ai-unified,english-learning,local-first-sync,ai-sync-ux,learning-ux,perf-and-motion,tts-custom,feature-registry,open-source-audit,read-frog-interop}
@@ -116,6 +120,8 @@ APPIMAGE_EXTRACT_AND_RUN=1 readest_app exec tauri build --target x86_64-unknown-
 
 ### Android ARM64 APK
 
+Windows 已有本地签名环境时，日常验证可用 `./scripts/build-android-fast.ps1 -OutputDirectory target/reader-qa-local`，把测试包与 `target/android-release` 分开。改动前端后必须重新嵌入 Rust 库。只有前端和 Rust 均未改动时才使用 `-SkipRust`。公开发布用 `-Profile release`。
+
 安装 JDK 17、Android SDK Command-line Tools，设置 `JAVA_HOME`、`ANDROID_HOME` 并将 `sdkmanager` 加入 PATH。接受 SDK 协议。在全新构建副本中生成缺失的 Gradle 文件，保留仓库定制的 Manifest、Kotlin 和签名配置。
 
 ```bash
@@ -138,11 +144,11 @@ rustup target add aarch64-linux-android
 已有 Gradle wrapper 的工作区只需 `readest_app exec tauri android build -t aarch64 --apk`。在 `apps/readest-app/src-tauri/gen/android/app/build/outputs/apk/` 下查找 release APK。没有签名配置时按未签名包处理。签名构建前在 `apps/readest-app/src-tauri/gen/android/keystore.properties` 私下填写 `keyAlias`、`password` 和指向密钥库绝对路径的 `storeFile`。不要提交凭据。开发调试可用 `readest_app exec tauri android dev`。
 
 > **Windows 本地快速构建 Android ARM64 APK（推荐脚本）**：
-> 仓库已提供 [`scripts/build-android-fast.ps1`](../scripts/build-android-fast.ps1)，使用 Cargo `[profile.android-fast]`（`codegen-units = 16` + `incremental = true`）并自动完成前端构建、Rust 增量编译、绕过 Windows symlink 复制 `.so`、Gradle 打包（跳过慢速 `lintVitalAnalyze`）、`zipalign`、`apksigner` 与可选 `adb install -r`：
+> 仓库已提供 [`scripts/build-android-fast.ps1`](../scripts/build-android-fast.ps1)，使用 Cargo `[profile.android-fast]`（`codegen-units = 16` + `incremental = true`）并自动完成前端构建、Rust 增量编译、绕过 Windows symlink 复制 `.so`、Gradle 打包（仅在 `android-fast` 下跳过 `:app:lintVitalArm64Release` 及其依赖的插件分析）、`zipalign`、`apksigner` 与可选 `adb install -r`：
 > ```powershell
 > # 设置 ANDROID_HOME。签名文件用 $env:USERPROFILE\.android\readest-local.jks，别名 readest。
 > # 用本地环境变量 READEST_KEYSTORE_PASSWORD 提供自己的签名口令。只连接一台设备时可省略 -Device 参数。
-> # 构建并安装到连接的设备
+> # 日常增量构建并安装到已连接设备。清空 Cargo 中间产物后需重新编译依赖。
 > .\scripts\build-android-fast.ps1 -Install -Device $env:ANDROID_SERIAL
 >
 > # 仅修改 Android Kotlin 代码的极速重装（约 5–45 秒）
@@ -179,13 +185,17 @@ readest_app exec tauri ios build --target aarch64
 
 ## 5. Web 和 Docker
 
+本地只检查在线页面和接口时用 `readest_app build-web`。需要离线 PWA 时，给同一命令加 `--webpack`。默认的 Turbopack 构建也能打开 `/offline`，但不会生成接管离线请求的 Service Worker。Dockerfile 已选择 webpack。
+
 ```bash
-readest_app build-web
+readest_app build-web --webpack
 readest_app start-web
 # 或在仓库根目录使用现有多阶段 Dockerfile
 docker build -t readest-english:local .
 docker run --rm -p 127.0.0.1:3000:3000 readest-english:local
 ```
+
+用浏览器访问本地服务，确认 `/sw.js` 返回 JavaScript，Service Worker 已接管当前页面。联网打开书库和一本书，再断网刷新阅读页。构建时部分较大的 Wasm 文件不会预缓存，若阅读需要这些资源，还应检查首次使用后的离线行为。切换到原生构建时，先结束 Web 测试并确认 `public` 中没有本次生成的 `sw.js` 和 `swe-worker-*.js`，避免它们被复制进原生包。
 
 两种服务分开运行。`build-web` 默认生成 Next.js 服务端构建，Docker 使用 standalone。原生静态导出在 `apps/readest-app/out`，不能代替依赖服务端路由的 Web 部署。对外访问时配置 HTTPS 反向代理、上传大小和超时。固定站点域名以保留浏览器存储来源。重建容器前确认浏览器内未同步的数据已有备份。用两台设备实际测试导入、刷新、离线重开与同步。
 

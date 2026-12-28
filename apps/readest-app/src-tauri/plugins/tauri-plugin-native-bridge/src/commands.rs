@@ -471,7 +471,7 @@ pub(crate) async fn paper_curl<R: Runtime>(
 ) -> Result<serde_json::Value> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        app.native_bridge().paper_curl(payload)
+        app.native_bridge().paper_curl(payload).await
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {

@@ -11,8 +11,7 @@
 // manifest updates and once more at session close.
 
 import { isTauriAppPlatform } from '@/services/environment';
-import type { BookDataListings } from '@/services/sync/bookData/engine';
-import type { BookDataDestination } from '@/services/sync/bookData/types';
+import type { createBookDataSession } from '@/services/sync/bookData/engine';
 import type { DatabaseService } from '@/types/database';
 import type { AppService } from '@/types/system';
 import type { TTSCacheEntry, TTSCacheStore } from './cache';
@@ -27,14 +26,6 @@ const DOWNLOADS_MARKER = 'downloads.json';
 
 // The sync round in flight per book, shared by every store of that book.
 const syncRounds = new Map<string, Promise<void>>();
-// What a book's rounds share between opens: the destinations, so a folder is
-// prepared once, and their listings, so a push round lists nothing new. An
-// open starts a new session; a download's push rounds (one per finished
-// section) reuse it.
-const syncSessions = new Map<
-  string,
-  { destinations: Map<string, BookDataDestination>; listings: BookDataListings }
->();
 
 export interface TTSCacheConfig {
   enabled: boolean;
@@ -168,6 +159,7 @@ export class BookTTSCacheStore implements TTSCacheStore {
   #opening: Promise<{ db: DatabaseService; store: SqliteTTSCacheStore } | null> | null = null;
   #closing: Promise<void> | null = null;
   #compactTimer: ReturnType<typeof setTimeout> | null = null;
+  #syncSession?: ReturnType<typeof createBookDataSession>;
   readonly #importListeners = new Set<(keys: string[]) => void>();
 
   constructor(appService: AppService, getBookHash: () => string | null, budgetBytes: number) {
@@ -400,32 +392,30 @@ export class BookTTSCacheStore implements TTSCacheStore {
   // see a pack missing and upload it twice, through the same Cache file.
   #syncPacks(bookHash: string, store: SqliteTTSCacheStore, direction: 'push' | 'both'): void {
     const round = async () => {
+      const { getBookDataDestinations } = await import('@/services/sync/bookData/destinationsFor');
+      const current = await getBookDataDestinations(this.#appService, bookHash);
+      if (!current.length) {
+        this.#syncSession = undefined;
+        return;
+      }
+
       const [
-        { getBookDataDestinations },
-        { pullBookData, pushBookData },
+        { createBookDataSession, pullBookData, pushBookData },
         { createTTSBookDataKind },
         { useBookDataStore },
         { useLibraryStore },
         { useSettingsStore },
       ] = await Promise.all([
-        import('@/services/sync/bookData/destinationsFor'),
         import('@/services/sync/bookData/engine'),
         import('@/services/sync/bookData/ttsKind'),
         import('@/store/bookDataStore'),
         import('@/store/libraryStore'),
         import('@/store/settingsStore'),
       ]);
-      const current = await getBookDataDestinations(this.#appService, bookHash);
-      let session = syncSessions.get(bookHash);
-      if (direction === 'both' || !session) {
-        session = { destinations: new Map(), listings: new Map() };
-        syncSessions.set(bookHash, session);
-      }
-      const { destinations: kept, listings } = session;
-      const destinations = current.map((dest) => {
-        if (!kept.has(dest.id)) kept.set(dest.id, dest);
-        return kept.get(dest.id)!;
-      });
+      // Retain listings only for the active cache, never every book opened.
+      if (direction === 'both' || !this.#syncSession) this.#syncSession = createBookDataSession();
+      const { select, listings } = this.#syncSession;
+      const destinations = select(current);
       if (!destinations.length) return;
       const packsDir = isTauriAppPlatform()
         ? await this.#appService.resolveFilePath(`tts-cache/${bookHash}/packs`, 'Cache')
@@ -460,7 +450,7 @@ export class BookTTSCacheStore implements TTSCacheStore {
       if (!latest) return;
       const next = { ...latest.ttsPacks };
       for (const dest of destinations) {
-        if (!listings.has(dest.id)) continue;
+        if (dest.isCurrent?.() === false || !listings.has(dest.id)) continue;
         const files = listings.get(dest.id) ?? new Set<string>();
         const units = new Set<string>();
         for (const file of files) {

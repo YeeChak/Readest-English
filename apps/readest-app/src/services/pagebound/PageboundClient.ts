@@ -75,8 +75,18 @@ const errorMessage = (data: Record<string, unknown> | null, fallback: string) =>
   return fallback;
 };
 
-const exchangeIdToken = async (idToken: string): Promise<string> => {
-  const res = await tauriFetch(`${API_URL}/auth/firebase_auth`, {
+// A cancelled native request can still deliver its response. Check both
+// sides of the bridge so no later operation (in particular a write) starts.
+const fetchPagebound = async (url: string, init: RequestInit) => {
+  init.signal?.throwIfAborted();
+  const response = await tauriFetch(url, init);
+  init.signal?.throwIfAborted();
+  return response;
+};
+
+const exchangeIdToken = async (idToken: string, signal?: AbortSignal): Promise<string> => {
+  const res = await fetchPagebound(`${API_URL}/auth/firebase_auth`, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id_token: idToken }),
@@ -110,13 +120,15 @@ export class PageboundClient {
   constructor(
     session: PageboundSession,
     onSessionChange: (session: PageboundSession) => void | Promise<void>,
+    private readonly signal?: AbortSignal,
   ) {
     this.session = { ...session };
     this.onSessionChange = onSessionChange;
   }
 
   private async renewSession() {
-    const res = await tauriFetch(REFRESH_URL, {
+    const res = await fetchPagebound(REFRESH_URL, {
+      signal: this.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(this.session.refreshToken)}`,
@@ -127,13 +139,15 @@ export class PageboundClient {
     }
     this.session = {
       refreshToken: String(data['refresh_token'] ?? this.session.refreshToken),
-      apiToken: await exchangeIdToken(data['id_token']),
+      apiToken: await exchangeIdToken(data['id_token'], this.signal),
     };
+    this.signal?.throwIfAborted();
     await this.onSessionChange(this.session);
   }
 
   private fetchApi(path: string, method = 'GET', body?: unknown) {
-    return tauriFetch(`${API_URL}${path}`, {
+    return fetchPagebound(`${API_URL}${path}`, {
+      signal: this.signal,
       method,
       headers: {
         'Content-Type': 'application/json',
@@ -162,6 +176,7 @@ export class PageboundClient {
   private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const res = await this.fetchApi(path, method, body);
     const data = await readJson(res);
+    this.signal?.throwIfAborted();
     if (!res.ok) {
       throw new Error(errorMessage(data, `Pagebound API error (HTTP ${res.status})`));
     }
@@ -180,12 +195,14 @@ export class PageboundClient {
       // Without it, study guides and companions outrank the book itself.
       sort_by: 'rating_count:desc',
     });
-    const res = await tauriFetch(`${TYPESENSE_URL}?${params}`, {
+    const res = await fetchPagebound(`${TYPESENSE_URL}?${params}`, {
+      signal: this.signal,
       headers: { 'X-TYPESENSE-API-KEY': TYPESENSE_API_KEY },
     });
     const data = (await readJson(res)) as {
       hits?: Array<{ document: Record<string, string | undefined> }>;
     } | null;
+    this.signal?.throwIfAborted();
     if (!res.ok || !data?.hits) throw new Error(`Pagebound search failed (HTTP ${res.status})`);
     return data.hits.map(({ document: doc }) => ({
       bookId: Number(doc['id']),

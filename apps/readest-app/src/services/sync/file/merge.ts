@@ -4,7 +4,7 @@ import { resolveReferencePageCount } from '@/utils/progress';
 import { pickNewerUserStylesheets } from '@/utils/userStylesheets';
 import { bookGroupDiffers, pickFresherGroup } from '@/utils/book';
 import { incomingNoteWins } from '@/utils/booknoteStamp';
-import { RemoteBookConfig } from './wire';
+import type { BookSyncSelection, RemoteBookConfig } from './wire';
 
 /**
  * Declarative merge policies for the file-sync engine. Each function is
@@ -54,6 +54,7 @@ export const configChanged = (local: BookConfig, merged: BookConfig) => {
   const notes = merged.booknotes ?? [];
   if (merged.location !== local.location) return true;
   if (merged.progress?.[0] !== local.progress?.[0]) return true;
+  if (merged.booknotes === local.booknotes) return false;
   const known = new Set((local.booknotes ?? []).map(noteStamp));
   return notes.length !== known.size || notes.some((note) => !known.has(noteStamp(note)));
 };
@@ -73,20 +74,28 @@ export const configChanged = (local: BookConfig, merged: BookConfig) => {
 export const mergeBookConfig = (
   local: BookConfig,
   remote: RemoteBookConfig,
+  selection: BookSyncSelection = {},
 ): { config: BookConfig; notes: BookNote[] } => {
   const remoteConfigUpdated = remote.config.updatedAt ?? remote.updatedAt;
   const localConfigUpdated = local.updatedAt ?? 0;
-  const filteredRemote = Object.fromEntries(
-    Object.entries(remote.config).filter(
-      ([key, v]) => key !== 'viewSettings' && v !== null && v !== undefined,
-    ),
-  ) as Partial<BookConfig>;
+  // Skip the entire disabled group, including its clock. A notes-only
+  // backend must not win a later progress merge on another connection.
+  const filteredRemote =
+    selection.syncProgress === false
+      ? {}
+      : (Object.fromEntries(
+          Object.entries(remote.config).filter(
+            ([key, v]) =>
+              key !== 'viewSettings' && key !== 'booknotes' && v !== null && v !== undefined,
+          ),
+        ) as Partial<BookConfig>);
   const merged: BookConfig =
     remoteConfigUpdated >= localConfigUpdated
-      ? ({ ...local, ...filteredRemote } as BookConfig)
-      : ({ ...filteredRemote, ...local } as BookConfig);
-  const notes = mergeNotes(local.booknotes ?? [], remote.booknotes ?? []);
-  merged.booknotes = notes;
+      ? { ...local, ...filteredRemote }
+      : { ...filteredRemote, ...local };
+  if (selection.syncNotes !== false)
+    merged.booknotes = mergeNotes(local.booknotes ?? [], remote.booknotes ?? []);
+  const notes = merged.booknotes ?? [];
   // A union, whichever side won the scalars: recording audio never bumps
   // updatedAt, so the winner may lack the other side's packs.
   const ttsPacks = mergeTTSPacks(local.ttsPacks, remote.ttsPacks);

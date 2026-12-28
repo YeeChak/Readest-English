@@ -211,9 +211,19 @@ describe('useTTSDownloads', () => {
     );
 
     const { result } = renderHook(() => useTTSDownloads('bookhash', getController, true, true));
-    await waitFor(() => expect(controller.getSectionCacheStatuses).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(controller.getSectionCacheStatuses).toHaveBeenCalledTimes(1));
+    expect(controller.getCacheBytes).toHaveBeenCalledOnce();
     await waitFor(() => expect(result.current.chapters).toHaveLength(1));
     expect(result.current.statusOf(result.current.chapters[0]!)).toBe('none');
+
+    const snapshot = result.current;
+    act(() => {
+      useTTSDownloadStore.getState().enqueue(snapshot.chapters[0]!, 'otherbook');
+    });
+    expect(result.current).toBe(snapshot);
+    act(() => useTTSDownloadStore.getState().updateProgress('bookhash:section-0', 1, 3));
+    expect(result.current.items[0]?.done).toBe(1);
+    expect(controller.getSectionCacheStatuses).toHaveBeenCalledOnce();
 
     statuses = new Map([[0, { total: 1, recorded: 1, packed: true, pinned: true, active: false }]]);
     act(() => useTTSDownloadStore.getState().removeItem('bookhash:section-0'));
@@ -221,6 +231,21 @@ describe('useTTSDownloads', () => {
     await waitFor(() =>
       expect(result.current.statusOf(result.current.chapters[0]!)).toBe('complete'),
     );
+  });
+
+  test('ignores the old cache when a sheet closes and the book changes', async () => {
+    const old = makeController(() => new Map());
+    const next = makeController(() => new Map());
+    let finish!: (size: number) => void;
+    vi.mocked(old.getCacheBytes).mockImplementation(() => new Promise((r) => (finish = r)));
+    const { result, rerender } = renderHook(
+      ({ key, ctrl, open }) => useTTSDownloads(key, () => ctrl, open, true),
+      { initialProps: { key: 'old', ctrl: old, open: true } },
+    );
+    rerender({ key: 'new', ctrl: next, open: false });
+    await act(async () => finish(42));
+    expect(result.current.cacheBytes).toBe(0);
+    expect(next.getCacheBytes).not.toHaveBeenCalled();
   });
 
   test('ignores an older cache refresh that resolves after a newer one', async () => {

@@ -100,7 +100,121 @@ describe('OPDS auto-download orchestrator', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(loadSubscriptionState).mockReset();
+    vi.mocked(saveSubscriptionState).mockReset().mockResolvedValue(undefined);
+    vi.mocked(downloadFile).mockReset().mockResolvedValue({ 'content-disposition': '' });
+    vi.mocked(findBookByOPDSSources).mockReset().mockResolvedValue(null);
+    vi.mocked(checkFeedForNewItems).mockReset().mockResolvedValue([]);
     appService = createMockAppService();
+  });
+
+  const feed = {
+    id: 'cat-1',
+    name: 'Shelf',
+    url: 'https://shelf.example.com/opds',
+    autoDownload: true,
+  };
+
+  it('stops before acquisition if discovery returns after cancellation', async () => {
+    const stop = new AbortController();
+    vi.mocked(checkFeedForNewItems).mockImplementationOnce(async () => {
+      stop.abort();
+      return [
+        {
+          entryId: 'x',
+          title: 'X',
+          acquisitionHref: 'a.epub',
+          baseURL: feed.url,
+          mimeType: 'application/epub+zip',
+        },
+      ];
+    });
+    const result = await syncSubscribedCatalogs(
+      [feed],
+      appService,
+      [],
+      undefined,
+      () => stop.signal,
+    );
+    expect(result.errors).toEqual([]);
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(saveSubscriptionState).not.toHaveBeenCalled();
+  });
+
+  const retryState = (count: number): OPDSSubscriptionState => ({
+    catalogId: feed.id,
+    lastCheckedAt: 10,
+    knownEntryIds: [],
+    failedEntries: Array.from({ length: count }, (_, i) => ({
+      entryId: String(i),
+      href: 'file' + i + '.epub',
+      title: 'Book ' + i,
+      attempts: 1,
+      lastAttemptAt: 10,
+    })),
+  });
+
+  it('can resume the unattempted retries from the first checkpoint even when the feed is empty', async () => {
+    const original = retryState(PERSIST_BATCH_SIZE * 2 + 3);
+    vi.mocked(loadSubscriptionState).mockResolvedValueOnce(structuredClone(original));
+    vi.mocked(checkFeedForNewItems).mockResolvedValue([]);
+    const checkpoints: OPDSSubscriptionState[] = [];
+    vi.mocked(saveSubscriptionState).mockImplementation(async (_app, state) => {
+      checkpoints.push(structuredClone(state));
+    });
+    vi.mocked(downloadFile).mockResolvedValue({});
+    await syncSubscribedCatalogs([feed], appService, []);
+    const first = checkpoints[0]!;
+    expect(first.failedEntries).toEqual(original.failedEntries.slice(PERSIST_BATCH_SIZE));
+    vi.mocked(loadSubscriptionState).mockResolvedValueOnce(first);
+    const resumed = await syncSubscribedCatalogs([feed], appService, []);
+    expect(resumed.totalNewBooks).toBe(PERSIST_BATCH_SIZE + 3);
+    expect(checkpoints.at(-1)?.failedEntries).toEqual([]);
+  });
+
+  it('stops queued downloads and keeps canceled entries eligible without spending a retry', async () => {
+    const controller = new AbortController();
+    const initial = retryState(PERSIST_BATCH_SIZE + 4);
+    vi.mocked(loadSubscriptionState).mockResolvedValueOnce(structuredClone(initial));
+    vi.mocked(checkFeedForNewItems).mockResolvedValueOnce([]);
+    vi.mocked(downloadFile).mockImplementationOnce(async () => {
+      controller.abort();
+      return {};
+    });
+    const result = await syncSubscribedCatalogs(
+      [feed],
+      appService,
+      [],
+      undefined,
+      () => controller.signal,
+    );
+    expect(result.errors).toEqual([]);
+    expect(vi.mocked(downloadFile).mock.calls.length).toBeLessThanOrEqual(3);
+    expect(appService.importBook).not.toHaveBeenCalled();
+    expect(saveSubscriptionState).not.toHaveBeenCalled();
+  });
+
+  it('checkpoints a batch already imported before honoring cancellation', async () => {
+    const controller = new AbortController();
+    const initial = retryState(PERSIST_BATCH_SIZE + 3);
+    vi.mocked(loadSubscriptionState).mockResolvedValueOnce(structuredClone(initial));
+    vi.mocked(checkFeedForNewItems).mockResolvedValueOnce([]);
+    vi.mocked(downloadFile).mockResolvedValue({});
+    const save = vi.fn(async () => controller.abort());
+    const result = await syncSubscribedCatalogs(
+      [feed],
+      appService,
+      [],
+      save,
+      () => controller.signal,
+    );
+    expect(result.totalNewBooks).toBe(PERSIST_BATCH_SIZE);
+    expect(save).toHaveBeenCalledOnce();
+    expect(saveSubscriptionState).toHaveBeenCalledOnce();
+    const saved = vi.mocked(saveSubscriptionState).mock.calls[0]![1];
+    expect(saved.knownEntryIds).toHaveLength(PERSIST_BATCH_SIZE);
+    expect(saved.failedEntries).toEqual(initial.failedEntries.slice(PERSIST_BATCH_SIZE));
+    expect(saved.lastCheckedAt).toBe(10);
   });
 
   it('skips catalogs without autoDownload enabled', async () => {
@@ -625,23 +739,10 @@ describe('OPDS auto-download orchestrator', () => {
     expect(saved.failedEntries).toHaveLength(0);
   });
 
-  // The module-level loadSubscriptionState mock resolves one SHARED state
-  // object that earlier tests' runs mutate (knownEntryIds grows across
-  // tests); these tests need a pristine state per call.
-  const freshStatePerLoad = () => {
-    vi.mocked(loadSubscriptionState).mockImplementation(async (_appService, catalogId) => ({
-      catalogId,
-      lastCheckedAt: 0,
-      knownEntryIds: [],
-      failedEntries: [],
-    }));
-  };
-
   it('persists imported books before recording their entries as known (#5658)', async () => {
     // Once an entry lands in knownEntryIds it is never downloaded again, so
     // the library rows must be on disk first — a kill between the two writes
     // must lose at most the "already known" marker, never the books.
-    freshStatePerLoad();
     const catalogs: OPDSCatalog[] = [
       { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
     ];
@@ -672,7 +773,6 @@ describe('OPDS auto-download orchestrator', () => {
   });
 
   it('does not record entries as known when persisting the library fails', async () => {
-    freshStatePerLoad();
     const catalogs: OPDSCatalog[] = [
       { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
     ];
@@ -707,7 +807,6 @@ describe('OPDS auto-download orchestrator', () => {
   // end, every completed import is discarded and the next run restarts from
   // zero, so the sync can never converge no matter how often it is retried.
   it('persists progress incrementally during a large sync', async () => {
-    freshStatePerLoad();
     const TOTAL = PERSIST_BATCH_SIZE * 3;
     const catalogs: OPDSCatalog[] = [
       { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
@@ -748,7 +847,6 @@ describe('OPDS auto-download orchestrator', () => {
     // sync rediscovers them. Dropping those books with the exception would
     // mean they are never queued for cloud upload — they are already on disk,
     // so they have to reach the caller even though the catalog run failed.
-    freshStatePerLoad();
     const catalogs: OPDSCatalog[] = [
       { id: 'cat-1', name: 'Shelf', url: 'https://shelf.example.com/opds', autoDownload: true },
     ];
@@ -774,13 +872,7 @@ describe('OPDS auto-download orchestrator', () => {
   });
 
   it('keeps counting retry attempts for an entry in a later persist batch', async () => {
-    // Retry items are appended after the freshly-discovered ones, so on a
-    // large catalog they land past the first batch boundary. The attempt
-    // counter must still come from the state as it was loaded: reading
-    // `state.failedEntries` again after batch 1 has reassigned it would see
-    // an array that no longer holds the retry-eligible originals, reset the
-    // count to 1, and retry the entry forever instead of giving up at
-    // MAX_RETRY_ATTEMPTS.
+    // A checkpoint must retain the attempt count of retries in later batches.
     vi.mocked(loadSubscriptionState).mockImplementation(async (_appService, catalogId) => ({
       catalogId,
       lastCheckedAt: 0,

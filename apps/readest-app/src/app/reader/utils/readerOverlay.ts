@@ -53,6 +53,24 @@ export const getReadingSurfaceModal = (bookKey: string) => {
   return Array.from(surfaces).find((surface) => surface.dataset['bookKey'] === bookKey) ?? null;
 };
 
+// A detached subtree may have lost its .fixed.inset-0 ancestor. Check for
+// potential overlay roots, then let subscribers evaluate the live document.
+const OVERLAY_CANDIDATES =
+  'dialog,[role],[aria-haspopup],[data-capture-blocking-overlay],[data-capture-invalidating-overlay]';
+
+function mayContainOverlay(nodes: NodeList) {
+  for (const node of nodes) {
+    if (node.nodeType !== Node.ELEMENT_NODE) continue;
+    const element = node as Element;
+    if (
+      element.matches(OVERLAY_CANDIDATES) ||
+      (element.childElementCount && element.querySelector(OVERLAY_CANDIDATES))
+    )
+      return true;
+  }
+  return false;
+}
+
 const listeners = new Set<() => void>();
 let observer: MutationObserver | null = null;
 
@@ -65,17 +83,29 @@ export const subscribeReaderOverlays = (listener: () => void) => {
     typeof document !== 'undefined' &&
     document.body
   ) {
-    observer = new MutationObserver(() => {
-      for (const notify of listeners) notify();
+    observer = new MutationObserver((records) => {
+      // Page numbers, clocks and progress labels frequently replace children.
+      // Skip the document-wide scans for all panes when no overlay can change.
+      const relevant = records.some(
+        (record) =>
+          record.type === 'attributes' ||
+          mayContainOverlay(record.addedNodes) ||
+          mayContainOverlay(record.removedNodes),
+      );
+      if (relevant) for (const notify of listeners) notify();
     });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      // Static role/class semantics are observed through mount/unmount. Watch
-      // only state attributes so ordinary React class updates don't rescan.
+      // Modal classes are static on mounted controls. Keep routine class
+      // churn out of the observer, but follow in-place ARIA changes.
       attributeFilter: [
         'open',
+        'role',
+        'aria-modal',
+        'aria-haspopup',
+        'data-reading-surface',
         'aria-expanded',
         'aria-hidden',
         'data-state',

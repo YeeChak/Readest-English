@@ -575,6 +575,10 @@ export abstract class BaseAppService implements AppService {
     return BookSvc.resolveNativeBookFilePath(this.fs, this.resolveFilePath.bind(this), book);
   }
 
+  async loadStoredBookConfig(book: Book, settings: SystemSettings): Promise<BookConfig | null> {
+    return BookSvc.loadStoredBookConfig(this.fs, book, settings);
+  }
+
   async loadBookConfig(book: Book, settings: SystemSettings): Promise<BookConfig> {
     return BookSvc.loadBookConfig(this.fs, book, settings);
   }

@@ -5,8 +5,8 @@
  * when the provider actually needs one.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import type { TranslationProvider } from '@/services/translators/types';
 import { useAIUnifiedStore as ai, getUnifiedAIService } from '@/services/ai/unified';
 import { AIRequestError, missingPrimary } from '@/services/ai/unified/providerError';
@@ -76,10 +76,7 @@ vi.mock('@/store/settingsStore', () => ({
 vi.mock('@/hooks/useTranslator', () => ({
   useTranslator: ({ provider, targetLang }: { provider: string; targetLang: string }) => {
     mockTranslatorTarget(targetLang);
-    const selected = mockTranslators.find((t) => t.name === provider);
-    const [translator, setTranslator] = useState(selected);
-    // The hook resolves unknown names (including unified-ai) to a built-in after mount.
-    useEffect(() => setTranslator(selected ?? mockTranslators[0]), [selected]);
+    const translator = mockTranslators.find((t) => t.name === provider) ?? mockTranslators[0];
     return { translate: mockTranslate, translator, translators: mockTranslators, loading: false };
   },
 }));
@@ -370,13 +367,16 @@ describe('TranslatorPopup provider list', () => {
       .spyOn(getUnifiedAIService(), 'analyzeComplexSentence')
       .mockImplementation(() => new Promise(() => {}));
     await renderPopup(initialTab);
-    expect(analyze).toHaveBeenCalledTimes(initialTab === 'syntax' ? 1 : 0);
+    if (initialTab === 'syntax') await waitFor(() => expect(analyze).toHaveBeenCalledOnce());
+    else expect(analyze).not.toHaveBeenCalled();
     expect(translate).toHaveBeenCalledTimes(initialTab === 'translate' ? 1 : 0);
     expect(mockTranslate).not.toHaveBeenCalled();
     if (initialTab === 'syntax') fireEvent.click(screen.getByTestId('translate-tab'));
     expect(await screen.findByText('AI 译文')).toBeTruthy();
     fireEvent.click(screen.getByTestId('syntax-tab'));
     expect(screen.queryByText('AI 译文')).toBeNull();
+    // The syntax panel loads on demand, even when this test runs first.
+    await waitFor(() => expect(analyze.mock.calls.at(-1)?.[0].signal?.aborted).toBe(false));
     fireEvent.click(screen.getByTestId('translate-tab'));
     expect(analyze.mock.calls.at(-1)![0].signal?.aborted).toBe(true);
     expect(screen.getByText('AI 译文')).toBeTruthy();
@@ -410,6 +410,18 @@ describe('TranslatorPopup provider list', () => {
     expect(panel.hidden).toBe(false);
     expect(screen.getByTestId('syntax-analysis').scrollTop).toBe(125);
     expect(analyze).toHaveBeenCalledOnce();
+  });
+
+  it('cancels an ordinary provider on tab switch and retries only when requested again', async () => {
+    mockTranslate.mockImplementationOnce(() => new Promise(() => {}));
+    await renderPopup();
+    const signal = mockTranslate.mock.calls[0]![1].signal;
+    expect(signal.aborted).toBe(false);
+    fireEvent.click(screen.getByTestId('syntax-tab'));
+    expect(signal.aborted).toBe(true);
+    fireEvent.click(screen.getByTestId('translate-tab'));
+    expect(await screen.findByText('译文')).toBeTruthy();
+    expect(mockTranslate).toHaveBeenCalledTimes(2);
   });
 
   it('discards an interrupted translation and fetches again on tab return', async () => {

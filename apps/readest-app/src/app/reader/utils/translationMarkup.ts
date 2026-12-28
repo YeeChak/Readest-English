@@ -26,7 +26,7 @@ const PRESERVABLE_ATTRS = ['class', 'href', 'lang', 'dir'] as const;
  * a11y skip links, and WordLens ruby glosses. It must never be fed to the
  * translator (a gloss would come back translated as if it were prose).
  */
-const INJECTED_SELECTOR = '.translation-target, [cfi-inert]';
+const EXCLUDED_SELECTOR = '.translation-target, [cfi-inert], script, style, link, rt, rp';
 const GLOSS_SELECTOR = 'ruby.wl-gloss, .wl-gloss';
 
 export interface SourcePayload {
@@ -49,10 +49,10 @@ const attrKey = (tag: string, name: string, value: string) =>
  */
 const cleanClone = (el: HTMLElement): HTMLElement => {
   const clone = el.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(INJECTED_SELECTOR).forEach((node) => node.remove());
   // Ruby readings (furigana) are a pronunciation aid, not text to translate:
   // send only the base text, for the book's own ruby and WordLens glosses alike.
-  clone.querySelectorAll('rt, rp').forEach((node) => node.remove());
+  // Embedded scripts and styles can also appear inside the selected paragraph.
+  clone.querySelectorAll(EXCLUDED_SELECTOR).forEach((node) => node.remove());
   // A gloss wraps real book text: keep the base text.
   clone.querySelectorAll(GLOSS_SELECTOR).forEach((gloss) => {
     gloss.replaceWith(...Array.from(gloss.childNodes));

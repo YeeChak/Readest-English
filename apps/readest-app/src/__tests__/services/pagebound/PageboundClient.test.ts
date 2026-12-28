@@ -97,6 +97,53 @@ describe('PageboundClient', () => {
     fetchMock.mockReset();
   });
 
+  test.each([
+    'session',
+    'refresh',
+    'search',
+    'book',
+    'progress',
+  ])('cancels during %s even if the transport returns a late response', async (stage) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const renewed = vi.fn();
+    const client = new PageboundClient({ refreshToken: 'r', apiToken: 'a' }, renewed, signal);
+    const steps: string[] = [];
+    const step = (name: string, value: object, status = 200) => {
+      steps.push(name);
+      if (name === stage) controller.abort();
+      return json(value, status);
+    };
+    route(
+      on('GET', '/auth/get_authed_user', () =>
+        step('session', {}, stage === 'refresh' ? 401 : 200),
+      ),
+      on('POST', 'securetoken', () => step('refresh', { id_token: 'new' })),
+      on('GET', 'typesense.net', () => step('search', { hits: [] })),
+      on('GET', '/books/', () => step('book', { book: remoteBook, user_book: currentUserBook })),
+      on('POST', '/reading_updates', () => step('progress', {})),
+    );
+    const config = cfg({ progress: [1, 2], pagebound: stage === 'search' ? undefined : LINK });
+    await expect(client.pushProgress(book, config, { broadcast: false })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fetchMock.mock.calls.every(([, init]) => init?.signal === signal)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(steps.indexOf(stage) + 1);
+    expect(renewed).not.toHaveBeenCalled();
+  });
+
+  test('skips even the first bridge call when already disconnected', async () => {
+    const controller = new AbortController();
+    const client = new PageboundClient(
+      { refreshToken: 'r', apiToken: 'a' },
+      vi.fn(),
+      controller.signal,
+    );
+    controller.abort();
+    await expect(client.checkConnection()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test('searchBooks maps Typesense hits', async () => {
     route(
       on('GET', 'typesense.net', () =>

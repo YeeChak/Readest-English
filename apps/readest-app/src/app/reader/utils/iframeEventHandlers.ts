@@ -1007,11 +1007,13 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
   };
   const targetTouches = serializeTouches(event.touches);
   const changedTouches = serializeTouches(event.changedTouches);
+  let direct = false;
   if (type === 'iframe-touchstart') {
     beginLayeredTurnTouch(bookKey);
     const touch = targetTouches[0];
     if (touch) {
       const nativeTurn = event.touches.length === 1 ? createNativeTurnIntent(event, touch) : null;
+      direct = !!nativeTurn;
       touchGestures.set(bookKey, {
         startX: touch.screenX,
         startY: touch.screenY,
@@ -1028,6 +1030,7 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
       const distance = Math.hypot(touch.screenX - gesture.startX, touch.screenY - gesture.startY);
       if (distance >= SYNTHESIZED_CLICK_SWIPE_DISTANCE_PX) gesture.moved = true;
       const { turnHost, turnIntent } = gesture;
+      direct = !!turnHost;
       if (turnHost && turnIntent) {
         const currentTarget = event.currentTarget as Document | null;
         const selection = currentTarget?.getSelection?.();
@@ -1054,16 +1057,14 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
         ) {
           gesture.turnIntent = undefined;
           setLayeredTurnTouchClaimed(bookKey, true);
-          // Native capture recognition reaches the React interceptor through
-          // postMessage. Claim the browser gesture synchronously here as well,
-          // so a 1–6px page turn cannot generate a compatibility/link click in
-          // the gap before that message is handled.
+          // Only the original DOM event can suppress the WebView's compatibility click.
           event.preventDefault();
         }
       }
     }
   } else if (type === 'iframe-touchend' || type === 'iframe-touchcancel') {
     const gesture = touchGestures.get(bookKey);
+    direct = !!gesture?.turnHost;
     // Very fast flicks can go from touchstart straight to touchend without a
     // touchmove event. Include the released finger when deciding whether the
     // browser-generated click belongs to a swipe.
@@ -1093,17 +1094,23 @@ const handleTouchEv = (bookKey: string, event: TouchEvent, type: string) => {
       endLayeredTurnTouch(bookKey);
     }
   }
-  window.postMessage(
-    {
-      type: type,
-      bookKey,
-      timeStamp: performance.now(),
-      targetTouches,
-      changedTouches,
-      ...getKeyStatus(event),
-    },
-    '*',
-  );
+  const data = {
+    type,
+    bookKey,
+    timeStamp: performance.now(),
+    targetTouches,
+    changedTouches,
+    ...getKeyStatus(event),
+  };
+  if (direct) {
+    // This listener and the turn controller share the reader window. Deliver
+    // the whole captured sequence in order before the next rendering opportunity.
+    window.dispatchEvent(
+      new MessageEvent('message', { data, source: window, origin: window.origin }),
+    );
+  } else {
+    window.postMessage(data, '*');
+  }
 };
 
 export const handleTouchStart = (bookKey: string, event: TouchEvent) => {

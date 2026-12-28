@@ -1,8 +1,7 @@
 import { getUnifiedAIService, PretranslationQueue, useAIUnifiedStore } from '@/services/ai/unified';
 import { AIRequestError } from '@/services/ai/unified/providerError';
-import { useCallback, useEffect, useEffectEvent, useRef } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
 import { FoliateView } from '@/types/view';
-import { UseTranslatorOptions } from '@/services/translators';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useBookProgress } from '@/store/readerProgressStore';
@@ -13,7 +12,6 @@ import { walkTextNodes } from '@/utils/walk';
 import { isSameLang } from '@/utils/lang';
 import { getLocale } from '@/utils/misc';
 import { getDirFromLanguage } from '@/utils/rtl';
-import { getTranslators } from '@/services/translators';
 import {
   decodeTranslatedText,
   extractSourcePayload,
@@ -105,10 +103,10 @@ export const groupTextNodesByDocument = (nodes: HTMLElement[]) => {
 
 export const observeTextNodesByDocument = (
   nodes: HTMLElement[],
-  createObserver: (document: Document) => IntersectionObserver,
+  createObserver: (document: Document, nodes: HTMLElement[]) => IntersectionObserver,
 ) =>
   Array.from(groupTextNodesByDocument(nodes), ([document, documentNodes]) => {
-    const observer = createObserver(document);
+    const observer = createObserver(document, documentNodes);
     documentNodes.forEach((node) => observer.observe(node));
     return observer;
   });
@@ -131,43 +129,77 @@ export const observeTextNodesByDocument = (
  * the paragraph is safe because `scheduleTranslation` and `translateElement`
  * both already bail when it holds a `.translation-target`.
  */
-export const resolveTranslationSourceNodes = (nodes: HTMLElement[]) => {
+const collectTranslationSources = (nodes: HTMLElement[]) => {
   const sources: HTMLElement[] = [];
-  const seen = new Set<HTMLElement>();
+  const positions = new Map<Node, number>();
   for (const node of nodes) {
     if (node.closest('.translation-target')) continue;
     const hider = node.closest<HTMLElement>(`.${SOURCE_HIDDEN_CLASS}`);
     const source = hider?.parentElement ?? node;
-    if (seen.has(source)) continue;
-    seen.add(source);
+    if (positions.has(source)) continue;
+    positions.set(source, sources.length);
     sources.push(source);
   }
-  return sources;
+  return indexParagraphs(sources, positions);
 };
 
+export const resolveTranslationSourceNodes = (nodes: HTMLElement[]) =>
+  collectTranslationSources(nodes).nodes;
+
+// Reuse the deduplication map for playback and pending work. Additional
+// per-document positions are only needed once a paragraph becomes visible.
+const indexParagraphs = (nodes: HTMLElement[], positions?: Map<Node, number>) => {
+  return {
+    nodes,
+    positionOf(node: Node) {
+      if (!positions) {
+        positions = new Map();
+        for (let i = nodes.length - 1; i >= 0; i--) positions.set(nodes[i]!, i);
+      }
+      return positions.get(node);
+    },
+  };
+};
+
+type ParagraphIndex = ReturnType<typeof indexParagraphs>;
+
 export const getTranslationContextNodes = (
-  nodes: HTMLElement[],
+  source: HTMLElement[] | ParagraphIndex,
   document: Document,
   visibleElements: Set<HTMLElement>,
 ) => {
-  const documentNodes = nodes.filter((node) => node.ownerDocument === document);
-  if (documentNodes.length === 0 || visibleElements.size === 0) return [];
-
-  let firstIdx = documentNodes.length;
-  let lastIdx = -1;
+  if (!visibleElements.size) return [];
+  const { nodes, positionOf } = Array.isArray(source)
+    ? indexParagraphs(source.filter((node) => node.ownerDocument === document))
+    : source;
+  let first = nodes.length;
+  let last = -1;
   for (const element of visibleElements) {
-    const index = documentNodes.indexOf(element);
-    if (index !== -1) {
-      if (index < firstIdx) firstIdx = index;
-      if (index > lastIdx) lastIdx = index;
-    }
+    const index = positionOf(element);
+    if (index === undefined) continue;
+    first = Math.min(first, index);
+    last = Math.max(last, index);
   }
-  if (lastIdx === -1) return [];
+  return last < 0 ? [] : nodes.slice(Math.max(0, first - 1), last + 3);
+};
 
-  return documentNodes.slice(
-    Math.max(0, firstIdx - 1),
-    Math.min(documentNodes.length, lastIdx + 3),
-  );
+// A boundary may be a text node, a source paragraph, or a child of an
+// annotation or hidden-source wrapper. Walk live ancestors so markup changes
+// do not invalidate offsets. Nested sources use the same first/last match as
+// a scan in reading order.
+const findNodeIndicesInRange = (range: Range, index: ParagraphIndex) => {
+  const locate = (container: Node, first: boolean) => {
+    let match = -1;
+    for (let node: Node | null = container; node; node = node.parentNode) {
+      const position = index.positionOf(node);
+      if (position === undefined) continue;
+      if (match < 0 || (first ? position < match : position > match)) match = position;
+    }
+    return match;
+  };
+  const startIndex = locate(range.startContainer, true);
+  const end = locate(range.endContainer, false);
+  return { startIndex, endIndex: end < 0 ? startIndex : end };
 };
 
 /**
@@ -207,27 +239,40 @@ export function useTextTranslation(
   targetBlockClassName = 'translation-target-block',
 ) {
   const _ = useTranslation();
-  const getViewSettings = useReaderStore((s) => s.getViewSettings);
+  const viewSettings = useReaderStore((s) => s.getViewSettings(bookKey));
   const setIsLoading = useReaderStore((s) => s.setIsLoading);
-  const viewSettings = getViewSettings(bookKey);
-  // Reactive: triggers translate-in-range on every page turn so the
-  // visible viewport's translations refresh. Reads from
-  // readerProgressStore only.
-  const progress = useBookProgress(bookKey);
-
   const provider = viewSettings?.translationProvider;
+  const promptId = viewSettings?.translationPromptId;
+  const showTranslateSource = !!viewSettings?.showTranslateSource;
   const book = useBookDataStore((s) => s.getBookData(bookKey)?.book);
   const targetLang = resolveTargetLang(viewSettings?.translateTargetLang, book);
-  // A book is not translated into its own language: Translate To can be changed
-  // to it while translation is on, and back.
-  const translationEnabled =
+  const requested =
+    !!view &&
     !!viewSettings?.translationEnabled &&
     !isSameLang(book?.primaryLanguage, targetLang || getLocale());
-  const enabled = useRef(translationEnabled);
-  const promptId = viewSettings?.translationPromptId;
-  const showTranslateSourceRef = useRef(viewSettings?.showTranslateSource);
+  const unified = provider === 'unified-ai';
+  const {
+    translate,
+    translator,
+    ready = true,
+  } = useTranslator({
+    enabled: requested && !unified,
+    provider,
+    targetLang: targetLang || getLocale(),
+    promptId,
+    bookTitle: book?.title,
+    bookAuthor: book?.author,
+    bookHash: book?.hash,
+  });
+  const translationEnabled = requested && (unified || ready);
+  const enabled = useRef(false);
+  const showTranslateSourceRef = useRef(showTranslateSource);
 
-  const prefetch = useAIUnifiedStore((s) => s.enablePretranslation);
+  // An inactive reader follows neither page turns nor AI prefetch settings.
+  const progress = useBookProgress(translationEnabled ? bookKey : null);
+  const prefetch = useAIUnifiedStore(
+    (s) => translationEnabled && unified && s.enablePretranslation,
+  );
   const section = progress?.index ?? progress?.range?.startContainer?.ownerDocument;
   const ahead = useRef<{
     queue: PretranslationQueue;
@@ -241,7 +286,7 @@ export function useTextTranslation(
     targetLang: targetLang || getLocale(),
   };
   useEffect(() => {
-    if (!translationEnabled || provider !== 'unified-ai' || !prefetch) return;
+    if (!prefetch) return;
     const queue = new PretranslationQueue();
     ahead.current = { queue, section, seen: new WeakSet() };
     return () => {
@@ -249,20 +294,8 @@ export function useTextTranslation(
       ahead.current = null;
     };
   }, [prefetch, section, translationEnabled, provider, targetLang, bookKey, view]);
-  const { translate, translator } = useTranslator({
-    provider,
-    targetLang: targetLang || getLocale(),
-    promptId,
-    bookTitle: book?.title,
-    bookAuthor: book?.author,
-    bookHash: book?.hash,
-  } as UseTranslatorOptions);
-
-  // `translationProvider` is a loose string in settings, so match by name
-  // rather than narrowing to TranslatorName.
-  const providerInfo = getTranslators().find((translator) => translator.name === provider);
-  const translatorPreservesMarkup = !!providerInfo?.preservesMarkup;
-  const translatorAnswersInHtml = !!providerInfo?.answersInHtml;
+  const translatorPreservesMarkup = !!translator?.preservesMarkup;
+  const translatorAnswersInHtml = !!translator?.answersInHtml;
   const translationRef = useRef({
     translate,
     provider,
@@ -273,7 +306,7 @@ export function useTextTranslation(
   });
   const observerRefs = useRef<IntersectionObserver[]>([]);
   const translatedElements = useRef<HTMLElement[]>([]);
-  const allTextNodes = useRef<HTMLElement[]>([]);
+  const allTextNodes = useRef<ParagraphIndex | null>(null);
   const translationQueue = useRef<HTMLElement[]>([]);
   const scheduledTranslations = useRef(new Set<HTMLElement>());
   const activeTranslations = useRef(0);
@@ -281,10 +314,6 @@ export function useTextTranslation(
   const translationGeneration = useRef(0);
   const lastAIError = useRef<string | undefined>(undefined);
   const viewport = useRef<AbortController | null>(null);
-  const cancelViewport = useCallback(() => {
-    viewport.current?.abort();
-    viewport.current = null;
-  }, []);
   // Read through a ref: the queue drains from observer callbacks created on
   // earlier renders. Batching providers ask for more in-flight paragraphs.
   const maxConcurrentRef = useRef(5);
@@ -292,30 +321,6 @@ export function useTextTranslation(
   const pendingDOMUpdates = useRef<Array<[Document, () => void]>>([]);
   const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // A translation can resolve after the hook is gone. Scheduling its DOM work
-  // then would start a fresh 50 ms timer that runs against a torn-down
-  // environment (and, in tests, after the document is gone: `Node is not
-  // defined`), so both the resolve path and the batcher check this first.
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      cancelViewport();
-      translationGeneration.current++;
-      // The `[view]` cleanup misses these when translation was off at mount.
-      if (batchTimerRef.current) {
-        clearTimeout(batchTimerRef.current);
-        batchTimerRef.current = null;
-      }
-      observerRefs.current.forEach((observer) => observer.disconnect());
-      observerRefs.current = [];
-      translationQueue.current = [];
-      scheduledTranslations.current = new Set();
-      pendingDOMUpdates.current = [];
-    };
-  }, []);
 
   // A translation drawn, hidden or removed moves the text after it: run each
   // section's changes keeping the text in view in place.
@@ -346,45 +351,48 @@ export function useTextTranslation(
     );
   };
 
-  const hintInitialTranslating = () => {
-    setIsLoading(bookKey, true);
-    eventDispatcher.dispatch('hint', {
-      bookKey,
-      message: _('Translating...'),
-    });
+  const finishHintAfter = (delay: number) => {
+    if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current);
     hintTimerRef.current = setTimeout(() => {
       hintTimerRef.current = null;
       setIsLoading(bookKey, false);
-    }, 2000);
+    }, delay);
+  };
+
+  const hintInitialTranslating = () => {
+    if (hintTimerRef.current === null) {
+      setIsLoading(bookKey, true);
+      eventDispatcher.dispatch('hint', { bookKey, message: _('Translating...') });
+    }
+    finishHintAfter(2000);
   };
 
   const observeTextNodes = () => {
     if (!view || !enabled.current) return;
-
-    const nodes = resolveTranslationSourceNodes(
+    const snapshot = collectTranslationSources(
       walkTextNodes(view, ['pre', 'code', 'math', 'rt', 'rp']),
     );
-    console.log(
-      'Observing text nodes for translation:',
-      nodes.length,
-      // nodes.map((n) => n.textContent),
-    );
-    allTextNodes.current = nodes;
+    const { nodes } = snapshot;
+    allTextNodes.current = snapshot;
+    // Adjacent sections load independently. Keep their outstanding requests,
+    // but don't spend a provider call on paragraphs that have left the book.
+    if (translationQueue.current.length) {
+      translationQueue.current = translationQueue.current.filter((node) => {
+        if (snapshot.positionOf(node) !== undefined) return true;
+        scheduledTranslations.current.delete(node);
+        return false;
+      });
+    }
     observerRefs.current.forEach((observer) => observer.disconnect());
-    observerRefs.current = observeTextNodesByDocument(nodes, createTranslationObserver);
+    observerRefs.current = observeTextNodesByDocument(nodes, (doc, group) =>
+      createTranslationObserver(
+        doc,
+        group.length === nodes.length ? snapshot : indexParagraphs(group),
+      ),
+    );
   };
 
-  const updateTranslation = () => {
-    cancelViewport();
-    translationGeneration.current++;
-    translationQueue.current = [];
-    scheduledTranslations.current = new Set();
-    activeTranslations.current = 0;
-    if (batchTimerRef.current) {
-      clearTimeout(batchTimerRef.current);
-      batchTimerRef.current = null;
-    }
-    pendingDOMUpdates.current = [];
+  const removeTranslations = () => {
     changeInPlace(
       translatedElements.current.map((element) => [
         element.ownerDocument,
@@ -402,11 +410,13 @@ export function useTextTranslation(
     translatedElements.current = [];
   };
 
-  const createTranslationObserver = (document: Document) => {
+  const createTranslationObserver = (document: Document, group: ParagraphIndex) => {
+    const snapshot = allTextNodes.current;
     const visibleElements = new Set<HTMLElement>();
     const Observer = document.defaultView?.IntersectionObserver ?? IntersectionObserver;
     return new Observer(
       (entries) => {
+        if (!enabled.current || snapshot !== allTextNodes.current) return;
         for (const entry of entries) {
           if (entry.isIntersecting) {
             visibleElements.add(entry.target as HTMLElement);
@@ -415,7 +425,7 @@ export function useTextTranslation(
           }
         }
 
-        const nodes = getTranslationContextNodes(allTextNodes.current, document, visibleElements);
+        const nodes = getTranslationContextNodes(group, document, visibleElements);
         nodes.forEach((node) => scheduleTranslation(node));
       },
       { threshold: 0 },
@@ -423,10 +433,9 @@ export function useTextTranslation(
   };
 
   const scheduleTranslation = (el: HTMLElement) => {
-    if (!mountedRef.current || !enabled.current) return;
+    if (!enabled.current || scheduledTranslations.current.has(el)) return;
     if (el.classList.contains('translation-target')) return;
     if (el.querySelector('.translation-target')) return;
-    if (scheduledTranslations.current.has(el)) return;
     scheduledTranslations.current.add(el);
     translationQueue.current.push(el);
     drainTranslationQueue();
@@ -451,14 +460,12 @@ export function useTextTranslation(
       });
     }
     if (translationQueue.current.length === 0 && activeTranslations.current === 0) {
-      setTimeout(() => {
-        setIsLoading(bookKey, false);
-      }, 500);
+      if (hintTimerRef.current !== null) finishHintAfter(500);
     }
   };
 
   const batchDOMUpdate = (doc: Document, update: () => void) => {
-    if (!mountedRef.current) return;
+    if (!enabled.current) return;
     pendingDOMUpdates.current.push([doc, update]);
     if (!batchTimerRef.current) {
       batchTimerRef.current = setTimeout(() => {
@@ -468,16 +475,12 @@ export function useTextTranslation(
     }
   };
 
-  const recreateTranslationObserver = () => {
-    observerRefs.current.forEach((observer) => observer.disconnect());
-    observerRefs.current = observeTextNodesByDocument(
-      allTextNodes.current,
-      createTranslationObserver,
-    );
-  };
-
   const translateElement = async (el: HTMLElement, generation: number) => {
     const scheduled = scheduledTranslations.current;
+    const isCurrent = () =>
+      enabled.current &&
+      generation === translationGeneration.current &&
+      allTextNodes.current?.positionOf(el) !== undefined;
     let pendingDOMUpdate = false;
     try {
       if (!enabled.current) return;
@@ -499,6 +502,7 @@ export function useTextTranslation(
           : [];
       const useMarkup = markupChunks.length > 0;
 
+      const signal = (viewport.current ??= new AbortController()).signal;
       const translated =
         translationRef.current.provider === 'unified-ai'
           ? [
@@ -508,12 +512,12 @@ export function useTextTranslation(
                 text,
                 mode: 'paragraph',
                 priority: 'viewport',
-                signal: (viewport.current ??= new AbortController()).signal,
+                signal,
                 stream: false,
               }),
             ]
-          : await translate(useMarkup ? markupChunks : [text]);
-      if (!mountedRef.current || generation !== translationGeneration.current) return;
+          : await translate(useMarkup ? markupChunks : [text], { signal });
+      if (!isCurrent()) return;
       lastAIError.current = undefined;
       const joined = translated.join('');
       // A plain-text reply is drawn as text; one that came back HTML-encoded
@@ -551,7 +555,7 @@ export function useTextTranslation(
       pendingDOMUpdate = true;
       batchDOMUpdate(el.ownerDocument, () => {
         scheduled.delete(el);
-        if (!enabled.current || el.querySelector('.translation-target')) return;
+        if (!isCurrent() || el.querySelector('.translation-target')) return;
         el.classList.add('translation-source');
         setSourceVisibility(el, !!showTranslateSourceRef.current);
         el.appendChild(wrapper);
@@ -562,12 +566,7 @@ export function useTextTranslation(
       });
     } catch (err) {
       if (err instanceof AIRequestError) {
-        if (
-          mountedRef.current &&
-          enabled.current &&
-          generation === translationGeneration.current &&
-          lastAIError.current !== err.message
-        ) {
+        if (isCurrent() && lastAIError.current !== err.message) {
           lastAIError.current = err.message;
           eventDispatcher.dispatch('hint', { bookKey, message: _(err.message) });
         }
@@ -578,39 +577,19 @@ export function useTextTranslation(
     }
   };
 
-  const findNodeIndicesInRange = (range: Range, nodes: HTMLElement[]) => {
-    const startContainer = range.startContainer;
-    const endContainer = range.endContainer;
-
-    let startIndex = -1;
-    let endIndex = -1;
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i]!;
-      if (node === startContainer || node.contains(startContainer)) {
-        if (startIndex === -1) startIndex = i;
-      }
-      if (node === endContainer || node.contains(endContainer)) {
-        endIndex = i;
-      }
-    }
-    if (startIndex !== -1 && endIndex === -1) {
-      endIndex = startIndex;
-    }
-
-    return { startIndex, endIndex };
-  };
-
   const scheduleTranslationInRange = (range: Range) => {
-    if (!mountedRef.current || !enabled.current) return;
+    if (!enabled.current) return;
     // Indexed across every loaded section, so near a section's end the window
     // reaches the start of the next one before it is read or shown.
-    const nodes = allTextNodes.current;
-    const { startIndex, endIndex } = findNodeIndicesInRange(range, nodes);
+    const snapshot = allTextNodes.current;
+    if (!snapshot) return;
+    const { nodes } = snapshot;
+    const { startIndex, endIndex } = findNodeIndicesInRange(range, snapshot);
     if (startIndex === -1) return;
     const beforeContext = 2;
     const afterContext = 5;
     const pending = ahead.current;
-    if (pending && mountedRef.current && pending.section === section) {
+    if (pending && pending.section === section) {
       const items = nodes
         .slice(endIndex + afterContext + 1, endIndex + afterContext + 25)
         .flatMap((node) => {
@@ -632,30 +611,33 @@ export function useTextTranslation(
 
   const handlePlaybackPosition = useEffectEvent((event: CustomEvent) => {
     const detail = event.detail as { bookKey: string; playbackRange?: Range };
-    if (
-      detail.bookKey === bookKey &&
-      enabled.current &&
-      getViewSettings(bookKey)?.ttsReadAloudText !== 'source' &&
-      detail.playbackRange
-    ) {
+    if (detail.bookKey === bookKey && enabled.current && detail.playbackRange) {
       // Audio can run ahead of layout when page following is unavailable.
       scheduleTranslationInRange(detail.playbackRange);
     }
   });
 
+  const followPlayback = translationEnabled && viewSettings?.ttsReadAloudText !== 'source';
   useEffect(() => {
-    if (!view || !('renderer' in view)) return;
+    if (!followPlayback || !view || !('renderer' in view)) return;
     const onPosition = (event: CustomEvent) => handlePlaybackPosition(event);
     eventDispatcher.on('tts-position', onPosition);
     return () => eventDispatcher.off('tts-position', onPosition);
-  }, [view]);
+  }, [view, followPlayback]);
 
   useEffect(() => {
-    if (!view || !translationEnabled || !progress?.range) return;
+    if (!translationEnabled || !progress?.range) return;
     const { range } = progress;
     const timer = setTimeout(() => translateInRange(range), 500);
     return () => clearTimeout(timer);
   }, [bookKey, view, progress, prefetch, translationEnabled, provider, targetLang, promptId]);
+
+  useEffect(
+    () => () => {
+      translatedElements.current = [];
+    },
+    [bookKey, view],
+  );
 
   useEffect(() => {
     const previous = translationRef.current;
@@ -667,45 +649,28 @@ export function useTextTranslation(
       translatorPreservesMarkup,
       translatorAnswersInHtml,
     };
-    if (!viewSettings) return;
-
-    const enabledChanged = enabled.current !== translationEnabled;
-    const providerChanged = previous.provider !== provider;
-    const targetLangChanged = previous.targetLang !== targetLang;
-    const promptChanged = previous.promptId !== promptId;
-    const showTranslateSourceChanged =
-      showTranslateSourceRef.current !== viewSettings.showTranslateSource;
-
-    if (enabledChanged) {
-      enabled.current = translationEnabled;
-      if (!translationEnabled) cancelViewport();
+    if (
+      previous.provider !== provider ||
+      previous.targetLang !== targetLang ||
+      previous.promptId !== promptId
+    ) {
+      removeTranslations();
     }
-
-    if (showTranslateSourceChanged) {
-      showTranslateSourceRef.current = viewSettings.showTranslateSource;
-    }
-
-    const translationChanged =
-      providerChanged || targetLangChanged || promptChanged || showTranslateSourceChanged;
-    if (translationChanged) updateTranslation();
-
-    if (enabledChanged) {
-      toggleTranslationVisibility(translationEnabled);
-      if (enabled.current) observeTextNodes();
-    } else if (translationChanged && enabled.current && view) {
-      recreateTranslationObserver();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    bookKey,
-    viewSettings,
-    translationEnabled,
+    translate,
     provider,
     targetLang,
     promptId,
-    translate,
     translatorPreservesMarkup,
+    translatorAnswersInHtml,
   ]);
+
+  // Source visibility is presentation only. Keep the drawn translations and
+  // their annotation anchors when switching between source and bilingual text.
+  useEffect(() => {
+    showTranslateSourceRef.current = showTranslateSource;
+    toggleTranslationVisibility(translationEnabled);
+  }, [translationEnabled, showTranslateSource]);
 
   const onSectionLoad = useEffectEvent(() => {
     if (!enabled.current) return;
@@ -714,39 +679,35 @@ export function useTextTranslation(
   });
 
   useEffect(() => {
-    if (!view) return;
-
+    if (!view || !translationEnabled) return;
+    enabled.current = true;
     const handleLoad = () => onSectionLoad();
-    if ('renderer' in view) {
-      view.addEventListener('load', handleLoad);
-    } else {
-      observeTextNodes();
-    }
+    if ('renderer' in view) view.addEventListener('load', handleLoad);
+    // Switching on in an open book must pick up the section already on screen.
+    observeTextNodes();
     return () => {
-      if ('renderer' in view) {
-        view.removeEventListener('load', handleLoad);
-      }
+      enabled.current = false;
+      translationGeneration.current++;
+      if ('renderer' in view) view.removeEventListener('load', handleLoad);
+      viewport.current?.abort();
+      viewport.current = null;
       observerRefs.current.forEach((observer) => observer.disconnect());
       observerRefs.current = [];
-      translatedElements.current = [];
-      allTextNodes.current = [];
+      allTextNodes.current = null;
       lastAIError.current = undefined;
-      cancelViewport();
-      translationGeneration.current++;
       translationQueue.current = [];
       scheduledTranslations.current = new Set();
       activeTranslations.current = 0;
-      if (batchTimerRef.current) {
+      if (batchTimerRef.current !== null) {
         clearTimeout(batchTimerRef.current);
         batchTimerRef.current = null;
       }
-      if (hintTimerRef.current) {
+      if (hintTimerRef.current !== null) {
         clearTimeout(hintTimerRef.current);
         hintTimerRef.current = null;
+        setIsLoading(bookKey, false);
       }
       pendingDOMUpdates.current = [];
-      setIsLoading(bookKey, false);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, bookKey]);
+  }, [view, bookKey, translationEnabled, provider, targetLang, promptId]);
 }

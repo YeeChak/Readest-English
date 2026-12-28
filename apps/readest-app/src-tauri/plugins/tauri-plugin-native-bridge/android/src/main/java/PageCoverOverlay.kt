@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -76,12 +75,9 @@ internal class PageCoverOverlay(
                                 inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
                                 softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                                if (Build.VERSION.SDK_INT >= 29) setIsLaidOutInScreen(true)
                             }
-                            val screen = IntArray(2)
-                            webView.getLocationOnScreen(screen)
-                            popup.showAtLocation(webView, Gravity.TOP or Gravity.LEFT,
-                                screen[0] + x, screen[1] + y)
+                            // Match the window-relative PixelCopy rectangle in split screen too.
+                            popup.showAtLocation(webView, Gravity.TOP or Gravity.LEFT, left, top)
                             val token = ++pageCoverToken
                             pageCovers[token] = Pair(popup, bitmap)
                             // Resolve after the popup's first draw, before JS

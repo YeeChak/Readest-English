@@ -20,12 +20,13 @@ import {
   createFileSyncProvider,
   type FileSyncBackendKind,
 } from '@/services/sync/file/providerRegistry';
+import type { BookSyncSelection } from '@/services/sync/file/wire';
 import type { KOSyncStrategy } from '@/types/settings';
 import { BoxedList, SettingsRow, SettingsSelect, SettingsSwitchRow } from '../primitives';
 import { recordLibraryPass, recordLibraryPassFailure } from '@/services/sync/file/runLibrarySync';
 
 /** The settings fields the shared sync controls read/write (WebDAV + Drive share these). */
-export interface FileSyncFormSettings {
+export interface FileSyncFormSettings extends BookSyncSelection {
   enabled?: boolean;
   syncBooks?: boolean;
   syncFonts?: boolean;
@@ -93,6 +94,8 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
   const isSyncing = useFileSyncStore((s) => s.byKind[kind]?.isSyncing ?? false);
   const syncProgressLabel = useFileSyncStore((s) => s.byKind[kind]?.progressLabel ?? null);
   const syncProgressDetail = useFileSyncStore((s) => s.byKind[kind]?.progressDetail ?? null);
+  const syncFailed = useFileSyncStore((s) => Boolean(s.lastErrorByKind[kind]));
+  const showFailure = stored.enabled && !isSyncing && syncFailed;
   const beginSync = useFileSyncStore((s) => s.beginSync);
   const updateProgress = useFileSyncStore((s) => s.updateProgress);
   const endSync = useFileSyncStore((s) => s.endSync);
@@ -155,7 +158,8 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
         throw new FileSyncError('Sync backend is not available on this device', 'UNKNOWN');
       }
       const store = createAppLocalStore({ appService, settings, envConfig });
-      const engine = new FileSyncEngine(provider, store);
+      const { syncProgress, syncNotes } = stored;
+      const engine = new FileSyncEngine(provider, store, { syncProgress, syncNotes });
       const result = await engine.syncLibrary(currentLibrary, {
         strategy,
         syncBooks: stored.syncBooks ?? false,
@@ -171,7 +175,7 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
         },
       });
 
-      recordLibraryPass(kind, result);
+      recordLibraryPass(kind, result, { syncProgress, syncNotes });
       // Custom fonts ride the same pass (#7793); a font failure is not a library one.
       if (stored.syncFonts !== false) {
         await syncFonts(envConfig, provider, strategy).catch((e) =>
@@ -241,14 +245,17 @@ const FileSyncForm: React.FC<FileSyncFormProps> = ({
         </SettingsRow>
         <SettingsRow
           label={
-            syncProgressLabel
-              ? syncProgressLabel
-              : stored.lastSyncedAt
-                ? _('Synced {{time}}', { time: dayjs(stored.lastSyncedAt).fromNow() })
-                : _('Never synced')
+            showFailure
+              ? _('Sync failed')
+              : syncProgressLabel ||
+                (stored.lastSyncedAt
+                  ? _('Synced {{time}}', { time: dayjs(stored.lastSyncedAt).fromNow() })
+                  : _('Never synced'))
           }
           description={
-            syncProgressDetail ? (
+            showFailure && stored.lastSyncedAt ? (
+              _('Last synced {{time}}', { time: dayjs(stored.lastSyncedAt).fromNow() })
+            ) : syncProgressDetail ? (
               <span className='line-clamp-1'>{syncProgressDetail}</span>
             ) : undefined
           }

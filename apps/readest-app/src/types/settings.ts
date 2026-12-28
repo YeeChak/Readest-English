@@ -100,7 +100,10 @@ export interface ReadSettings {
 export interface ReadwiseSettings {
   enabled: boolean;
   accessToken: string;
+  /** Completion time shown in Settings, independent of pending edits. */
   lastSyncedAt: number;
+  /** Freeze the pre-upgrade cutoff for as-yet unopened books. Local only. */
+  noteCursors?: { baseline: number; byBook: Record<string, number> };
   /**
    * Send the book cover with pushed highlights (image_url). Optional so
    * settings persisted before this option existed default to enabled.

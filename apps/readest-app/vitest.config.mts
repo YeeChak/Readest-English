@@ -45,11 +45,11 @@ export default defineConfig({
     },
   },
   test: {
-    // Keep CI's shared-runner budget. Locally, leave a quarter of the CPUs
-    // free and cap parallel jsdom instances at the largest tested pool.
+    // Bound parallel jsdom pools on Windows, where concurrent PDF worker
+    // copies can exhaust the test timeout. --maxWorkers still overrides it.
     maxWorkers: process.env['CI']
       ? 4
-      : Math.max(1, Math.min(12, Math.floor(os.availableParallelism() * 0.75))),
+      : Math.max(1, Math.min(process.platform === 'win32' ? 6 : 12, Math.floor(os.availableParallelism() * 0.75))),
     // Worker threads start a test file faster than forked processes: the
     // full suite ran in 296 s against 324 s with forks.
     pool: 'threads',

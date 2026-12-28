@@ -379,16 +379,29 @@ export function useDictionaryResults({
       else store.recordLookup({ word: next, lang: capture.lang, occurrence: capture.occurrence });
     }
   };
+  // Keep this local to one open dictionary. Replayed effects must not inflate
+  // the count, but closing and looking up the same word again must count.
+  const recordedLookup = useRef<string | null>(null);
   useEffect(() => {
     // No sentence means a re-lookup (from the vocabulary window): chips only.
-    if (!capture?.occurrence) return;
+    if (!capture?.occurrence) {
+      recordedLookup.current = null;
+      return;
+    }
+    const { bookHash, sentence } = capture.occurrence;
+    const lookup = JSON.stringify([word, capture.lang, bookHash, sentence]);
+    if (recordedLookup.current === lookup) return;
     const vocabulary = useVocabularyStore.getState();
-    if (!saveLookups && !vocabulary.isMarked(word, capture.lang)) return;
+    if (!saveLookups && !vocabulary.isMarked(word, capture.lang)) {
+      recordedLookup.current = null;
+      return;
+    }
     vocabulary.recordLookup({
       word,
       lang: capture.lang,
       occurrence: capture.occurrence,
     });
+    recordedLookup.current = lookup;
     // Keyed on the occurrence's book and sentence rather than the capture
     // object, so a new sentence for the same word is saved too.
     // eslint-disable-next-line react-hooks/exhaustive-deps

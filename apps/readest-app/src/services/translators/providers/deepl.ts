@@ -44,7 +44,9 @@ export const deeplProvider: TranslationProvider = {
     targetLang: string,
     _token?: string | null,
     useCache: boolean = false,
+    signal?: AbortSignal,
   ): Promise<string[]> => {
+    signal?.throwIfAborted();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -57,9 +59,10 @@ export const deeplProvider: TranslationProvider = {
       use_cache: useCache,
     });
 
-    const response = await fetch(DEEPL_API_ENDPOINT, { method: 'POST', headers, body });
+    const response = await fetch(DEEPL_API_ENDPOINT, { method: 'POST', headers, body, signal });
     // Standalone builds can return the app's HTML shell with a 200 status.
     const data = response.ok ? await response.json().catch(() => null) : null;
+    signal?.throwIfAborted();
     if (!Array.isArray(data?.translations)) {
       const message = _(
         'The built-in DeepL proxy is unavailable. Switch to Microsoft or Google, or configure a custom AI translator or DeepL API key in Settings.',

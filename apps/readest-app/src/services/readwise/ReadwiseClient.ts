@@ -34,9 +34,10 @@ export class ReadwiseClient {
 
   private async request(
     endpoint: string,
-    options: { method?: 'GET' | 'POST'; body?: string } = {},
+    options: { method?: 'GET' | 'POST'; body?: string; signal?: AbortSignal } = {},
   ): Promise<Response> {
-    const { method = 'GET', body } = options;
+    const { method = 'GET', body, signal } = options;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const fetchFn = isTauriAppPlatform() ? tauriFetch : globalThis.fetch;
     return fetchFn(`${this.baseUrl}${endpoint}`, {
       method,
@@ -45,12 +46,14 @@ export class ReadwiseClient {
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body,
+      ...(signal ? { signal } : {}),
     });
   }
 
   async validateToken(): Promise<{ valid: boolean; isNetworkError?: boolean }> {
     try {
       const res = await this.request('/auth/');
+      void res.body?.cancel().catch(() => {});
       return { valid: res.status === 204 };
     } catch {
       return { valid: false, isNetworkError: true };
@@ -61,6 +64,7 @@ export class ReadwiseClient {
     notes: BookNote[],
     book: Book,
     coverImageUrl?: string,
+    signal?: AbortSignal,
   ): Promise<{ success: boolean; sent?: number; message?: string; isNetworkError?: boolean }> {
     const syncable = notes.filter(
       (n) =>
@@ -103,6 +107,7 @@ export class ReadwiseClient {
       const res = await this.request('/highlights/', {
         method: 'POST',
         body: JSON.stringify({ highlights }),
+        signal,
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -116,6 +121,8 @@ export class ReadwiseClient {
         }
         return { success: false, message };
       }
+      // A successful POST needs no response data. Close the native stream as well.
+      void res.body?.cancel().catch(() => {});
       return { success: true, sent: syncable.length };
     } catch (e) {
       return { success: false, message: (e as Error).message, isNetworkError: true };

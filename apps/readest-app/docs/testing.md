@@ -6,6 +6,19 @@ WebDriverIO with Mocha.
 
 ## Unit Tests (`pnpm test`)
 
+From the repository root, use `pnpm test:changed` while editing or
+`pnpm test:changed HEAD~1` to include the last commit. No app or unit test input changes means
+Vitest can skip startup. For edits confined to unit test files the command
+runs them by path. For app code Vitest uses its module graph, so run a named suite for code reached through native callbacks, file
+reads or computed imports. Use `pnpm test:full` before a release.
+
+Pre-commit formats staged files. Pre-push retains formatting, type checking
+and lint. For a source-only update it uses the destination SHA supplied by
+Git. Tags, new branches, non-fast-forwards, mixed bases, source deletions
+or renames and changes outside the app source and documentation run the
+full unit suite. The edition CI
+always runs the full suite.
+
 Runs tests in a **jsdom** environment by default, or in **happy-dom** or plain
 **node** for tests that start with `// @vitest-environment happy-dom` or
 `// @vitest-environment node`. No browser or Tauri runtime required.
@@ -36,9 +49,9 @@ runs the same app code. happy-dom reports another window size, so tests that
 reach `useResponsiveSize` stay on jsdom, as do selection, Range and XPointer
 tests that happy-dom does not run the same way.
 
-In CI (`CI` set), unit tests use **four workers**. Locally, including the full
-pre-push suite, they use three quarters of the available CPUs, at least one and
-at most 12. Higher concurrency can make CPU-heavy tests exceed the default
+In CI (`CI` set), unit tests use **four workers**. Locally they use three
+quarters of the available CPUs, with at least one worker and a maximum
+of six on Windows or twelve on other platforms. Higher concurrency can make CPU-heavy tests exceed the default
 five-second timeout when other work shares the machine (#7239).
 
 Use `pnpm test --run --maxWorkers=4` to lower concurrency, or

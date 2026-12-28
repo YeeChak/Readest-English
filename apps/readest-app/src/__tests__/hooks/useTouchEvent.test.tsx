@@ -44,6 +44,9 @@ import {
   cancelLayeredTurnTouch,
   endLayeredTurnTouch,
   handleClickCapture,
+  handleTouchStart,
+  handleTouchMove,
+  handleTouchEnd,
   isLayeredTurnTouchActive,
   reserveTouchForWord,
   setLayeredTurnTouchClaimed,
@@ -547,6 +550,41 @@ describe('useTouchEvent pinch vs two-finger scroll', () => {
 
     expect(pinchZoom).not.toHaveBeenCalled();
     expect(mocks.dispatch).not.toHaveBeenCalledWith('pinch-zoom', expect.anything());
+  });
+
+  test('a captured page delivers the swipe in order without queuing a second window task', () => {
+    const host = document.createElement('foliate-paginator');
+    host.setAttribute('captured-turn-style', 'curl');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 700));
+    const doc = {
+      nodeType: 9,
+      defaultView: { frameElement: { getRootNode: () => ({ host }) } },
+    };
+    const makeEvent = (x: number, end = false) =>
+      ({
+        currentTarget: doc,
+        touches: end ? [] : [touch(x, 300)],
+        changedTouches: [touch(x, 300)],
+        preventDefault: vi.fn(),
+        timeStamp: performance.now(),
+      }) as unknown as TouchEvent;
+    const phases: string[] = [];
+    const remove = registerTouchInterceptor('immediate-turn', (key, detail) => {
+      phases.push(key + '/' + detail.phase);
+      return detail.phase !== 'start';
+    });
+    const queued = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    try {
+      renderTouchHook();
+      handleTouchStart('book-1', makeEvent(325));
+      handleTouchMove('book-1', makeEvent(275));
+      handleTouchEnd('book-1', makeEvent(275, true));
+      expect(phases).toEqual(['book-1/start', 'book-1/move', 'book-1/end']);
+      expect(queued).not.toHaveBeenCalled();
+    } finally {
+      remove();
+      queued.mockRestore();
+    }
   });
 
   test('cancels a claimed reflowable drag once when a second finger appears', () => {

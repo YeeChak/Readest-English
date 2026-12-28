@@ -140,6 +140,22 @@ describe('wire envelope (frozen)', () => {
     expect(ok?.updatedAt).toBe(5);
   });
 
+  test('an index must have usable book identifiers and directory records', () => {
+    const invalid = [
+      { books: undefined },
+      { books: {} },
+      { books: [book, null] },
+      { books: [{ hash: '   ' }] },
+      { books: [{ hash: 'part/other' }] },
+      { uploadedHashes: 'h1' },
+      { emptyDirs: ['h1', 42] },
+    ];
+    for (const fields of invalid) {
+      const raw = JSON.stringify({ schemaVersion: 1, updatedAt: 5, books: [book], ...fields });
+      expect(parseRemoteLibraryIndex(raw)).toBeNull();
+    }
+  });
+
   test('parseRemoteLibraryIndex preserves the optional uploadedHashes record (#4856)', () => {
     const parsed = parseRemoteLibraryIndex(
       JSON.stringify({ schemaVersion: 1, books: [book], updatedAt: 5, uploadedHashes: ['h1'] }),

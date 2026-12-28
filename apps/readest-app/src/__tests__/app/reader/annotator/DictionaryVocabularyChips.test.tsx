@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, StrictMode } from 'react';
 
 import DictionarySheet from '@/app/reader/components/annotator/DictionarySheet';
 import DictionaryPopup from '@/app/reader/components/annotator/DictionaryPopup';
@@ -83,6 +83,20 @@ describe('dictionary vocabulary chips', () => {
       expect([...row.querySelectorAll('[aria-pressed=true]')]).toEqual([button]);
       expect(entries()[0]?.lookupCount).toBe(1);
     }
+  });
+
+  it('counts one lookup per opening even when StrictMode replays the capture effect', () => {
+    const popup = (
+      <StrictMode>
+        <DictionarySheet word='Serendipity' onDismiss={() => {}} capture={capture} />
+      </StrictMode>
+    );
+    const { unmount } = render(popup);
+    expect(entries()[0]?.lookupCount).toBe(1);
+    unmount();
+    render(popup);
+    expect(entries()[0]?.lookupCount).toBe(2);
+    expect(entries()[0]?.occurrences).toHaveLength(1);
   });
 
   it('records the lookup with its sentence when opened', () => {

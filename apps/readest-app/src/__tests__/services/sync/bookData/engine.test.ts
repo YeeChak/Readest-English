@@ -77,6 +77,22 @@ const makeDest = (id: string, remote: string[] = []) => {
 };
 
 describe('pushBookData', () => {
+  test('does not open local storage for an empty or cancelled round', async () => {
+    const { kind } = makeKind({});
+    const list = vi.spyOn(kind, 'listLocal');
+    await pushBookData(kind, HASH, []);
+    await pushBookData(kind, HASH, [makeDest('webdav')], undefined, AbortSignal.abort());
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  test('stops a pack between its audio and sidecar when the connection changes', async () => {
+    const { kind } = makeKind({ 'a.mp3': 'audio', 'b.mp3': 'next' });
+    const dest = makeDest('webdav');
+    dest.isCurrent = () => !dest.writes.length;
+    expect(await pushBookData(kind, HASH, [dest])).toBe(0);
+    expect(dest.writes).toEqual(['a.mp3']);
+  });
+
   test('uploads a missing unit, main file before the one that completes it', async () => {
     const { kind } = makeKind({ 'a.mp3': 'mp3' });
     const dest = makeDest('webdav');

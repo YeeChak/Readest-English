@@ -95,6 +95,36 @@ describe('ReadwiseClient base URL', () => {
     expect((init.headers as Record<string, string>)['Authorization']).toBe('Token test-token');
   });
 
+  test.each([
+    false,
+    true,
+  ])('forwards cancellation to the active HTTP backend (Tauri=%s)', async (native) => {
+    vi.mocked(isTauriAppPlatform).mockReturnValue(native);
+    const client = new ReadwiseClient(makeSettings());
+    const controller = new AbortController();
+    const transport = native ? vi.mocked(tauriFetch) : fetchMock;
+    await client.pushHighlights([makeNote()], makeBook(), undefined, controller.signal);
+    expect(transport.mock.calls[0]?.[1].signal).toBe(controller.signal);
+    controller.abort();
+    const result = await client.pushHighlights(
+      [makeNote()],
+      makeBook(),
+      undefined,
+      controller.signal,
+    );
+    expect(result.success).toBe(false);
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  test('releases the native response body when only the HTTP status is needed', async () => {
+    vi.mocked(isTauriAppPlatform).mockReturnValue(true);
+    const cancel = vi.fn();
+    vi.mocked(tauriFetch).mockResolvedValueOnce(new Response(new ReadableStream({ cancel })));
+    const client = new ReadwiseClient(makeSettings());
+    expect((await client.pushHighlights([makeNote()], makeBook())).success).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   // Issue #5424: pass the book cover along so Readwise attaches it to the
   // book; Readwise only accepts a fetchable URL (image_url, max 2047 chars),
   // never image bytes, so local-only URLs must be dropped.

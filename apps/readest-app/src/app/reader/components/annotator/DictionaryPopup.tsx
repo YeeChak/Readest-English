@@ -7,7 +7,7 @@ import { PopupResizeGrip, usePopupBox } from './PopupBox';
 import Popup from '@/components/Popup';
 import { eventDispatcher } from '@/utils/event';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
-import { getPopupPosition, type Position } from '@/utils/sel';
+import type { Position } from '@/utils/sel';
 import {
   useDictionaryResults,
   DictionaryResultsHeader,
@@ -71,31 +71,12 @@ const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
   const handlePin = () =>
     onPin?.(lookupToPin({ word, lang, selection, capture, contextOnly, xrayOnly }, state));
   const padding = useResponsiveSize(10);
-  const {
-    popupKey,
-    contentRef,
-    cell,
-    fitToCell,
-    anchoredWidth,
-    canAnchor,
-    maxHeight,
-    savedSize,
-    box,
-    gripProps,
-    moveProps,
-  } = usePopupBox(padding, 'readest-dictionary-popup-size', cellInsets);
-  const width = anchoredWidth(savedSize?.w ?? popupWidth, trianglePosition);
-  const height = Math.min(savedSize?.h ?? popupHeight, maxHeight);
-  const anchor = savedSize
-    ? getPopupPosition(
-        trianglePosition,
-        { left: 0, top: 0, right: cell.w, bottom: cell.h },
-        width,
-        height,
-        padding,
-      )
-    : position;
-  const frame = box ?? fitToCell({ ...anchor.point, w: width, h: height });
+  const { popupKey, contentRef, place, gripProps, moveProps } = usePopupBox(
+    padding,
+    'readest-dictionary-popup-size',
+    cellInsets,
+  );
+  const { frame, arrow } = place(position, trianglePosition, popupWidth, popupHeight);
   React.useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if (
@@ -136,9 +117,9 @@ const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
       key={popupKey}
       width={frame.w}
       height={frame.h}
-      position={{ dir: anchor.dir, point: { x: frame.x, y: frame.y } }}
+      position={{ dir: arrow?.dir, point: { x: frame.x, y: frame.y } }}
       safeAreaInsets={cellInsets}
-      trianglePosition={!box && canAnchor(trianglePosition) ? trianglePosition : undefined}
+      trianglePosition={arrow}
       className='dictionary-popup select-text'
       onDismiss={onDismiss}
     >

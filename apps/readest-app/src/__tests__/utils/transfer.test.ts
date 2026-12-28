@@ -28,6 +28,19 @@ afterEach(() => {
 });
 
 describe('webDownload', () => {
+  test('forwards cancellation and does not publish a late download', async () => {
+    const controller = new AbortController();
+    globalThis.fetch = vi.fn(async () => {
+      controller.abort();
+      return buildResponse(new Uint8Array([1]), '1');
+    }) as typeof fetch;
+    await expect(
+      webDownload('https://example.test/file', undefined, {}, controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
   test('reports progress with the byte total when Content-Length is present', async () => {
     const bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
     globalThis.fetch = vi.fn(async () =>
@@ -151,6 +164,20 @@ const download = async (onProgress?: (p: ProgressPayload) => void) => {
 describe('webDownload resume after a lost connection (#8128)', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  test('cancels the pending retry timer and performs no further requests', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetchMock = mockDroppedDownload({ ETag: '"v1"' }, () => new Response(FILE));
+    const reply = webDownload('https://example.test/file', undefined, {}, controller.signal);
+    const assertion = expect(reply).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   test('continues from the last received byte when the ETag still matches', async () => {

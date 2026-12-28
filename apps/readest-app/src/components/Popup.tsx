@@ -177,7 +177,9 @@ const Popup = ({
         style={{
           width: `${width}px`,
           height: height ? `${height}px` : 'auto',
-          minHeight: minHeight ? `${minHeight}px` : 'none',
+          // CSS rejects min-height: none, leaving the previous minimum in
+          // force when a drag pins a growing popup to a smaller size.
+          minHeight,
           maxHeight: maxHeight ? `${maxHeight}px` : 'none',
           left,
           top,

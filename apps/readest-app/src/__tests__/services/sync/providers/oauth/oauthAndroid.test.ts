@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@/services/sync/providers/oauth/nativeAuth', () => ({
   authWithCustomTab: vi.fn(async ({ authUrl }: { authUrl: string }) => {
@@ -16,6 +16,10 @@ import { runAndroidOAuth } from '@/services/sync/providers/oauth/oauthAndroid';
 import { authWithCustomTab } from '@/services/sync/providers/oauth/nativeAuth';
 import type { FetchFn } from '@/services/sync/providers/oauth/tokenEndpoint';
 import type { OAuthClientConfig } from '@/services/sync/providers/oauth/oauthFlow';
+
+beforeEach(() => {
+  vi.mocked(authWithCustomTab).mockClear();
+});
 
 const CLIENT_ID = 'cid.apps.googleusercontent.com';
 

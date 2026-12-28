@@ -25,6 +25,7 @@ import { buildICloudProvider } from '@/services/sync/providers/icloud/buildIClou
 import {
   checkFileSyncBackend,
   createFileSyncProvider,
+  peekFileSyncProvider,
   resetFileSyncProviderCache,
 } from '@/services/sync/file/providerRegistry';
 import type { FileSyncBackendsSettings } from '@/services/sync/file/providerRegistry';
@@ -157,6 +158,80 @@ describe('createFileSyncProvider', () => {
 });
 
 describe('per-backend provider cache', () => {
+  test('shares a cold Drive build across book, library and transfer sessions', async () => {
+    const fake = { rootPath: '/' } as FileSyncProvider;
+    vi.mocked(buildGoogleDriveProvider).mockResolvedValue(fake);
+    const [first, other, transfer] = await Promise.all([
+      createFileSyncProvider('gdrive', {}),
+      createFileSyncProvider('gdrive', {}),
+      createFileSyncProvider('gdrive', {}, 'transfer'),
+    ]);
+    expect(buildGoogleDriveProvider).toHaveBeenCalledTimes(1);
+    expect(first).toBeTruthy();
+    expect(other).toBe(first);
+    expect(transfer).not.toBe(first);
+    expect(peekFileSyncProvider('gdrive', {})).toBe(first);
+  });
+
+  test('a late build cannot return or replace a reconnected account', async () => {
+    let finish!: (provider: FileSyncProvider) => void;
+    vi.mocked(buildOneDriveProvider)
+      .mockImplementationOnce(() => new Promise((done) => (finish = done)))
+      .mockResolvedValueOnce({ rootPath: '/new' } as FileSyncProvider);
+    const stale = createFileSyncProvider('onedrive', {});
+    resetFileSyncProviderCache();
+    const fresh = await createFileSyncProvider('onedrive', {});
+    finish({ rootPath: '/old' } as FileSyncProvider);
+    expect(await stale).toBeNull();
+    expect(peekFileSyncProvider('onedrive', {})).toBe(fresh);
+    expect(fresh?.rootPath).toBe('/new');
+  });
+
+  test('does not hand out even a warm connection after an intervening reset', async () => {
+    await createFileSyncProvider('webdav', { webdav });
+    const pending = createFileSyncProvider('webdav', { webdav });
+    resetFileSyncProviderCache();
+    expect(await pending).toBeNull();
+  });
+
+  test('rejects a connection whose settings changed before the first request', async () => {
+    const target = { webdav: { ...webdav } };
+    const opening = createFileSyncProvider('webdav', target);
+    const checking = checkFileSyncBackend('webdav', target);
+    target.webdav.rootPath = '/another';
+    expect(await opening).toBeNull();
+    expect(await checking).toBe(false);
+    expect(webdavClient.headFile).not.toHaveBeenCalled();
+  });
+
+  test('retries unavailable and rejected builds without caching the failure', async () => {
+    vi.mocked(buildICloudProvider)
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ rootPath: '/' } as FileSyncProvider);
+    await expect(createFileSyncProvider('icloud', {})).rejects.toThrow('unavailable');
+    expect(await createFileSyncProvider('icloud', {})).toBeNull();
+    expect((await createFileSyncProvider('icloud', {}))?.rootPath).toBe('/');
+  });
+
+  test('distinguishes connection fields even if they contain separators', async () => {
+    const first = { ...webdav, username: 'a:b', password: 'c' };
+    const next = { ...webdav, username: 'a', password: 'b:c' };
+    const original = await createFileSyncProvider('webdav', { webdav: first });
+    expect(peekFileSyncProvider('webdav', { webdav: next })).toBeUndefined();
+    expect(await createFileSyncProvider('webdav', { webdav: next })).not.toBe(original);
+  });
+
+  test('does not start a WebDAV fallback check after disconnecting during HEAD', async () => {
+    webdavClient.headFile.mockImplementationOnce(async () => {
+      resetFileSyncProviderCache();
+      return null;
+    });
+    webdavClient.checkConnection.mockResolvedValue({ success: true, status: 207 });
+    expect(await checkFileSyncBackend('webdav', { webdav })).toBe(false);
+    expect(webdavClient.checkConnection).not.toHaveBeenCalled();
+  });
+
   test('alternating backends do not evict each other', async () => {
     resetFileSyncProviderCache();
     const settings = {

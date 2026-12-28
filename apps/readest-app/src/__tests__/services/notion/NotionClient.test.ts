@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { marked } from 'marked';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { NOTION_API_BASE_URL, NOTION_API_VERSION } from '@/services/constants';
 import { isTauriAppPlatform } from '@/services/environment';
@@ -648,6 +649,12 @@ describe('NotionClient note sync', () => {
       makeNote({ color: 'violet' }),
       makeNote({ id: 'note-2', color: '#123456', note: '' }),
     ];
+    // Edits during the mapping read belong to the next sync, not this hash.
+    vi.mocked(store.getNoteMapping).mockImplementationOnce(async () => {
+      notes[0]!.note = 'Later edit';
+      notes[0]!.color = 'red';
+      return null;
+    });
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ results: [], has_more: false }))
       .mockResolvedValueOnce(jsonResponse({ id: PAGE_ID }))
@@ -676,7 +683,8 @@ describe('NotionClient note sync', () => {
     expect(callouts[0].callout.icon).toEqual({ type: 'emoji', emoji: '📝' });
   });
 
-  test('renders each note through a custom Markdown template', async () => {
+  test('renders each note once through a custom Markdown template', async () => {
+    const lexer = vi.spyOn(marked, 'lexer');
     const { store } = makeStore();
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ results: [], has_more: false }))
@@ -719,6 +727,7 @@ describe('NotionClient note sync', () => {
       'bulleted_list_item',
       'bulleted_list_item',
     ]);
+    expect(lexer).toHaveBeenCalledOnce();
     expect(children[2].heading_2.rich_text[0].text.content).toBe('Chapter · Book');
     expect(children[3].quote.color).toBe('green_background');
     expect(children[3].quote.rich_text[0].text.content).toBe('Highlighted text');
@@ -1035,7 +1044,99 @@ describe('NotionClient note sync', () => {
     expect(interrupted.success).toBe(false);
     expect(resumed.success).toBe(true);
     expect(appendBodies.length).toBe(3);
+    for (const body of appendBodies)
+      expect(Buffer.byteLength(body)).toBeLessThanOrEqual(450 * 1024);
     expect(appendBodies[2]).not.toBe(appendBodies[0]);
+  });
+
+  test('does not resolve a destination or touch mappings for bookmarks alone', async () => {
+    const { store } = makeStore();
+    const client = new NotionClient(makeSettings(), store);
+    const result = await client.syncBookNotes(
+      'book-hash',
+      'Book',
+      [makeNote({ type: 'bookmark' })],
+      () => null,
+    );
+    expect(result.success).toBe(true);
+    expect(client.resolveDataSourceId).not.toHaveBeenCalled();
+    expect(store.getPageMapping).not.toHaveBeenCalled();
+  });
+
+  test('aborts a native read and never follows it with a write', async () => {
+    const { store } = makeStore();
+    const controller = new AbortController();
+    vi.mocked(isTauriAppPlatform).mockReturnValue(true);
+    vi.mocked(tauriFetch).mockImplementationOnce(async (_, init) => {
+      expect(init?.signal).toBe(controller.signal);
+      controller.abort();
+      return jsonResponse({ results: [] });
+    });
+    const client = new NotionClient(makeSettings(), store, controller.signal);
+    const result = await client.syncBookNotes('book-hash', 'Book', [makeNote()], () => null);
+    expect(result.success).toBe(false);
+    expect(controller.signal.aborted).toBe(true);
+    expect(tauriFetch).toHaveBeenCalledOnce();
+    expect(store.setNoteMapping).not.toHaveBeenCalled();
+    expect(store.clearBookMappings).not.toHaveBeenCalled();
+  });
+
+  test('cancels a rate-limit wait on disconnect without issuing another request', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const client = new NotionClient(makeSettings(), undefined, controller.signal);
+      fetchMock.mockResolvedValueOnce(jsonResponse({}, 429, { 'retry-after': '60' }));
+      const finished = vi.fn();
+      const request = client.validateToken().then(finished);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(vi.getTimerCount()).toBe(1);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(finished).toHaveBeenCalledWith(expect.objectContaining({ valid: false }));
+      await request;
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('checkpoints an acknowledged batch on disconnect and resumes only the remainder', async () => {
+    const { store, notes } = makeStore();
+    const controller = new AbortController();
+    const sizes: number[] = [];
+    const saved: object[] = [];
+    const input = Array.from({ length: 21 }, (_, i) => makeNote({ id: `n-${i}` }));
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/query')) return jsonResponse({ results: [] });
+      if (url.includes('/pages')) return jsonResponse({ id: PAGE_ID });
+      if (init.method === 'GET') return jsonResponse({ results: saved });
+      expect(init.signal).toBeUndefined();
+      const { children } = JSON.parse(init.body as string);
+      sizes.push(children.length);
+      controller.abort();
+      const results = children.map((block: object, i: number) => ({
+        ...block,
+        id: `b-${sizes.length}-${i}`,
+      }));
+      saved.push(...results);
+      return jsonResponse({ results });
+    });
+    const send = (signal?: AbortSignal) =>
+      new NotionClient(makeSettings(), store, signal).syncBookNotes(
+        'book-hash',
+        'Book',
+        input,
+        () => 'Chapter',
+      );
+
+    expect((await send(controller.signal)).success).toBe(false);
+    expect(sizes).toEqual([100]);
+    expect(notes.get(`${TARGET_ID}:book-hash:n-19`)?.blockIds).toContain('b-1-99');
+    expect((await send()).success).toBe(true);
+    expect(sizes).toEqual([100, 5]);
+    expect(new Set([...notes.values()].flatMap((n) => n.blockIds)).size).toBe(105);
   });
 
   test('retries a 429 using Retry-After', async () => {

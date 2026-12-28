@@ -5,11 +5,10 @@ import FoliateViewer from '@/app/reader/components/FoliateViewer';
 import { clearBookProgress, setBookProgress, useBookProgress } from '@/store/readerProgressStore';
 import type { BookProgress } from '@/types/book';
 
-// A page turn writes the book's progress. The hooks that follow it (progress sync and save, KOSync,
-// file sync, translation) must, but the viewer and what it holds (paragraph mode, overlays, menus)
-// must not re-render with them.
-
-const counts = vi.hoisted(() => ({ followers: 0, paragraph: 0 }));
+// A progress write should reach the hooks that requested it without also
+// rendering the viewer, its overlays or inactive page translation.
+const counts = vi.hoisted(() => ({ followers: 0, paragraph: 0, translation: 0 }));
+const translation = vi.hoisted(() => ({ enabled: true }));
 const readerState = vi.hoisted(() => ({
   setProgress: vi.fn(),
   getViewState: () => ({}),
@@ -88,8 +87,8 @@ vi.mock('@/app/reader/hooks/useFileSync', () => ({
 }));
 vi.mock('@/app/reader/hooks/useTextTranslation', () => ({
   useTextTranslation: (key: string) => {
-    counts.followers++;
-    useBookProgress(key);
+    counts.translation++;
+    useBookProgress(translation.enabled ? key : null);
   },
 }));
 vi.mock('@/hooks/useBackgroundTexture', () => ({
@@ -126,6 +125,7 @@ const turnTo = (page: number) =>
 
 afterEach(() => {
   cleanup();
+  translation.enabled = true;
   clearBookProgress('test-book');
 });
 
@@ -133,12 +133,24 @@ describe('FoliateViewer on a page turn', () => {
   it('re-renders only the hooks that follow the reading position', () => {
     render(<FoliateViewer {...props} />);
     turnTo(1);
-    const { followers, paragraph } = counts;
+    const { followers, paragraph, translation: translated } = counts;
 
     turnTo(2);
     turnTo(3);
 
     expect(counts.followers).toBeGreaterThan(followers);
     expect(counts.paragraph).toBe(paragraph);
+    expect(counts.translation).toBeGreaterThan(translated);
+  });
+
+  it('skips the translation hook on every turn when it is off', () => {
+    translation.enabled = false;
+    render(<FoliateViewer {...props} />);
+    turnTo(1);
+    const start = { ...counts };
+    for (let i = 2; i <= 121; i++) turnTo(i);
+    expect(counts.followers).toBeGreaterThan(start.followers);
+    expect(counts.translation - start.translation).toBe(0);
+    expect(counts.paragraph).toBe(start.paragraph);
   });
 });

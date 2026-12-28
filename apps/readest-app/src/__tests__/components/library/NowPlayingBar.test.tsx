@@ -62,7 +62,7 @@ const mockManager = vi.hoisted(() => {
   }
   return new MockSessionManager();
 });
-vi.mock('@/services/tts', () => ({
+vi.mock('@/services/tts/TTSSessionManager', () => ({
   ttsSessionManager: mockManager,
 }));
 

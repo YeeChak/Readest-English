@@ -113,6 +113,21 @@ export const mergeSyncedGlobalSettings = (
 ): SystemSettings => {
   let merged = keepLocal(fromDisk, local, WINDOW_LOCAL_FIELDS);
   merged.readwise = keepLocal(fromDisk.readwise, local.readwise, ['lastSyncedAt']);
+  const here = local.readwise;
+  const there = fromDisk.readwise;
+  if (here.accessToken !== there.accessToken || here.baseUrl !== there.baseUrl) {
+    // A different account must not inherit the old window's export cutoff.
+    merged.readwise.noteCursors = there.noteCursors ?? {
+      baseline: there.lastSyncedAt ?? 0,
+      byBook: {},
+    };
+  } else if (here.noteCursors) {
+    const byBook = { ...here.noteCursors.byBook };
+    for (const [hash, time] of Object.entries(there.noteCursors?.byBook ?? {})) {
+      byBook[hash] = Math.max(byBook[hash] ?? 0, time);
+    }
+    merged.readwise.noteCursors = { baseline: here.noteCursors.baseline, byBook };
+  }
   merged.pagebound = keepLocal(fromDisk.pagebound, local.pagebound, ['lastSyncedAt']);
   merged.notion = keepLocal(fromDisk.notion, local.notion, ['lastSyncedAt']);
   // The provider selection changes only with a provider switch (below).

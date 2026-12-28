@@ -3,7 +3,7 @@
  * The desktop / tablet dictionary popup can be resized from a corner grip
  * (#7344) and moved by its title row (#7713). Only the size is remembered.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 
 vi.mock('@/hooks/useResponsiveSize', () => ({
@@ -35,7 +35,20 @@ const PADDING = 10;
 const CELL = { w: 1200, h: 800 };
 const SIZE_KEY = 'readest-dictionary-popup-size';
 
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+
 afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
   localStorage.removeItem(SIZE_KEY);
 });
 
@@ -82,19 +95,6 @@ const boxOf = (popup: HTMLElement) => ({
 });
 
 describe('DictionaryPopup resize grip', () => {
-  beforeAll(() => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-  });
-  afterEach(cleanup);
-  afterAll(() => vi.unstubAllGlobals());
-
   it('grows from the top-start corner with the pointer and lets go of the word', () => {
     const { container, popup, grip } = renderPopup();
     expect(container.querySelector('.popup-triangle-inner')).toBeTruthy();
@@ -164,16 +164,38 @@ describe('DictionaryPopup resize grip', () => {
     expect(localStorage.getItem(SIZE_KEY)).toBeNull();
   });
 
-  it('clamps an oversized preference to the viewport without overwriting it', () => {
+  it('clamps an oversized preference above the word without overwriting it', () => {
     const saved = JSON.stringify({ w: 5000, h: 5000 });
     localStorage.setItem(SIZE_KEY, saved);
     const { popup } = renderPopup();
     expect(boxOf(popup)).toMatchObject({
       x: PADDING,
+      y: PADDING,
       w: window.innerWidth - 2 * PADDING,
-      h: window.innerHeight - 2 * PADDING,
+      h: 460 - PADDING,
     });
     expect(localStorage.getItem(SIZE_KEY)).toBe(saved);
+  });
+
+  it.each([true, false])('keeps the word visible in a short pane (saved=%s)', (saved) => {
+    const preferred = saved ? JSON.stringify({ w: 650, h: 480 }) : null;
+    if (preferred) localStorage.setItem(SIZE_KEY, preferred);
+    vi.stubGlobal('innerWidth', 390);
+    vi.stubGlobal('innerHeight', 530);
+    const { container } = render(
+      <DictionaryPopup
+        word='reading'
+        position={{ dir: 'down', point: { x: 10, y: 136 } }}
+        trianglePosition={{ dir: 'down', point: { x: 185, y: 250 } }}
+        popupWidth={370}
+        popupHeight={360}
+        cellInsets={{ top: 20, bottom: 24, left: 0, right: 0 }}
+      />,
+    );
+    const popup = container.querySelector<HTMLElement>('.popup-container')!;
+    expect(boxOf(popup)).toEqual({ x: 10, y: 256, w: 370, h: 240 });
+    expect(container.querySelector('.popup-triangle-inner.visible')).toBeTruthy();
+    expect(localStorage.getItem(SIZE_KEY)).toBe(preferred);
   });
 
   it.each(['{', '{"w":199,"h":300}', '{"w":300,"h":"400"}'])('ignores invalid size %s', (saved) => {
@@ -183,19 +205,6 @@ describe('DictionaryPopup resize grip', () => {
 });
 
 describe('DictionaryPopup title-row move', () => {
-  beforeAll(() => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-  });
-  afterEach(cleanup);
-  afterAll(() => vi.unstubAllGlobals());
-
   it('moves with the pointer at its size and lets go of the word', () => {
     const { container, popup, titleRow } = renderPopup();
 

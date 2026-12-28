@@ -8,7 +8,8 @@ param(
     [switch]$SkipFrontend,
     [switch]$SkipRust,
     [switch]$Install,
-    [string]$Device
+    [string]$Device,
+    [string]$OutputDirectory = 'target\android-release'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,7 +17,10 @@ $app = Join-Path $root 'apps\readest-app'
 $android = Join-Path $app 'src-tauri\gen\android'
 $target = 'aarch64-linux-android'
 $library = Join-Path $root "target\$target\$Profile\libreadestlib.so"
-$output = Join-Path $root 'target\android-release'
+if (-not [IO.Path]::IsPathRooted($OutputDirectory)) {
+    $OutputDirectory = Join-Path $root $OutputDirectory
+}
+$output = [IO.Path]::GetFullPath($OutputDirectory)
 $version = (Get-Content -Raw -LiteralPath "$app\package.json" | ConvertFrom-Json).version
 $apk = Join-Path $output "Readest_${version}_arm64-release-signed.apk"
 $keystore = Join-Path $env:USERPROFILE '.android\readest-local.jks'
@@ -130,7 +134,9 @@ try {
     Invoke-BuildStep Gradle {
         $options = @('assembleArm64Release', '-x', 'rustBuildArm64Release')
         if ($Profile -eq 'android-fast') {
-            $options += @('-x', 'lintVitalAnalyzeArm64Release', '-x', 'lintVitalAnalyzeFossRelease')
+            # Skip the QA variant's lint entry point. Excluding individual
+            # analyzers still builds lint models for every Android plugin.
+            $options += @('-x', ':app:lintVitalArm64Release')
         }
         Push-Location -LiteralPath $android
         try { Invoke-BuildCommand '.\gradlew.bat' $options } finally { Pop-Location }

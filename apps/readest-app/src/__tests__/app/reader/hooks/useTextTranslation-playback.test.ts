@@ -101,3 +101,44 @@ it('translates the start of the next loaded section while the last paragraphs ar
   await waitFor(() => expect(translation(next![0]!)).toBe('Перевод: Two 1'));
   hook.unmount();
 });
+
+it('locates speech under inline wrappers without probing unrelated paragraphs', async () => {
+  const hook = renderWith('both');
+  try {
+    const [group] = loadSections(Array.from({ length: 120 }, (_, i) => 'Sentence ' + i));
+    const offscreen = vi.spyOn(group![0]!, 'contains');
+    const start = group![50]!;
+    const end = group![52]!;
+    start.innerHTML = '<span><b>Sentence 50</b></span>';
+    end.innerHTML = '<i>Sentence 52</i>';
+    const playbackRange = start.ownerDocument.createRange();
+    playbackRange.setStart(start.querySelector('b')!.firstChild!, 1);
+    playbackRange.setEnd(end.querySelector('i')!.firstChild!, 4);
+    eventDispatcher.dispatch('tts-position', { bookKey: 'book', playbackRange });
+
+    expect(offscreen).not.toHaveBeenCalled();
+    await waitFor(() => expect(translation(group![57]!)).toBe('Перевод: Sentence 57'));
+    expect(translation(group![47]!)).toBeUndefined();
+    expect(translation(group![48]!)).toBe('Перевод: Sentence 48');
+    expect(translation(group![58]!)).toBeUndefined();
+  } finally {
+    hook.unmount();
+  }
+});
+
+it('ignores a range from a removed section and indexes its replacement', async () => {
+  const hook = renderWith('translated');
+  try {
+    const [oldSection] = loadSections(['Removed text']);
+    const range = oldSection![0]!.ownerDocument.createRange();
+    range.selectNodeContents(oldSection![0]!);
+    view.replaceChildren();
+    const [next] = loadSections(['New first', 'New second']);
+    eventDispatcher.dispatch('tts-position', { bookKey: 'book', playbackRange: range });
+    speak(next![1]!);
+    await waitFor(() => expect(translation(next![0]!)).toBe('Перевод: New first'));
+    expect(translation(oldSection![0]!)).toBeUndefined();
+  } finally {
+    hook.unmount();
+  }
+});

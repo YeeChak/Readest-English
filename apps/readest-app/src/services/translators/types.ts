@@ -63,6 +63,8 @@ export interface TranslationCache {
 }
 
 export interface UseTranslatorOptions extends TranslationContext {
+  /** Defer provider discovery and book sync while inline translation is off. */
+  enabled?: boolean;
   /** The book being translated: its translations sync with Book Data. */
   bookHash?: string;
   provider?: TranslatorName;

@@ -61,6 +61,7 @@ vi.mock('@/types/view', () => ({
       open: async (book: unknown) => {
         view.book = book;
       },
+      addAnnotation: vi.fn(),
       init: async () => {},
       goToFraction: async () => {},
       renderer: new Proxy(() => anyCall, {
@@ -115,22 +116,28 @@ vi.mock('@/app/reader/components/BrightnessOverlay', () => ({ default: () => nul
 vi.mock('@/app/reader/components/ImageViewer', () => ({ default: () => null }));
 vi.mock('@/app/reader/components/TableViewer', () => ({ default: () => null }));
 
+async function renderViewer(config = {}) {
+  const props = {
+    bookKey: 'test-book',
+    bookDoc: { metadata: {} },
+    config,
+    gridInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+    contentInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+  } as unknown as ComponentProps<typeof FoliateViewer>;
+  vi.mocked(useFoliateEvents).mockClear();
+  const { rerender } = render(<FoliateViewer {...props} />);
+  const calls = vi.mocked(useFoliateEvents).mock.calls;
+  await waitFor(() => expect(calls.some(([v]) => v)).toBe(true));
+  const [view, events] = calls.find(([v]) => v)!;
+  return { props, rerender, view: view!, onLoad: events!.onLoad! };
+}
+
 // `useFoliateEvents` binds its handlers once, when the view is created, so
 // the load handler is the one from that render. A section loaded after the
 // reader switches theme must still get the live theme class, or the book's own
 // `body.theme-dark` rules never apply to it.
 it('stamps a section loaded after a theme switch with the live theme', async () => {
-  const props = {
-    bookKey: 'test-book',
-    bookDoc: { metadata: {} },
-    config: {},
-    gridInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    contentInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-  } as unknown as ComponentProps<typeof FoliateViewer>;
-  const { rerender } = render(<FoliateViewer {...props} />);
-  // The view binding happens on the first render that has a view.
-  await waitFor(() => expect(vi.mocked(useFoliateEvents).mock.calls.some(([v]) => v)).toBe(true));
-  const boundOnLoad = vi.mocked(useFoliateEvents).mock.calls.find(([view]) => view)![1]!.onLoad!;
+  const { props, rerender, onLoad } = await renderViewer();
 
   themeState.isDarkMode = true;
   rerender(<FoliateViewer {...props} />);
@@ -139,7 +146,7 @@ it('stamps a section loaded after a theme switch with the live theme', async () 
   const doc = Object.assign(document.implementation.createHTMLDocument('section'), {
     isEventListenersAdded: true,
   });
-  boundOnLoad(new CustomEvent('load', { detail: { doc, index: 1 } }));
+  onLoad(new CustomEvent('load', { detail: { doc, index: 1 } }));
   expect(doc.body.classList.contains('theme-dark')).toBe(true);
 });
 
@@ -148,15 +155,7 @@ it('stamps a section loaded after a theme switch with the live theme', async () 
 // loads) must still stamp the loaded sections, and leave the loading one to its load handler.
 it('re-stamps the loaded sections on a theme switch while another section loads', async () => {
   themeState.isDarkMode = false;
-  const props = {
-    bookKey: 'test-book',
-    bookDoc: { metadata: {} },
-    config: {},
-    gridInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    contentInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-  } as unknown as ComponentProps<typeof FoliateViewer>;
-  const { rerender } = render(<FoliateViewer {...props} />);
-  await waitFor(() => expect(vi.mocked(useFoliateEvents).mock.calls.some(([v]) => v)).toBe(true));
+  const { props, rerender } = await renderViewer();
 
   const loaded = document.implementation.createHTMLDocument('section');
   const loading = document.implementation.createDocument('http://www.w3.org/1999/xhtml', 'html');
@@ -182,21 +181,29 @@ it('re-stamps the loaded sections on a theme switch while another section loads'
   expect(errors).toEqual([]);
 });
 
+it('does not replay stale highlights from the load handler after the book has changed', async () => {
+  const { props, rerender, view, onLoad } = await renderViewer({
+    booknotes: [{ type: 'annotation', style: 'highlight', cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:3)' }],
+  });
+  const doc = Object.assign(document.implementation.createHTMLDocument('section'), {
+    isEventListenersAdded: true,
+  });
+  vi.useFakeTimers();
+  try {
+    onLoad(new CustomEvent('load', { detail: { doc, index: 1 } }));
+    rerender(<FoliateViewer {...props} config={{ ...props.config, booknotes: [] }} />);
+    vi.advanceTimersByTime(200);
+    expect(view.addAnnotation).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // The paginator takes the page color off the body once the load handlers are
 // done, so Hide Text Ahead of Highlight needs it kept before that.
 it('keeps the page color of a section that loads', async () => {
   themeState.isDarkMode = false;
-  const props = {
-    bookKey: 'test-book',
-    bookDoc: { metadata: {} },
-    config: {},
-    gridInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-    contentInsets: { top: 0, right: 0, bottom: 0, left: 0 },
-  } as unknown as ComponentProps<typeof FoliateViewer>;
-  vi.mocked(useFoliateEvents).mockClear();
-  render(<FoliateViewer {...props} />);
-  await waitFor(() => expect(vi.mocked(useFoliateEvents).mock.calls.some(([v]) => v)).toBe(true));
-  const onLoad = vi.mocked(useFoliateEvents).mock.calls.find(([view]) => view)![1]!.onLoad!;
+  const { onLoad } = await renderViewer();
 
   const frame = document.createElement('iframe');
   document.body.append(frame);

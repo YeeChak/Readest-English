@@ -179,6 +179,57 @@ open class NativePaperTurnTest {
     protected fun absColor(a: Int, b: Int) = maxOf(kotlin.math.abs(Color.red(a) - Color.red(b)),
         kotlin.math.abs(Color.green(a) - Color.green(b)), kotlin.math.abs(Color.blue(a) - Color.blue(b)))
 
+    @Test fun reusesOnlyIdlePixelsAcrossRotation() {
+        Harness().use { f ->
+            val field = NativePaperTurn::class.java.getDeclaredField("stagingBitmaps").apply { isAccessible = true }
+            val pool = field.get(f.paper) as Collection<*>
+            val density = f.activity.resources.displayMetrics.density
+            fun capture(name: String, cols: Int, rows: Int) {
+                val result = f.command("capture") {
+                    // With edge-to-edge windows the activity bar covers the top of the fixture.
+                    key = name; requestId = ++f.request; y = (h - rows) / density
+                    width = cols / density; height = rows / density
+                }
+                assertTrue(result.getBoolean("ready"))
+            }
+            capture("portrait", 180, 320)
+            val first = pool.singleOrNull() as Bitmap?
+            f.color("lime")
+            capture("landscape", 320, 180)
+            // A failed hardware copy leaves ownership with the captured page.
+            if (first != null && pool.isNotEmpty()) assertSame(first, pool.single())
+            f.command("cover") { key = "landscape" }
+            f.awaitNativeColor(Color.GREEN, 20, 20)
+            f.awaitNativeColor(Color.GREEN, 299, 159)
+        }
+    }
+
+    @Test fun aStationaryFingerDoesNotScheduleAnotherCurlFrame() {
+        Harness().use { f ->
+            f.capture("red")
+            f.color("lime"); f.capture("green")
+            f.touch(MotionEvent.ACTION_DOWN, w - 5f)
+            f.command("start") { key = "red"; destination = "green" }
+            f.touch(MotionEvent.ACTION_MOVE, w * 0.4f)
+            f.awaitNativeColor(Color.GREEN, w - 5, h / 2)
+            val queued = NativePaperTurn::class.java.getDeclaredField("drawScheduled").apply { isAccessible = true }
+            instrumentation.runOnMainSync {
+                fun move(x: Float) {
+                    val now = SystemClock.uptimeMillis()
+                    val e = MotionEvent.obtain(now, now, MotionEvent.ACTION_MOVE, x, h / 2f, 0)
+                    f.paper.touch(e); e.recycle()
+                }
+                move(w * 0.4f)
+                assertFalse("Same curl pose", queued.getBoolean(f.paper))
+                move(w * 0.3f)
+                assertTrue("New curl pose", queued.getBoolean(f.paper))
+            }
+            f.touch(MotionEvent.ACTION_UP, w * 0.3f)
+            f.command("animate") { commit = true }
+            f.command("finish")
+        }
+    }
+
     @Test fun reusesCapturePixelsAndBoundsTheResidentBank() {
         Harness().use { f ->
             val field = NativePaperTurn::class.java.getDeclaredField("stagingBitmaps").apply { isAccessible = true }
@@ -211,7 +262,8 @@ open class NativePaperTurnTest {
             f.command("cover") { key = "current" }
             f.color("linear-gradient(90deg,rgb(0,0,255) 50%,rgb(255,255,0) 50%)"); f.capture("next", columns = 2)
             val started = f.command("start") { key = "current"; destination = "next"; progress = 0.6f; columns = 2; flip = true }
-            assertEquals(runtimeShader, started.optBoolean("canPipelineCapture", false))
+            assertFalse(started.getBoolean("canPipelineCapture"))
+            assertEquals(runtimeShader, started.getBoolean("deferNavigation"))
             // Mid-turn, the inner column is still the current spread's page.
             f.awaitNativeColor(Color.RED, 4, h / 2)
             f.command("animate") { commit = true }
@@ -384,6 +436,32 @@ open class NativePaperTurnTest {
             f.awaitNativeColor(Color.GREEN)
             f.command("finish")
             assertEquals(Color.GREEN, f.activityPixel())
+        }
+    }
+
+    @Test fun anchorsNewAndReusedCoversToTheWebViewInItsOwnWindow() {
+        Harness().use { f ->
+            for (offset in listOf(12, 31)) {
+                instrumentation.runOnMainSync {
+                    f.web.translationX = offset.toFloat()
+                    f.web.translationY = (offset * 2).toFloat()
+                }
+                f.capture("offset-$offset")
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync {
+                    val host = f.nativeView().host
+                    val attrs = host.rootView.layoutParams as WindowManager.LayoutParams
+                    val position = IntArray(2)
+                    f.web.getLocationInWindow(position)
+                    assertEquals(0, attrs.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+                    assertEquals(position[0], attrs.x)
+                    assertEquals(position[1], attrs.y)
+                    val actual = IntArray(2)
+                    f.web.getLocationOnScreen(position)
+                    host.getLocationOnScreen(actual)
+                    assertArrayEquals("Cover must match the captured pixels", position, actual)
+                }
+            }
         }
     }
 
@@ -592,6 +670,237 @@ open class NativePaperTurnTest {
         }
     }
 
+    @Test fun theFastChannelTakesOnlyPreviewHintsFromTheAppDocument() {
+        assumeTrue(androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER))
+        val hint = """{"owner":7,"generation":9,"turnId":5,"key":"here","previous":"back","columns":1,
+            "rtl":true,"screenX":20.25,"screenY":43,"x":0,"y":0,"width":400,"height":700}"""
+        assertNull(parsePaperPreview("{"))
+        assertNull(parsePaperPreview(hint)?.downTime)
+        assertEquals(1234L, parsePaperPreview(hint.replace("{", """{"downTime":1234,"""))?.downTime)
+        assertNull(parsePaperPreview(hint.replace("{", """{"downTime":null,""")))
+        assertNull(parsePaperPreview(hint.replace("400", "0")))
+        assertNull(parsePaperPreview(hint.replace("here", "a".repeat(4096))))
+        Harness().use { f ->
+            val received = mutableListOf<NativePaperArgs>()
+            val done = CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                addPaperPreviewChannel(f.web) { received.add(it); done.countDown() }
+                f.web.loadDataWithBaseURL("http://tauri.localhost/", """
+                    <body><iframe></iframe><script>
+                    const hint = $hint;
+                    frames[0].readestPaperPreview?.postMessage(JSON.stringify({...hint,key:'frame'}));
+                    readestPaperPreview.postMessage(JSON.stringify({...hint,op:'start'}));
+                    readestPaperPreview.postMessage(JSON.stringify(hint));
+                    </script></body>
+                """, "text/html", "UTF-8", null)
+            }
+            assertTrue("App hint arrived", done.await(5, TimeUnit.SECONDS))
+            instrumentation.waitForIdleSync()
+            val args = received.single()
+            assertEquals("here", args.key)
+            assertEquals("", args.next)
+            assertEquals("back", args.previous)
+            assertEquals(7, args.owner)
+            assertEquals(9, args.generation)
+            assertEquals(5, args.turnId)
+            assertEquals(20.25f, args.screenX, 0f)
+            assertTrue(args.rtl)
+        }
+    }
+
+    @Test fun readsOnlyTheMatchingCompletedTurnStepWithoutReplayingIt() {
+        Harness().use { f ->
+            f.capture("front")
+            f.color("blue")
+            f.capture("back")
+            val result = f.command("start") {
+                key = "front"; destination = "back"; forward = true
+                requestId = 9; turnId = 4; progress = 0.3f
+            }
+            val seen = ArrayList<String>()
+            fun ask(token: String) = f.paper.readStatus(token) { seen.add(it.toString()) }
+            instrumentation.runOnMainSync {
+                for (wrong in listOf("2/0/4/start/9", "1/2/4/start/9", "1/0/5/start/9",
+                    "1/0/4/animate/9", "1/0/4/start/8")) ask(wrong)
+                assertTrue("A different reader or step must not release this turn", seen.isEmpty())
+                ask("1/0/4/start/9")
+                assertEquals(listOf(result.toString()), seen)
+            }
+            f.command("animate") { turnId = 4; requestId = 10; commit = true }
+            val finished = CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                f.holdPresentation = true
+                f.paper.command(f.args("finish") { turnId = 4; requestId = 11 }) { _, _ -> finished.countDown() }
+                ask("1/0/4/start/9")
+                ask("1/0/4/finish/11")
+                assertEquals("An unfinished handoff is never acknowledged early", 1, seen.size)
+                f.heldPresentations.toList().forEach { it() }
+            }
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                assertEquals(2, seen.size)
+                f.paper.dispose()
+                ask("1/0/4/finish/11")
+                assertEquals("Closing the reader clears its receipt", 2, seen.size)
+            }
+        }
+    }
+
+    @Test fun statusChannelIsReadOnlyAndOnlyRespondsToTheAppFrame() {
+        Harness().use { f ->
+            val received = mutableListOf<String>()
+            val done = CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                addPaperStatusChannel(f.web) { key, reply ->
+                    received.add(key)
+                    reply(JSObject().put("cancelled", true))
+                }
+                f.web.loadDataWithBaseURL("http://tauri.localhost/", """
+                    <body><iframe></iframe><script>
+                    frames[0].readestPaperStatus?.postMessage('frame');
+                    readestPaperStatus.addEventListener('message', e => {
+                      const response = JSON.parse(e.data);
+                      if (response.ticket === 'main' && response.result.cancelled) document.title='received';
+                    });
+                    readestPaperStatus.postMessage('main');
+                    </script></body>
+                """, "text/html", "UTF-8", null)
+                f.web.webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onReceivedTitle(view: WebView, title: String?) {
+                        if (title == "received") done.countDown()
+                    }
+                }
+            }
+            assertTrue("Status reaches the calling app frame", done.await(4, TimeUnit.SECONDS))
+            assertEquals(listOf("main"), received)
+        }
+    }
+
+    /** Keep the offer and the motion samples in the same UI task, so the test
+     * cannot accidentally exercise the long-press path on a busy emulator. */
+    private fun offer(f: Harness, afterMove: Boolean = false, adjust: NativePaperArgs.() -> Unit = {}) {
+        instrumentation.runOnMainSync {
+            val scale = f.web.resources.displayMetrics.density
+            val now = SystemClock.uptimeMillis()
+            fun input(action: Int, x: Float) {
+                val event = MotionEvent.obtain(now, now, action, x, h / 2f, 0)
+                f.paper.touch(event); event.recycle()
+            }
+            input(MotionEvent.ACTION_DOWN, w - 5f)
+            val args = f.args("prime") {
+                key = "red"; next = "green"; turnId = 1
+                screenX = (w - 5f) / scale; screenY = h / 2f / scale
+                adjust()
+            }
+            fun send() = f.paper.command(args) { _, error -> assertNull(error) }
+            if (!afterMove) send()
+            input(MotionEvent.ACTION_MOVE, w - 7f)
+            assertEquals(idlePaperAlpha(runtimeShader), f.nativeView().host.alpha, 0f)
+            input(MotionEvent.ACTION_MOVE, w * 0.35f)
+            if (afterMove) {
+                assertEquals(idlePaperAlpha(runtimeShader), f.nativeView().host.alpha, 0f)
+                send()
+            }
+            assertFalse("Only start may claim the drag", f.paper.isNativePaperDragging())
+        }
+    }
+
+    @Test fun onlyAFreshOfferCanShowAnEarlyPoseAndCancellationRestoresTheLivePage() {
+        Harness().use { f ->
+            f.capture("red"); f.color("lime"); f.capture("green"); f.color("red"); f.command("idle")
+            fun alpha() = f.nativeView().host.alpha
+            val idle = idlePaperAlpha(runtimeShader)
+            offer(f) { screenX += 70f }; assertEquals(idle, alpha(), 0f)
+            offer(f) { downTime = 0L }; assertEquals(idle, alpha(), 0f)
+            offer(f) { generation++ }; assertEquals(idle, alpha(), 0f)
+            offer(f) { owner++ }; assertEquals(idle, alpha(), 0f)
+            offer(f) { width /= 2 }; assertEquals(idle, alpha(), 0f)
+            offer(f) { next = "missing" }; assertEquals(idle, alpha(), 0f)
+            offer(f) { rtl = true }; assertEquals(idle, alpha(), 0f)
+            offer(f)
+            assertEquals(if (runtimeShader) 1f else idle, alpha(), 0f)
+            f.touch(MotionEvent.ACTION_CANCEL, w * 0.35f)
+            assertEquals(idle, alpha(), 0f)
+            offer(f, afterMove = true) { rtl = true; previous = "green" }
+            assertEquals(if (runtimeShader) 1f else idle, alpha(), 0f)
+            Thread.sleep(150)
+            instrumentation.waitForIdleSync()
+            assertEquals(idle, alpha(), 0f)
+            assertEquals(Color.RED, f.activityPixel())
+        }
+    }
+
+    @Test fun unbatchedInputEndsAtTheFirstDecisiveMotionAndCannotOutliveTheContact() {
+        assumeTrue(runtimeShader)
+        Harness().use { f ->
+            f.capture("red"); f.color("lime"); f.capture("green"); f.color("red"); f.command("idle")
+            val field = NativePaperTurn::class.java.getDeclaredField("immediateInput").apply { isAccessible = true }
+            instrumentation.runOnMainSync {
+                val now = SystemClock.uptimeMillis()
+                fun send(action: Int, x: Float, y: Float = h / 2f) {
+                    val e = MotionEvent.obtain(now, now, action, x, y, 0)
+                    try { f.paper.touch(e) } finally { e.recycle() }
+                }
+                send(MotionEvent.ACTION_DOWN, w / 2f)
+                assertTrue(field.getBoolean(f.paper))
+                send(MotionEvent.ACTION_MOVE, w / 2f + 1)
+                assertTrue(field.getBoolean(f.paper))
+                send(MotionEvent.ACTION_MOVE, w - 5f)
+                assertFalse(field.getBoolean(f.paper))
+                send(MotionEvent.ACTION_UP, w - 5f)
+                send(MotionEvent.ACTION_DOWN, w / 2f)
+                send(MotionEvent.ACTION_MOVE, w / 2f, h - 5f)
+                assertFalse(field.getBoolean(f.paper))
+                send(MotionEvent.ACTION_DOWN, w / 2f)
+                send(MotionEvent.ACTION_CANCEL, w / 2f)
+                assertFalse(field.getBoolean(f.paper))
+                send(MotionEvent.ACTION_DOWN, w / 2f)
+                assertTrue(field.getBoolean(f.paper))
+            }
+            Thread.sleep(90)
+            instrumentation.runOnMainSync {
+                assertFalse(field.getBoolean(f.paper))
+                assertEquals(0f, f.nativeView().host.alpha, 0f)
+            }
+        }
+    }
+
+    @Test fun confirmedPreviewTracksTheFingerAndSurvivesItsOldTimeout() {
+        Harness().use { f ->
+            f.capture("red"); f.color("lime"); f.capture("green"); f.color("red"); f.command("idle")
+            offer(f)
+            val started = f.command("start") { key = "red"; destination = "green"; turnId = 1 }
+            assertTrue(started.getBoolean("touchTracked"))
+            f.awaitNativeColor(Color.GREEN, w - 5, h / 2)
+            Thread.sleep(120)
+            assertEquals(1f, f.nativeView().host.alpha, 0f)
+            f.touch(MotionEvent.ACTION_UP, w * 0.35f)
+            f.command("animate") { turnId = 1; commit = false }
+            f.awaitNativeColor(Color.RED)
+            f.command("finish") { turnId = 1 }
+        }
+    }
+
+    @Test fun earlySwipeWithoutAClaimLeavesTheWebViewVisibleAndBothPagesUsable() {
+        Harness().use { f ->
+            f.capture("red")
+            f.color("lime"); f.capture("green")
+            f.command("idle")
+            f.touch(MotionEvent.ACTION_DOWN, w - 5f)
+            f.touch(MotionEvent.ACTION_MOVE, w - 45f)
+            instrumentation.runOnMainSync {
+                assertFalse(f.paper.isNativePaperDragging())
+                assertEquals(idlePaperAlpha(runtimeShader), f.nativeView().host.alpha, 0f)
+            }
+            f.touch(MotionEvent.ACTION_CANCEL, w - 45f)
+            assertTrue(absColor(Color.GREEN, f.activityPixel()) < 5)
+            f.command("start") { key = "green"; destination = "red"; progress = 0.25f }
+            f.command("animate") { commit = true }
+            f.awaitNativeColor(Color.RED)
+            f.command("finish")
+        }
+    }
+
     @Test fun followsNativeTouchAndKeepsThePreviousSheetUntilTheLivePageIsPresented() {
         Harness().use { f ->
             f.capture("one"); f.command("cover") { key = "one" }
@@ -670,6 +979,23 @@ open class NativePaperTurnTest {
         }
     }
 
+    @Test fun aRecentlyDrawnPageIsStillAvailableWhenTheReaderReverses() {
+        Harness().use { f ->
+            val limit = maxResidentPages(f.activity)
+            f.capture("return")
+            f.capture("cold")
+            for (i in 2 until limit) f.capture("page-$i")
+            f.command("cover") { key = "return" }
+            f.awaitNativeColor(Color.RED)
+            f.command("cover") { key = "page-2" }
+            val keys = f.capture("ahead").getJSONArray("keys")
+            val bank = (0 until keys.length()).map { keys.getString(it) }
+            assertEquals(limit, bank.size)
+            assertTrue(bank.containsAll(listOf("return", "page-2", "ahead")))
+            assertFalse("Evict the unused page instead of the one just shown", "cold" in bank)
+        }
+    }
+
     @Test fun removesAnUploadedAbortedPageBeforeReportingTheTextureBank() {
         Harness().use { f ->
             f.capture("obsolete")
@@ -678,9 +1004,13 @@ open class NativePaperTurnTest {
             assertFalse(next.getJSONArray("keys").toString().contains("obsolete"))
             f.command("cover") { key = "current" }
             f.awaitNativeColor(Color.RED)
-            for (key in listOf("next", "previous", "extra")) {
-                val metadata = f.capture(key)
-                assertTrue(metadata.getJSONArray("keys").length() <= 3)
+            val limit = maxResidentPages(f.activity)
+            for (i in 1..limit) {
+                val keys = f.capture("page-$i").getJSONArray("keys")
+                val bank = (0 until keys.length()).map { keys.getString(it) }
+                assertEquals(minOf(i + 1, limit), bank.size)
+                assertTrue("current" in bank && "page-$i" in bank)
+                assertFalse("obsolete" in bank)
             }
         }
     }
@@ -737,14 +1067,45 @@ open class NativePaperTurnTest {
         assertFalse("animate cancelled", out.get().first?.optBoolean("cancelled") ?: true)
     }
 
-    @Test fun offersSettleCapturesOnlyOnTheRuntimeShaderSurface() {
+    @Test fun defersRuntimeNavigationWithoutSchedulingCaptureOnTheRenderThread() {
         Harness().use { f ->
             f.capture("red"); f.command("cover") { key = "red" }
             f.color("lime"); f.capture("green"); f.color("red")
             val started = f.command("start") { key = "red"; destination = "green" }
-            assertEquals(runtimeShader, started.optBoolean("canPipelineCapture", false))
+            assertFalse(started.getBoolean("canPipelineCapture"))
+            assertEquals(runtimeShader, started.getBoolean("deferNavigation"))
             f.command("animate") { commit = true }
             f.command("finish")
+        }
+    }
+
+    @Test fun onlyACompletedPreContactCopyMayBeReusedByTheNextSwipe() {
+        assumeTrue("RuntimeShader handoff", runtimeShader)
+        Harness().use { f ->
+            f.capture("red")
+            f.command("cover") { key = "red" }
+            f.color("lime"); f.capture("green")
+            f.command("start") { key = "red"; destination = "green"; turnId = 7 }
+            f.command("animate") { commit = true; turnId = 7 }
+            f.color("blue")
+            assertTrue(f.speculative("blue").getBoolean("ready"))
+            f.touch(MotionEvent.ACTION_DOWN, w - 5f)
+            val ack = f.command("abortCapture") { requestId = f.request; key = "blue"; turnId = 7 }
+            assertTrue(ack.optBoolean("retained"))
+            f.color("red")
+            assertTrue(f.speculative("late").getBoolean("ready"))
+            val late = f.command("abortCapture") { requestId = f.request; key = "late"; turnId = 7 }
+            assertFalse(late.optBoolean("retained"))
+            f.touch(MotionEvent.ACTION_UP, w - 5f)
+            // A delayed callback can run after a very short tap has ended.
+            assertTrue(f.speculative("after-up").getBoolean("ready"))
+            val afterUp = f.command("abortCapture") { requestId = f.request; key = "after-up"; turnId = 7 }
+            assertFalse(afterUp.optBoolean("retained"))
+            f.color("lime"); f.command("finish") { turnId = 7 }
+            f.command("start") { key = "green"; destination = "blue"; turnId = 8 }
+            f.command("animate") { commit = true; turnId = 8 }
+            f.awaitNativeColor(Color.BLUE)
+            f.color("blue"); f.command("finish") { turnId = 8 }
         }
     }
 

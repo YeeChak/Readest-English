@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { eventDispatcher } from '@/utils/event';
 import { setFeatureEnabled } from '@/services/features/registry';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
@@ -65,6 +66,8 @@ const settle = async () => {
 };
 
 beforeEach(() => {
+  setFeatureEnabled('opds', true);
+  mockedSync.mockResolvedValue({ newBooks: [], totalNewBooks: 0, errors: [] });
   useSettingsStore.setState({
     settings: { opdsCatalogs: [catalog] } as unknown as SystemSettings,
   });
@@ -72,12 +75,119 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   currentUser = null;
   useLibraryStore.setState({ library: [], libraryLoaded: false, visibleLibrary: [] });
 });
 
 describe('useOPDSSubscriptions', () => {
+  const replace = (opdsCatalogs: OPDSCatalog[]) =>
+    act(() =>
+      useSettingsStore.setState(({ settings }) => ({ settings: { ...settings, opdsCatalogs } })),
+    );
+
+  test.each(
+    [
+      [],
+      [{ ...catalog, disabled: true }],
+      [{ ...catalog, autoDownload: false }],
+      [{ ...catalog, deletedAt: 42 }],
+    ].map((items) => ({ items })),
+  )('idle catalog set %# creates no interval or manual listener', async ({ items }) => {
+    replace(items);
+    useLibraryStore.getState().setLibrary([]);
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    const on = vi.spyOn(eventDispatcher, 'on');
+    renderHook(() => useOPDSSubscriptions());
+    await settle();
+    expect(mockedSync).not.toHaveBeenCalled();
+    expect(intervals).not.toHaveBeenCalled();
+    expect(on).not.toHaveBeenCalledWith('check-opds-subscriptions', expect.anything());
+  });
+
+  test('leaves the first auto-download trigger to the catalog manager and stops polling on opt-out', async () => {
+    replace([]);
+    useLibraryStore.getState().setLibrary([]);
+    vi.useFakeTimers();
+    renderHook(() => useOPDSSubscriptions());
+    replace([catalog]);
+    await settle();
+    expect(mockedSync).not.toHaveBeenCalled();
+    await act(async () => {
+      await eventDispatcher.dispatch('check-opds-subscriptions');
+    });
+    expect(mockedSync).toHaveBeenCalledOnce();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300000);
+    });
+    await settle();
+    expect(mockedSync).toHaveBeenCalledTimes(2);
+    replace([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300000);
+    });
+    expect(mockedSync).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test.each([
+    'unmount',
+    'disable',
+    'remove',
+    'credentials',
+  ])('cancels the affected subscription on %s', async (change) => {
+    const other = { ...catalog, id: 'cat-2' };
+    replace([catalog, other]);
+    useLibraryStore.getState().setLibrary([]);
+    const reply = Promise.withResolvers<Awaited<ReturnType<typeof syncSubscribedCatalogs>>>();
+    mockedSync.mockReturnValueOnce(reply.promise);
+    const { unmount } = renderHook(() => useOPDSSubscriptions());
+    await settle();
+    const getSignal = mockedSync.mock.calls[0]?.[4];
+    const first = getSignal?.(catalog);
+    const second = getSignal?.(other);
+    replace([{ ...catalog, sortOrder: 3 }, other]);
+    expect(first?.aborted).toBe(false);
+    if (change === 'unmount') unmount();
+    if (change === 'disable') act(() => setFeatureEnabled('opds', false));
+    if (change === 'remove') replace([other]);
+    if (change === 'credentials') replace([{ ...catalog, accessToken: 'different' }, other]);
+    await act(async () => reply.resolve({ newBooks: [], totalNewBooks: 0, errors: [] }));
+    expect(first?.aborted).toBe(true);
+    expect(second?.aborted).toBe(change === 'unmount' || change === 'disable');
+  });
+
+  test('an earlier library refresh cannot restart imports after unmount', async () => {
+    useLibraryStore.getState().setLibrary([]);
+    const { result, unmount } = renderHook(() => useOPDSSubscriptions());
+    const check = result.current.checkOPDSSubscriptions;
+    await settle();
+    unmount();
+    await check(true);
+    expect(mockedSync).toHaveBeenCalledOnce();
+  });
+
+  test('coalesces explicit requests for a replacement catalog while an old transfer finishes', async () => {
+    useLibraryStore.getState().setLibrary([]);
+    const waiting = Promise.withResolvers<Awaited<ReturnType<typeof syncSubscribedCatalogs>>>();
+    mockedSync.mockReturnValueOnce(waiting.promise);
+    renderHook(() => useOPDSSubscriptions());
+    await settle();
+    const replacement = { ...catalog, url: 'https://changed.invalid' };
+    replace([replacement]);
+    await act(async () => {
+      await eventDispatcher.dispatch('check-opds-subscriptions');
+      await eventDispatcher.dispatch('check-opds-subscriptions');
+    });
+    expect(mockedSync).toHaveBeenCalledOnce();
+    await act(async () => waiting.resolve({ newBooks: [], totalNewBooks: 0, errors: [] }));
+    await settle();
+    expect(mockedSync).toHaveBeenCalledTimes(2);
+    expect(mockedSync.mock.calls[1]?.[0]).toEqual([replacement]);
+  });
+
   test('persists a genuinely new downloaded book', async () => {
     useLibraryStore.getState().setLibrary([]);
     // Subsequent checks find nothing new (the entry is in knownEntryIds).
@@ -224,5 +334,3 @@ describe('useOPDSSubscriptions', () => {
     }
   });
 });
-
-setFeatureEnabled('opds', true);

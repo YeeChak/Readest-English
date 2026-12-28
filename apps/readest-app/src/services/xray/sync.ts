@@ -2,6 +2,7 @@ import { pushBookData, type BookDataListings } from '@/services/sync/bookData/en
 import type { BookDataDestination } from '@/services/sync/bookData/types';
 import { SYNC_BOOK_XRAY_DIR } from '@/services/sync/file/layout';
 import type { AppService } from '@/types/system';
+import { runWithConcurrency } from '@/utils/concurrency';
 import { md5Fingerprint } from '@/utils/md5';
 import {
   checkpointXRay,
@@ -45,45 +46,46 @@ const linksOf = (generation: number, batches: readonly XRayBatch[]) => {
   });
 };
 
-/** The links that read furthest from the start of the book; the first one met wins a tie. */
+// Every valid link advances the position. Process later starts first so each
+// suffix needs just its best next link and final position, not a copy of the
+// entire path. Stable sorting and strict improvement preserve first-wins ties.
 const furthest = (links: readonly Link[]): Link[] => {
-  const after = new Map<string, Link[]>();
-  for (const link of links) {
+  const paths = new Map<string, { link: Link; end: number }>();
+  for (const link of [...links].sort((a, b) => b.start - a.start)) {
+    if (link.end <= link.start) continue;
     const key = `${link.start}:${link.previous}`;
-    after.set(key, [...(after.get(key) ?? []), link]);
+    const end = paths.get(`${link.end}:${link.hash}`)?.end ?? link.end;
+    if (end > (paths.get(key)?.end ?? link.start)) paths.set(key, { link, end });
   }
-  const paths = new Map<string, Link[]>();
-  const pathFrom = (at: number, previous: string): Link[] => {
-    const key = `${at}:${previous}`;
-    let best = paths.get(key);
-    if (best) return best;
-    best = [];
-    for (const link of after.get(key) ?? []) {
-      const path = [link, ...pathFrom(link.end, link.hash)];
-      if (path.at(-1)!.end > (best.at(-1)?.end ?? at)) best = path;
-    }
-    paths.set(key, best);
-    return best;
-  };
-  return pathFrom(0, NONE);
+
+  const result: Link[] = [];
+  let step = paths.get(`0:${NONE}`);
+  while (step) {
+    const { link } = step;
+    result.push(link);
+    step = paths.get(`${link.end}:${link.hash}`);
+  }
+  return result;
 };
 
 const readBatch = async (
   dest: BookDataDestination,
   bookHash: string,
   file: string,
-  position: number,
+  { end, previous, hash }: Link,
 ): Promise<XRayBatch | null> => {
   const body = await dest.read(bookHash, SYNC_BOOK_XRAY_DIR, file).catch(() => null);
   if (!body) return null;
   try {
-    const { endCfi, data } = JSON.parse(new TextDecoder().decode(body)) as {
+    const raw = new TextDecoder().decode(body);
+    if (md5Fingerprint(`${previous}\n${raw}`) !== hash) return null;
+    const { endCfi, data } = JSON.parse(raw) as {
       endCfi?: unknown;
       data?: XRayData;
     };
     const lists = [data?.entities, data?.relationships, data?.events];
     return typeof endCfi === 'string' && lists.every(Array.isArray)
-      ? { position, endCfi, data: data! }
+      ? { position: end, endCfi, data: data! }
       : null;
   } catch {
     return null;
@@ -99,33 +101,51 @@ export const syncXRay = async (
   appService: AppService,
   bookHash: string,
   destinations: readonly BookDataDestination[],
+  signal?: AbortSignal,
 ): Promise<boolean> => {
   const listings: BookDataListings = new Map();
-  const remote = new Map<string, BookDataDestination>();
+  const remote = new Map<string, BookDataDestination[]>();
   for (const dest of destinations) {
+    if (signal?.aborted) return false;
     try {
       const files = await dest.list(bookHash, SYNC_BOOK_XRAY_DIR);
       listings.set(dest.id, files);
-      for (const file of files ?? []) if (!remote.has(file)) remote.set(file, dest);
+      for (const file of files ?? []) {
+        const sources = remote.get(file);
+        if (sources) sources.push(dest);
+        else remote.set(file, [dest]);
+      }
     } catch (err) {
       console.warn(`X-Ray listing on ${dest.id} failed`, err);
     }
   }
 
+  if (signal?.aborted) return false;
   const stored = await getXRayBatches(appService, bookHash);
-  let generation = await getXRayGeneration(appService, bookHash);
-  let batches = stored;
+  const storedGeneration = await getXRayGeneration(appService, bookHash);
+  if (signal?.aborted) return false;
+  let generation = storedGeneration;
+  let lastClear = storedGeneration;
   for (const file of remote.keys()) {
-    const cleared = Number((BATCH.exec(file) ?? CLEAR.exec(file))?.[1] ?? 0);
-    if (cleared > generation) {
-      generation = cleared;
-      batches = [];
-    }
+    const marker = CLEAR.exec(file);
+    const version = Number((marker ?? BATCH.exec(file))?.[1]);
+    if (!Number.isSafeInteger(version)) continue;
+    if (marker) lastClear = Math.max(lastClear, version);
+    generation = Math.max(generation, version);
   }
-  const links: Link[] = linksOf(generation, batches);
+  let batches = generation === storedGeneration ? stored : [];
+  const local = linksOf(generation, batches);
+  const links: Link[] = [...local];
+  const localEnd = batches.at(-1)?.position ?? 0;
+  let remoteEnd = 0;
   for (const file of remote.keys()) {
     const [, of, start, end, previous, hash] = BATCH.exec(file) ?? [];
-    if (Number(of) === generation && Number(end) > Number(start)) {
+    if (
+      Number(of) === generation &&
+      Number.isSafeInteger(Number(end)) &&
+      Number(end) > Number(start)
+    ) {
+      remoteEnd = Math.max(remoteEnd, Number(end));
       links.push({
         start: Number(start),
         end: Number(end),
@@ -135,15 +155,31 @@ export const syncXRay = async (
       });
     }
   }
-  const chain = furthest(links);
-  if ((chain.at(-1)?.end ?? 0) > (batches.at(-1)?.position ?? 0)) {
-    const read = await Promise.all(
-      chain.map(
-        ({ batch, file, end }) => batch ?? readBatch(remote.get(file!)!, bookHash, file!, end),
-      ),
-    );
+  const chain = remoteEnd > localEnd ? furthest(links) : [];
+  if ((chain.at(-1)?.end ?? 0) > localEnd) {
+    // Fetch a few batches at a time, preserving chain order. Stop scheduling
+    // reads on the first gap. Another destination may still have a good copy.
+    let missing = false;
+    const results = await runWithConcurrency(chain, 4, async (link) => {
+      if (link.batch) return link.batch;
+      for (const source of remote.get(link.file!) ?? []) {
+        if (missing || signal?.aborted) return null;
+        const batch = await readBatch(source, bookHash, link.file!, link);
+        if (batch) return batch;
+      }
+      missing = true;
+      return null;
+    });
     // All or nothing: a gap would read as the book never saying it.
-    if (read.every(Boolean)) batches = read as XRayBatch[];
+    const read = results.map((outcome) => ('result' in outcome ? outcome.result : null));
+    if (read.every((batch) => batch !== null)) batches = read;
+  }
+  if (signal?.aborted) return false;
+  // Never turn a newer, incomplete chain into a Clear on other devices.
+  // An explicit Clear still applies even if a later batch cannot be read.
+  if (!batches.length && generation > lastClear) {
+    if (lastClear === storedGeneration) return false;
+    generation = lastClear;
   }
   const changed = batches !== stored;
   if (changed) {
@@ -151,9 +187,11 @@ export const syncXRay = async (
     await checkpointXRay(appService);
   }
 
+  if (signal?.aborted) return changed;
   const files = new Map<string, string>();
   if (generation) files.set(`${generation}.json`, '{}');
-  for (const { file, body } of linksOf(generation, batches)) files.set(file, body);
+  const outgoing = changed && batches.length ? linksOf(generation, batches) : local;
+  for (const { file, body } of outgoing) files.set(file, body);
   await pushBookData(
     {
       id: SYNC_BOOK_XRAY_DIR,
@@ -169,6 +207,7 @@ export const syncXRay = async (
     bookHash,
     [...destinations],
     listings,
+    signal,
   );
   return changed;
 };

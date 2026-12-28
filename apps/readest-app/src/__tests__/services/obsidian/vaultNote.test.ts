@@ -243,6 +243,27 @@ describe('mergeVaultNote', () => {
     expect(text).toContain('^rd-a2\n\n> [!quote');
   });
 
+  it('keeps the first duplicate and relocated ids authoritative through deletes and inserts', () => {
+    const start = sync(createVaultNote(book), [hl('c'), hl('b'), hl('a'), hl('d')]);
+    const copy = '\n> Personal copy\n\n^rd-a\n';
+    const edits = [
+      hl('d', { deleted: true }),
+      hl('a', { text: 'new first\nextra' }),
+      hl('middle'),
+      hl('b', { note: 'new note' }),
+      hl('c', { text: 'relocated' }),
+    ];
+    const next = sync(start.text + copy, edits, start.written);
+    expect(next.changed).toBe(5);
+    expect(next.text).toContain('> relocated\n\n^rd-c');
+    expect(next.text).toContain('> > new note\n\n^rd-b');
+    expect(next.text).toContain('> new first\n> extra\n\n^rd-a');
+    expect(next.text).toContain('^rd-middle');
+    expect(next.text).toContain(copy);
+    expect(next.text).not.toContain('^rd-d');
+    expect(sync(next.text, edits, next.written)).toEqual({ ...next, changed: 0 });
+  });
+
   it('adopts matching blocks written on another device without a record', () => {
     const fromOtherDevice = sync(createVaultNote(book), [hl('a1'), hl('a2')]);
     const edited = fromOtherDevice.text.replace('> text a2', '> text a2 (mine)');

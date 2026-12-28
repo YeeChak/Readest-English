@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { TTSController } from '@/services/tts/TTSController';
@@ -57,10 +58,8 @@ export const useTTSDownloads = (
   const controller = getController();
   const supported = !!controller?.canDownload();
 
-  const allItems = useTTSDownloadStore((state) => state.items);
-  const items = useMemo(
-    () => Object.values(allItems).filter((item) => item.bookHash === bookHash),
-    [allItems, bookHash],
+  const items = useTTSDownloadStore(
+    useShallow((state) => Object.values(state.items).filter((item) => item.bookHash === bookHash)),
   );
 
   // Bind the book to the manager while a download-capable session is live so
@@ -74,7 +73,7 @@ export const useTTSDownloads = (
 
   useEffect(() => {
     let cancelled = false;
-    setChapters([]);
+    setChapters((current) => (current.length ? [] : current));
     if (!controller) return;
     const toc = getBookData(bookKey)?.bookDoc?.toc ?? [];
     const view = controller.view;
@@ -114,18 +113,16 @@ export const useTTSDownloads = (
     setCacheBytes(bytes);
   }, [getController]);
 
-  // Refresh on open so badges reflect what playback has already cached.
-  useEffect(() => {
-    if (isOpen) void refresh();
-  }, [isOpen, refresh]);
-
-  // Refresh when the queue set changes (a chapter completed or failed);
-  // progress-only updates must not re-read the database.
+  // Opening and the first queue snapshot share one read. A change in byte
+  // progress alone does not invalidate badges. Ignore late replies on close.
   const itemSnapshot = items.map((item) => `${item.id}:${item.status}`).join('|');
+  const refreshOnChange = useEffectEvent(refresh);
   useEffect(() => {
-    if (isOpen) void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, itemSnapshot]);
+    if (isOpen) void refreshOnChange();
+    return () => {
+      refreshGeneration.current++;
+    };
+  }, [bookKey, controller, isOpen, itemSnapshot]);
 
   const itemFor = useCallback(
     (chapter: DownloadChapter) =>

@@ -124,6 +124,45 @@ describe('FileSyncEngine.syncLibrary — Send Only reads the index safely (#5900
     expect(pushedIndex(captured)).toBeNull();
   });
 
+  test.each([
+    '',
+    '{"books":["private title"',
+    '{"schemaVersion":2,"books":[]}',
+  ])('a returned but unusable index stops a send before any writes (case %#)', async (raw) => {
+    const writeText = vi.fn();
+    const provider = fakeProvider({ readText: async () => raw, writeText });
+    const engine = new FileSyncEngine(provider, fakeStore());
+    await expect(
+      engine.syncLibrary([makeBook('h1')], {
+        strategy: 'send',
+        syncBooks: false,
+        deviceId: 'pc',
+      }),
+    ).rejects.toThrow(/^Invalid remote library index$/);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  test('a damaged final read prevents full sync from publishing an outdated index', async () => {
+    const captured: Captured = { writes: [] };
+    let reads = 0;
+    const provider = fakeProvider({
+      captured,
+      readText: async (path) => {
+        if (!path.endsWith('library.json')) return null;
+        return ++reads === 1 ? JSON.stringify({ schemaVersion: 1, updatedAt: 2, books: [] }) : '{';
+      },
+    });
+    const result = await new FileSyncEngine(provider, fakeStore()).syncLibrary([makeBook('new')], {
+      strategy: 'silent',
+      fullSync: true,
+      syncBooks: false,
+      deviceId: 'pc',
+    });
+    expect(reads).toBe(2);
+    expect(result.indexPushFailed).toBe(true);
+    expect(pushedIndex(captured)).toBeNull();
+  });
+
   test('an incremental send trusts the uploaded-file record and stays O(changed)', async () => {
     // Before #5900 'send' never read the index, so `uploadedHashes` was always
     // empty and every run re-probed every book — an O(library) storm of remote
@@ -440,6 +479,75 @@ describe('FileSyncEngine.syncLibrary — concurrent index writers (Full Sync)', 
     expect((JSON.parse(live.body) as RemoteLibraryIndex).books[0]!.title).toBe('Mine');
   });
 
+  test.each([
+    'send',
+    'root',
+    'folder',
+    'add',
+  ])('retries discovery after an incomplete pass (%s), then stops listing', async (fault) => {
+    const book = makeBook('h1');
+    const hasEtag = fault === 'send' || fault === 'folder';
+    const source = JSON.stringify({
+      schemaVersion: 1,
+      books: fault === 'root' ? [] : [book],
+      updatedAt: 10,
+    });
+    const readText = vi.fn(async (path: string) => (path.endsWith('library.json') ? source : null));
+    let first = true;
+    const list = vi.fn(async (path: string) => {
+      const root = path.endsWith('/books');
+      if (first && fault === (root ? 'root' : 'folder')) throw new Error('temporarily unavailable');
+      const name = root ? 'h1' : 'new.epub';
+      return [{ name, path: path + '/' + name, isDirectory: root }];
+    });
+    const provider = fakeProvider({
+      list,
+      readText,
+      head: async () => (hasEtag ? { etag: 'e1' } : null),
+    });
+    const shelf: Book[] = [];
+    const engine = new FileSyncEngine(
+      provider,
+      fakeStore({
+        addBookToLibrary: async (b) => {
+          if (first && fault === 'add') throw new Error('out of space');
+          shelf.push(b);
+        },
+      }),
+    );
+    const opts = { syncBooks: false, deviceId: 'pc', strategy: 'receive' } as const;
+    await engine.syncLibrary(shelf, { ...opts, strategy: fault === 'send' ? 'send' : 'receive' });
+    expect(shelf).toHaveLength(0);
+    first = false;
+    expect((await engine.syncLibrary(shelf, opts)).booksAdded).toBe(1);
+    list.mockClear();
+    await engine.syncLibrary(shelf, opts);
+    expect(list).not.toHaveBeenCalled();
+    expect(readText.mock.calls.filter(([p]) => p.endsWith('library.json'))).toHaveLength(
+      hasEtag ? 1 : 3,
+    );
+  });
+
+  test('a failed full read invalidates an earlier snapshot with a matching ETag', async () => {
+    const valid = JSON.stringify({ schemaVersion: 1, books: [], updatedAt: 10 });
+    const readText = vi
+      .fn()
+      .mockResolvedValueOnce(valid)
+      .mockResolvedValueOnce('{')
+      .mockResolvedValue(valid);
+    const engine = new FileSyncEngine(
+      fakeProvider({ readText, head: async () => ({ etag: 'same' }) }),
+      fakeStore(),
+    );
+    const opts = { strategy: 'receive', syncBooks: false, deviceId: 'pc' } as const;
+    await engine.syncLibrary([], opts);
+    await expect(engine.syncLibrary([], { ...opts, fullSync: true })).rejects.toThrow(
+      'Invalid remote library index',
+    );
+    await engine.syncLibrary([], opts);
+    expect(readText).toHaveBeenCalledTimes(3);
+  });
+
   test('a backend with no etag skips the discovery scan on an unchanged index', async () => {
     // iCloud has no etag at all and many WebDAV servers omit it, so the etag
     // short-circuit never fired for them and every incremental sync re-listed
@@ -500,6 +608,27 @@ describe('FileSyncEngine.syncLibrary — concurrent index writers (Full Sync)', 
     );
 
     expect(libraryReads).toBe(1);
+  });
+
+  test('discovery never puts invalid directory names in the next index', async () => {
+    const captured: Captured = { writes: [] };
+    const provider = fakeProvider({
+      captured,
+      list: async (path) =>
+        path.endsWith('/books')
+          ? ['.', '..', ' ', 'folder/child', 'h1'].map((name) => ({
+              name,
+              path: path + '/' + name,
+              isDirectory: true,
+            }))
+          : [],
+    });
+    await new FileSyncEngine(provider, fakeStore()).syncLibrary([], {
+      strategy: 'silent',
+      syncBooks: false,
+      deviceId: 'pc',
+    });
+    expect(pushedIndex(captured)?.emptyDirs).toEqual(['h1']);
   });
 
   test('the fold does not resurrect an empty-dir record this run disproved', async () => {

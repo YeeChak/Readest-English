@@ -18,7 +18,10 @@ vi.mock('@/context/AuthContext', () => ({
 
 const theme = vi.hoisted(() => ({ isDarkMode: false }));
 vi.mock('@/store/themeStore', () => ({
-  useThemeStore: Object.assign(() => ({ ...theme }), { getState: () => theme }),
+  useThemeStore: Object.assign(
+    <T,>(select?: (state: typeof theme) => T) => (select ? select(theme) : theme),
+    { getState: () => theme },
+  ),
 }));
 
 // The renderer's own events: the view scrolling.
@@ -113,8 +116,18 @@ const mockBookData = {
   book: { primaryLanguage: 'en', title: 'T', author: 'A', coverImageUrl: '' },
 };
 
-vi.mock('@/store/readerStore', () => {
+vi.mock('@/store/readerStore', async () => {
+  const { create } = await import('zustand');
   const store = {
+    viewStates: {
+      'book-1': {
+        get viewSettings() {
+          return mockViewSettings;
+        },
+      },
+    },
+    getViewState: (): { viewSettings: typeof mockViewSettings } =>
+      useReaderStore.getState().viewStates['book-1'],
     hoveredBookKey: null,
     bookKeys: ['book-1'],
     getView: () => mockView,
@@ -126,10 +139,7 @@ vi.mock('@/store/readerStore', () => {
     }),
     setTTSEnabled: vi.fn(),
   };
-  // Production code uses per-field selectors; mock must apply them.
-  const useReaderStore = <R,>(selector?: (s: typeof store) => R) =>
-    selector ? selector(store) : store;
-  useReaderStore.getState = () => store;
+  const useReaderStore = create(() => store);
   return { useReaderStore };
 });
 
@@ -160,8 +170,12 @@ vi.mock('@/store/bookDataStore', () => {
 });
 
 // useTTSControl now reads progress reactively from readerProgressStore.
+const progressKey = vi.hoisted(() => vi.fn());
 vi.mock('@/store/readerProgressStore', () => ({
-  useBookProgress: () => mockProgress,
+  useBookProgress: (key: string | null) => {
+    progressKey(key);
+    return key ? mockProgress : null;
+  },
   getBookProgress: () => mockProgress,
 }));
 
@@ -182,7 +196,15 @@ vi.mock('@/services/audiobookshelf/overlayRecording', () => ({
 // pending resolvers once both dispatches have had a chance to interleave.
 const pendingInitResolvers: Array<() => void> = [];
 
-vi.mock('@/services/tts', () => ({
+// The first speak loads the controller. Await the actual import before
+// releasing the fake engines, including when the test uses fake timers.
+const finishStart = async (start: Promise<unknown>) => {
+  await vi.dynamicImportSettled();
+  while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
+  await start;
+};
+
+vi.mock('@/services/tts/TTSController', () => ({
   TTSController: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     Object.assign(this, {
       init: vi.fn().mockImplementation(
@@ -245,6 +267,8 @@ vi.mock('@/services/tts', () => ({
     });
     ttsControllerInstances.push(this);
   }),
+}));
+vi.mock('@/services/tts/WebAudioPlayer', () => ({
   ensureSharedAudioContext: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -346,7 +370,7 @@ vi.mock('@/utils/ttsTime', () => ({
 
 // Imports must come AFTER vi.mock calls so they pick up the mocked modules.
 import { useTTSControl } from '@/app/reader/hooks/useTTSControl';
-import { TTSController } from '@/services/tts';
+import { TTSController } from '@/services/tts/TTSController';
 import { ttsMediaBridge } from '@/services/tts/ttsMediaBridge';
 import { eventDispatcher } from '@/utils/event';
 import { pageBreakFraction } from '@/utils/ttsPageFollow';
@@ -379,6 +403,12 @@ const SectionIndexHarness = () => {
   return <output data-testid='tts-section-index'>{ttsSectionIndex ?? 'none'}</output>;
 };
 
+beforeEach(() => {
+  progressKey.mockClear();
+  mockSessionManager.getSessionByHash.mockReturnValue(null);
+  mockSessionManager.getActiveSession.mockReturnValue(null);
+});
+
 describe('useTTSControl section cursor', () => {
   beforeEach(() => {
     ttsControllerInstances.length = 0;
@@ -389,14 +419,25 @@ describe('useTTSControl section cursor', () => {
     cleanup();
   });
 
+  it('tracks progress from startup through playback and releases it on stop', async () => {
+    render(<ApiHarness />);
+    expect(progressKey).toHaveBeenLastCalledWith(null);
+    await act(async () => {
+      await finishStart(eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' }));
+    });
+    expect(progressKey).toHaveBeenLastCalledWith('book-1');
+    await act(async () => {
+      await eventDispatcher.dispatch('tts-stop', { bookKey: 'book-1' });
+    });
+    expect(progressKey).toHaveBeenLastCalledWith(null);
+  });
+
   it('hydrates from the controller and follows section-change events', async () => {
     render(<SectionIndexHarness />);
 
     await act(async () => {
       const start = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await start;
+      await finishStart(start);
       for (let i = 0; i < 5; i++) await Promise.resolve();
     });
 
@@ -453,7 +494,7 @@ describe('useTTSControl concurrent tts-speak events', () => {
       // Without the single-flight guard in handleTTSSpeak, both invocations
       // would construct a TTSController here and both would be queued in
       // pendingInitResolvers.
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await vi.dynamicImportSettled();
 
       // The assertion that matters: exactly one controller was constructed.
       expect(ttsControllerInstances.length).toBe(1);
@@ -490,7 +531,7 @@ describe('useTTSControl with embedded translations hidden', () => {
 
     await act(async () => {
       const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await vi.dynamicImportSettled();
 
       expect(ttsControllerInstances).toHaveLength(1);
       expect(
@@ -519,9 +560,7 @@ describe('useTTSControl changing the voice', () => {
     render(<ApiHarness />);
     await act(async () => {
       const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await started;
+      await finishStart(started);
     });
     await act(async () => {
       await hookApi!.handleSetVoice('edge:en-US-AvaNeural', 'en');
@@ -533,9 +572,7 @@ describe('useTTSControl changing the voice', () => {
     render(<ApiHarness />);
     await act(async () => {
       const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await started;
+      await finishStart(started);
     });
     const controller = ttsControllerInstances.at(-1) as {
       state: string;
@@ -556,9 +593,7 @@ describe('useTTSControl changing the voice', () => {
     render(<ApiHarness />);
     await act(async () => {
       const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await started;
+      await finishStart(started);
     });
     const controller = ttsControllerInstances.at(-1) as {
       state: string;
@@ -598,21 +633,35 @@ describe('useTTSControl a start that fails', () => {
   it('closes the player sheet it may have opened early', async () => {
     const onRequestHidePanel = vi.fn();
     const FailingHarness = () => {
-      useTTSControl({ bookKey: 'book-1', onRequestHidePanel });
+      hookApi = useTTSControl({ bookKey: 'book-1', onRequestHidePanel });
       return null;
     };
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     render(<FailingHarness />);
     await act(async () => {
       const started = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await vi.dynamicImportSettled();
       (
         ttsControllerInstances[0] as { initViewTTS: ReturnType<typeof vi.fn> }
       ).initViewTTS.mockRejectedValueOnce(new Error('no text on this page'));
       while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
       await started;
     });
+    log.mockRestore();
     expect(onRequestHidePanel).toHaveBeenCalled();
+    expect(hookApi?.getController()).toBeNull();
+    expect(hookApi?.isTTSActive).toBe(false);
+    expect(mockSessionManager.stopController).toHaveBeenCalledWith(
+      'book',
+      ttsControllerInstances[0],
+      'user',
+    );
+    expect(progressKey).toHaveBeenLastCalledWith(null);
+    await act(async () => {
+      await finishStart(eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' }));
+    });
+    expect(hookApi?.getController()).toBe(ttsControllerInstances[1]);
+    expect(hookApi?.showIndicator).toBe(true);
   });
 });
 
@@ -626,18 +675,49 @@ describe('useTTSControl stopping while a start is still initializing', () => {
     cleanup();
   });
 
+  it('does not revive a session replaced by another book while engines initialize', async () => {
+    render(<ApiHarness />);
+    const stopped = mockSessionManager.addEventListener.mock.calls.findLast(
+      ([event]) => event === 'session-changed',
+    )?.[1] as (event: Event) => void;
+    await act(async () => {
+      const start = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
+      await vi.dynamicImportSettled();
+      stopped(
+        new CustomEvent('session-changed', {
+          detail: { reason: 'stopped', session: { controller: ttsControllerInstances[0] } },
+        }),
+      );
+      await finishStart(start);
+    });
+    const controller = ttsControllerInstances[0] as { speak: ReturnType<typeof vi.fn> };
+    expect(controller.speak).not.toHaveBeenCalled();
+    expect(hookApi?.isTTSActive).toBe(false);
+    expect(progressKey).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each(['tts-stop', 'tts-close-book'])('cancels a pending module load on %s', async (action) => {
+    render(<Harness />);
+    await act(async () => {
+      const start = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
+      await eventDispatcher.dispatch(action, { bookKey: 'book-1' });
+      await finishStart(start);
+    });
+    expect(ttsControllerInstances).toHaveLength(0);
+  });
+
   it('turning read aloud off cancels the start, and turning it on again works', async () => {
     render(<Harness />);
     await act(async () => {
       const first = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await vi.dynamicImportSettled();
       expect(ttsControllerInstances).toHaveLength(1);
 
       // The engines are slow to initialize; the user turns read aloud off.
       await eventDispatcher.dispatch('tts-stop', { bookKey: 'book-1' });
       // ...and on again, without a reload.
       const second = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await vi.dynamicImportSettled();
       expect(ttsControllerInstances).toHaveLength(2);
 
       while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
@@ -678,9 +758,7 @@ describe('useTTSControl reading a selection aloud', () => {
     const range = new Range();
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1', range, oneTime: true });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     const controller = ttsControllerInstances[0] as unknown as {
       speak: ReturnType<typeof vi.fn>;
@@ -735,9 +813,7 @@ describe('useTTSControl back-to-position prompt', () => {
     const view = render(<BannerHarness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     const controller = ttsControllerInstances[0] as unknown as {
       isSoundingSentenceOnScreen: ReturnType<typeof vi.fn>;
@@ -802,9 +878,7 @@ describe('useTTSControl back-to-position prompt', () => {
     render(<BackHarness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     const controller = ttsControllerInstances[0] as unknown as {
       getCurrentPlaybackCfi: ReturnType<typeof vi.fn>;
@@ -831,9 +905,7 @@ describe('useTTSControl tts-sync-request (mode-entry replay)', () => {
     render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -901,9 +973,7 @@ describe('useTTSControl handleStop resilience (#4676)', () => {
     render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -1009,9 +1079,7 @@ describe('useTTSControl when a page gets a new overlayer', () => {
     render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -1106,9 +1174,7 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
 
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
 
     // Let the listener-registration useEffect run.
@@ -2643,9 +2709,7 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
         try {
           await act(async () => {
             const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-            for (let i = 0; i < 10; i++) await Promise.resolve();
-            while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-            await p;
+            await finishStart(p);
           });
           await act(async () => {
             for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -2984,8 +3048,6 @@ describe('useTTSControl background session lifecycle', () => {
     mockSessionManager.stopController.mockClear();
     mockSessionManager.addEventListener.mockClear();
     mockSessionManager.removeEventListener.mockClear();
-    mockSessionManager.getSessionByHash.mockReturnValue(null);
-    mockSessionManager.getActiveSession.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -2996,9 +3058,7 @@ describe('useTTSControl background session lifecycle', () => {
     render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     return ttsControllerInstances[0] as ControllerMock;
   };
@@ -3198,7 +3258,7 @@ describe('useTTSControl background session lifecycle', () => {
     let speaking: Promise<unknown> | undefined;
     await act(async () => {
       speaking = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await vi.dynamicImportSettled();
     });
     // The new clients are still initializing.
     expect(pendingInitResolvers.length).toBeGreaterThan(0);
@@ -3254,8 +3314,6 @@ describe('useTTSControl gap control (handleSetSentenceGap / handleSupportsGapCon
     pendingInitResolvers.length = 0;
     hookResult = null;
     mockSessionManager.claim.mockClear();
-    mockSessionManager.getSessionByHash.mockReturnValue(null);
-    mockSessionManager.getActiveSession.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -3266,9 +3324,7 @@ describe('useTTSControl gap control (handleSetSentenceGap / handleSupportsGapCon
     render(<CaptureHarness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     return ttsControllerInstances[0] as {
       setSentenceGap: ReturnType<typeof vi.fn>;
@@ -3351,8 +3407,6 @@ describe('useTTSControl overlay recording', () => {
     pendingInitResolvers.length = 0;
     mockLoadOverlayRecording.mockClear();
     mockSessionManager.claim.mockClear();
-    mockSessionManager.getSessionByHash.mockReturnValue(null);
-    mockSessionManager.getActiveSession.mockReturnValue(null);
     (mockBookData as { config?: unknown }).config = { audiobook };
   });
 
@@ -3366,9 +3420,7 @@ describe('useTTSControl overlay recording', () => {
     render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     const controller = ttsControllerInstances[0] as {
       loadOverlayRecording: () => Promise<unknown>;
@@ -3388,8 +3440,6 @@ describe('useTTSControl hide text ahead (#8715)', () => {
   beforeEach(() => {
     ttsControllerInstances.length = 0;
     pendingInitResolvers.length = 0;
-    mockSessionManager.getSessionByHash.mockReturnValue(null);
-    mockSessionManager.getActiveSession.mockReturnValue(null);
     (mockViewSettings as { ttsHideTextAhead?: boolean }).ttsHideTextAhead = true;
   });
 
@@ -3402,12 +3452,25 @@ describe('useTTSControl hide text ahead (#8715)', () => {
     render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     const controller = ttsControllerInstances[0] as { setHideTextAhead: ReturnType<typeof vi.fn> };
     expect(controller.setHideTextAhead).toHaveBeenCalledWith(true, expect.any(Object));
+  });
+
+  it('updates an active mask when the settings helper edits the same object', async () => {
+    render(<Harness />);
+    await act(async () => {
+      await finishStart(eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' }));
+    });
+    const controller = ttsControllerInstances[0] as { setHideTextAhead: ReturnType<typeof vi.fn> };
+    controller.setHideTextAhead.mockClear();
+    const state = useReaderStore.getState().getViewState('book-1')!;
+    act(() => {
+      state.viewSettings!.ttsHideTextAhead = false;
+      useReaderStore.setState({ viewStates: { 'book-1': { ...state } } });
+    });
+    expect(controller.setHideTextAhead).toHaveBeenCalledWith(false, expect.any(Object));
   });
 
   // A PDF page's filters follow the mode, even where both modes share a background.
@@ -3415,9 +3478,7 @@ describe('useTTSControl hide text ahead (#8715)', () => {
     const { rerender } = render(<Harness />);
     await act(async () => {
       const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
-      await p;
+      await finishStart(p);
     });
     const controller = ttsControllerInstances[0] as { setHideTextAhead: ReturnType<typeof vi.fn> };
     controller.setHideTextAhead.mockClear();

@@ -35,6 +35,8 @@ const h = vi.hoisted(() => {
     saveSettingsMock: vi.fn(async () => {}),
     syncBookNotesMock: vi.fn(),
     storeConstructorMock: vi.fn(),
+    subscribers: new Set<() => void>(),
+    signals: [] as (AbortSignal | undefined)[],
     eventListeners: new Map<string, Set<(event: CustomEvent) => Promise<void> | void>>(),
     toasts: [] as Array<{ message: string; type: string }>,
   };
@@ -49,11 +51,19 @@ vi.mock('@/hooks/useTranslation', () => ({
 }));
 
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: h.makeStore({
-    settings: h.settings,
-    setSettings: h.setSettingsMock,
-    saveSettings: h.saveSettingsMock,
-  }),
+  useSettingsStore: Object.assign(
+    h.makeStore({
+      settings: h.settings,
+      setSettings: h.setSettingsMock,
+      saveSettings: h.saveSettingsMock,
+    }),
+    {
+      subscribe(listener: () => void) {
+        h.subscribers.add(listener);
+        return () => h.subscribers.delete(listener);
+      },
+    },
+  ),
 }));
 
 vi.mock('@/store/bookDataStore', () => ({
@@ -70,6 +80,9 @@ vi.mock('@/store/bookDataStore', () => ({
 
 vi.mock('@/services/notion', () => ({
   NotionClient: class {
+    constructor(_settings: unknown, _store: unknown, signal?: AbortSignal) {
+      h.signals.push(signal);
+    }
     syncBookNotes(...args: unknown[]) {
       return h.syncBookNotesMock(...args);
     }
@@ -149,6 +162,8 @@ beforeEach(() => {
   h.setSettingsMock.mockClear();
   h.saveSettingsMock.mockClear();
   h.eventListeners.clear();
+  h.signals.length = 0;
+  h.subscribers.clear();
   h.toasts.length = 0;
 });
 
@@ -158,6 +173,66 @@ afterEach(() => {
 });
 
 describe('useNotionSync', () => {
+  test('does no work until connected and folds a manual push into the scheduled update', async () => {
+    h.config = { booknotes: [makeNote('a', 10)] };
+    h.settings.notion.enabled = false;
+    const { rerender } = renderHook(() => useNotionSync('book'));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.eventListeners.get('flush-notion-sync')?.size ?? 0).toBe(0);
+    h.settings.notion.enabled = true;
+    rerender();
+    await dispatch('notion-push-all', { bookKey: 'book' });
+    await advance(NOTION_SYNC_DEBOUNCE_MS);
+    expect(h.syncBookNotesMock).toHaveBeenCalledOnce();
+    expect(h.toasts).toEqual([{ message: 'Notes synced to Notion', type: 'success' }]);
+  });
+
+  test('does not retarget a queued push or mark a replacement database as synced', async () => {
+    h.config = { booknotes: [makeNote('a', 10)] };
+    let finish!: () => void;
+    h.syncBookNotesMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ success: true });
+        }),
+    );
+    renderHook(() => useNotionSync('book'));
+    const first = dispatch('flush-notion-sync', { bookKey: 'book' });
+    await flushMicrotasks();
+    const next = dispatch('flush-notion-sync', { bookKey: 'book' });
+    h.settings.notion = { ...h.settings.notion, databaseId: 'replacement' };
+    finish();
+    await Promise.all([first, next]);
+    expect(h.syncBookNotesMock).toHaveBeenCalledOnce();
+    expect(h.saveSettingsMock).not.toHaveBeenCalled();
+  });
+
+  test('a quick disconnect cancels current and queued exports even when re-enabled', async () => {
+    h.config = { booknotes: [makeNote('a', 10)] };
+    let finish!: () => void;
+    h.syncBookNotesMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ success: true });
+        }),
+    );
+    renderHook(() => useNotionSync('book'));
+    const first = dispatch('notion-push-all', { bookKey: 'book' });
+    await flushMicrotasks();
+    const next = dispatch('flush-notion-sync', { bookKey: 'book' });
+    for (const enabled of [false, true]) {
+      h.settings.notion.enabled = enabled;
+      h.subscribers.forEach((listener) => listener());
+    }
+    finish();
+    await Promise.all([first, next]);
+    expect(h.signals[0]?.aborted).toBe(true);
+    expect(h.syncBookNotesMock).toHaveBeenCalledOnce();
+    expect(h.saveSettingsMock).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([]);
+    expect(h.subscribers.size).toBe(0);
+  });
+
   test('passes every note to the per-note sync engine instead of filtering on a global cursor', async () => {
     h.config = { booknotes: [makeNote('1', 1_700_000_000_000)] };
     renderHook(() => useNotionSync('book-hash-view'));

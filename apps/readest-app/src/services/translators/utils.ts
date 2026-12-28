@@ -17,22 +17,16 @@ import { getLocale } from '@/utils/misc';
 export function splitTextIntoChunks(text: string, maxLength: number): string[] {
   if (text.length <= maxLength) return [text];
 
-  const boundaries = Array.from(
-    new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
-    ({ index }) => index,
-  );
-  boundaries.push(text.length);
+  const graphemes = graphemesOf(text);
 
   const chunks: string[] = [];
   let start = 0;
   while (start < text.length) {
-    let end = start;
-    for (const boundary of boundaries) {
-      if (boundary <= start) continue;
-      if (boundary - start > maxLength) break;
-      end = boundary;
-    }
-    if (end === start) {
+    // Seek just the cluster crossing the limit. Rescanning all preceding
+    // boundaries per request makes long, unpunctuated passages quadratic.
+    const limit = start + maxLength;
+    const end = limit >= text.length ? text.length : (graphemes.containing(limit)?.index ?? start);
+    if (end <= start) {
       throw new Error('translate cannot fit a grapheme cluster within the request limit');
     }
 
@@ -50,10 +44,22 @@ export function splitTextIntoChunks(text: string, maxLength: number): string[] {
       const space = window.lastIndexOf(' ');
       if (space > maxLength / 2) cut = start + space + 1;
     }
+    if (cut < end) cut = completeGrapheme(graphemes, cut);
     chunks.push(text.slice(start, cut));
     start = cut;
   }
   return chunks;
+}
+
+function graphemesOf(text: string) {
+  return new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text);
+}
+
+// A space can carry combining marks. Keep them with the space when a
+// preferred word or clause break lands inside that cluster.
+function completeGrapheme(graphemes: Intl.Segments, cut: number) {
+  const last = graphemes.containing(cut - 1);
+  return last ? last.index + last.segment.length : cut;
 }
 
 /**
@@ -65,6 +71,7 @@ function splitAtClauses(text: string, maxLength: number): string[] {
   const boundary = /(?:[,;]["”’']?|[”’"])\s+/g;
   const pieces: string[] = [];
   let rest = text;
+  let graphemes: Intl.Segments | undefined;
   while (rest.length > maxLength) {
     // Aim for the fewest equal pieces that fit, so long runs of short clauses are not
     // over-split into many tiny requests.
@@ -73,8 +80,14 @@ function splitAtClauses(text: string, maxLength: number): string[] {
     for (const match of rest.matchAll(boundary)) {
       const end = match.index + match[0].length;
       if (end < rest.length && Math.abs(end - target) < Math.abs(best - target)) best = end;
+      // Later matches can only be farther from the target.
+      if (end >= target) break;
     }
     if (best <= 0) break;
+    graphemes ??= graphemesOf(text);
+    const offset = text.length - rest.length;
+    best = completeGrapheme(graphemes, offset + best) - offset;
+    if (best === rest.length) break;
     pieces.push(rest.slice(0, best));
     rest = rest.slice(best);
   }
@@ -91,12 +104,21 @@ function splitAtClauses(text: string, maxLength: number): string[] {
 function splitIntoSentences(text: string): string[] {
   const sentences: string[] = [];
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' });
-  for (const { segment } of segmenter.segment(text)) {
+  let graphemes: Intl.Segments | undefined;
+  const splitsGrapheme = (index: number) => {
+    // Sentence breaks already keep CRLF together, so ASCII needs no check.
+    if (text.charCodeAt(index - 1) < 128 && text.charCodeAt(index) < 128) return false;
+    graphemes ??= graphemesOf(text);
+    return graphemes.containing(index)?.index !== index;
+  };
+  for (const { segment, index } of segmenter.segment(text)) {
     const last = sentences.length - 1;
     if (
       last >= 0 &&
-      /(?:^|\P{L})\p{Lu}\.\s*$/u.test(sentences[last]!) &&
-      !/^[^\p{L}\p{N}]*\p{Lu}\p{Ll}/u.test(segment)
+      (splitsGrapheme(index) ||
+        (sentences[last]!.includes('.') &&
+          /(?:^|\P{L})\p{Lu}\.\s*$/u.test(sentences[last]!) &&
+          !/^[^\p{L}\p{N}]*\p{Lu}\p{Ll}/u.test(segment)))
     ) {
       sentences[last] += segment;
     } else {
@@ -117,6 +139,8 @@ export function splitTextIntoSentenceChunks(
   maxChunk: number,
   maxSentence: number,
 ): string[] {
+  if (!text) return [];
+  if (text.length <= maxChunk && text.length <= maxSentence) return [text];
   const sentences = splitIntoSentences(text);
   const chunks: string[] = [];
   let current = '';

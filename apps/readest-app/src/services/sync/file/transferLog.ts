@@ -1,7 +1,10 @@
 import type { FileSyncBackendKind } from './providerRegistry';
-import type { FileSyncProvider } from './provider';
+import type { FileSyncProvider, PutOptions } from './provider';
 import { useTransferStore, type TransferType } from '@/store/transferStore';
 import { createProgressThrottle, toProgressPercent, type ProgressHandler } from '@/utils/transfer';
+
+const bodySize = (body: string | ArrayBuffer) =>
+  typeof body === 'string' ? new TextEncoder().encode(body).byteLength : body.byteLength;
 
 /** Observe actual file IO, including automatic sync, without changing its owner. */
 export const withTransferLog = (
@@ -55,11 +58,9 @@ export const withTransferLog = (
       } else {
         const size =
           byteSize ??
-          (typeof result === 'string'
-            ? new TextEncoder().encode(result).byteLength
-            : result instanceof ArrayBuffer
-              ? result.byteLength
-              : undefined);
+          (typeof result === 'string' || result instanceof ArrayBuffer
+            ? bodySize(result)
+            : undefined);
         const row = useTransferStore.getState().transfers[id];
         store.updateTransferProgress(
           id,
@@ -88,12 +89,13 @@ export const withTransferLog = (
     readText: (path) => track(path, 'download', () => provider.readText(path)),
     readBinary: (path) => track(path, 'download', () => provider.readBinary(path)),
     writeText: (path, body, contentType) =>
-      track(
-        path,
-        'upload',
-        () => provider.writeText(path, body, contentType),
-        new TextEncoder().encode(body).byteLength,
-      ),
+      track(path, 'upload', () => provider.writeText(path, body, contentType), bodySize(body)),
+    ...(provider.put
+      ? {
+          put: (path: string, body: string | ArrayBuffer, options?: PutOptions) =>
+            track(path, 'upload', () => provider.put!(path, body, options), bodySize(body)),
+        }
+      : {}),
     writeBinary: (path, body, contentType) =>
       track(path, 'upload', () => provider.writeBinary(path, body, contentType), body.byteLength),
     deleteDir: (path) => track(path, 'delete', () => provider.deleteDir(path)),

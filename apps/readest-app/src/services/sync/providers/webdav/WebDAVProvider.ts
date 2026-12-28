@@ -101,10 +101,10 @@ export const createWebDAVProvider = (settings: WebDAVSettings): FileSyncProvider
 
   if (isTauriAppPlatform()) {
     const authHeaders = (): Record<string, string> => ({
-      Authorization: buildBasicAuthHeader(settings.username, settings.password),
+      Authorization: buildBasicAuthHeader(config.username, config.password),
     });
     provider.uploadStream = async (remotePath, localPath) => {
-      const url = buildRequestUrl(settings.serverUrl, remotePath);
+      const url = buildRequestUrl(config.serverUrl, remotePath);
       try {
         // tauriUpload's TS type says Map, but the Rust command accepts a JSON
         // object → HashMap<String, String>; pass the headers object directly.
@@ -121,7 +121,7 @@ export const createWebDAVProvider = (settings: WebDAVSettings): FileSyncProvider
       }
     };
     provider.downloadStream = async (remotePath, localPath, onProgress) => {
-      const url = buildRequestUrl(settings.serverUrl, remotePath);
+      const url = buildRequestUrl(config.serverUrl, remotePath);
       try {
         await tauriDownload(url, localPath, onProgress, authHeaders());
         return true;

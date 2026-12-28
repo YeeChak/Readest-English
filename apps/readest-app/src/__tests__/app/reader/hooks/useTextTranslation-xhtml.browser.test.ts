@@ -21,11 +21,10 @@ vi.mock('@/store/bookDataStore', () => ({
     selector({ getBookData: () => null }),
 }));
 vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
-vi.mock('@/hooks/useTranslator', () => ({ useTranslator: () => ({ translate }) }));
-vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
-vi.mock('@/services/translators', () => ({
-  getTranslators: () => [{ name: 'deepl', answersInHtml: true }],
+vi.mock('@/hooks/useTranslator', () => ({
+  useTranslator: () => ({ translate, translator: { name: 'deepl', answersInHtml: true } }),
 }));
+vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
 
 import { useTextTranslation } from '@/app/reader/hooks/useTextTranslation';
 
@@ -54,6 +53,8 @@ it('draws a decoded translation into an XHTML section', async () => {
   await expect
     .poll(() => paragraph.querySelector('.translation-target')?.textContent, { timeout: 3000 })
     .toBe("Je suppose que c'est R&D,\u00a0non ?");
-  expect(translate).toHaveBeenCalledWith(["I guess that's just R&D, right?"]);
+  expect(translate).toHaveBeenCalledWith(["I guess that's just R&D, right?"], {
+    signal: expect.any(AbortSignal),
+  });
   URL.revokeObjectURL(url);
 });

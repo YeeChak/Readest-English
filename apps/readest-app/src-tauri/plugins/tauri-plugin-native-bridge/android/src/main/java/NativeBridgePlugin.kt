@@ -295,6 +295,8 @@ interface KeyDownInterceptor {
 )
 class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     private var nativePaper: NativePaperTurn? = null
+    // A delayed capture command may create nativePaper after onActivityStopped.
+    private val paperStaging = PaperStagingPool(Bitmap::recycle)
     private val implementation = NativeBridge()
     private var webViewRef: WebView? = null
     // A recreated activity still has the intent that launched the app.
@@ -444,6 +446,8 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         }
         super.load(webView)
         addPageFileWriter(webView, pluginScope)
+        addPaperPreviewChannel(webView) { args -> nativePaper?.prime(args) }
+        addPaperStatusChannel(webView) { ticket, reply -> nativePaper?.readStatus(ticket, reply) }
         inputManager = activity.getSystemService(Context.INPUT_SERVICE) as? InputManager
         gamepadConnected = hasConnectedGamepad()
         inputManager?.registerInputDeviceListener(gamepadInputListener, null)
@@ -469,9 +473,13 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
         }
 
         override fun onActivityCreated(a: Activity, b: Bundle?) {}
-        override fun onActivityStarted(a: Activity) {}
+        override fun onActivityStarted(a: Activity) {
+            if (a === activity) paperStaging.setActivityStopped(false)
+        }
         override fun onActivityPaused(a: Activity) {}
-        override fun onActivityStopped(a: Activity) {}
+        override fun onActivityStopped(a: Activity) {
+            if (a === activity) paperStaging.setActivityStopped(true)
+        }
         override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
         override fun onActivityDestroyed(a: Activity) {}
     }
@@ -2432,7 +2440,7 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
             if (webView == null || activity.isDestroyed || activity.isFinishing) {
                 invoke.reject("WebView not available"); return@runOnUiThread
             }
-            val paper = nativePaper ?: NativePaperTurn(activity, webView).also { nativePaper = it }
+            val paper = nativePaper ?: NativePaperTurn(activity, webView, paperStaging).also { nativePaper = it }
             paper.command(args, invoke)
         }
     }

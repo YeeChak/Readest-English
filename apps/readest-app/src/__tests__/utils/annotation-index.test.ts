@@ -1,7 +1,9 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import * as cfiUtils from '@/utils/cfi';
 import {
   buildAnnotationIndex,
+  createAnnotationSectionMatcher,
   selectLocationAnnotations,
 } from '@/app/reader/utils/annotationIndex';
 import { uniqueId } from '@/utils/misc';
@@ -22,6 +24,30 @@ describe('buildAnnotationIndex / selectLocationAnnotations', () => {
   // section base CFI with the in-document range), so the spine prefix keys
   // the bucket. `epubcfi(/6/6)` covers everything anchored in section /6/6.
   const location = 'epubcfi(/6/6)';
+
+  it('skips repeated off-section anchors and follows edits without caching a note by identity', () => {
+    const item = note({ cfi: 'epubcfi(/6/4[ch-2]!/4/2,/1:0,/1:5)' });
+    const inSection = createAnnotationSectionMatcher(5);
+    const parse = vi.spyOn(cfiUtils, 'getIndexFromCfi');
+    try {
+      expect(inSection(item)).toBe(false);
+      expect(inSection(note({ cfi: 'epubcfi(/6/4[ch-2]!/4/8:2)' }))).toBe(false);
+      expect(parse).toHaveBeenCalledTimes(1);
+      item.cfi = 'epubcfi(/6/12!/4/2:5)';
+      expect(inSection(item)).toBe(true);
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('an invalid anchor or an exclamation mark inside an ID cannot suppress a real match', () => {
+    const inSection = createAnnotationSectionMatcher(1);
+    expect(inSection(note({ cfi: 'epubcfi(/6/4!:3)' }))).toBe(false);
+    expect(inSection(note({ cfi: 'epubcfi(/6/4!/4/2:2)' }))).toBe(true);
+    expect(inSection(note({ cfi: 'epubcfi(/6[item!id]/8!/4/2:2)' }))).toBe(false);
+    expect(inSection(note({ cfi: 'epubcfi(/6[item!id]/4!/4/2:2)' }))).toBe(true);
+  });
 
   it('buckets a styled annotation under its spine prefix', () => {
     const highlight = note({ style: 'highlight', color: 'yellow' });

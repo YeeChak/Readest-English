@@ -1,3 +1,5 @@
+import { waitForRetry } from '@/utils/concurrency';
+
 export interface RetryOptions {
   maxRetries: number;
   baseDelayMs: number;
@@ -21,6 +23,7 @@ export async function withRetry<T>(
   let lastError: Error = new Error('Unknown error');
 
   for (let attempt = 0; attempt <= opts.maxRetries; attempt++) {
+    opts.signal?.throwIfAborted();
     try {
       return await fn();
     } catch (error) {
@@ -32,15 +35,7 @@ export async function withRetry<T>(
       if (attempt < opts.maxRetries) {
         const delay = Math.min(opts.baseDelayMs * Math.pow(2, attempt), opts.maxDelayMs);
         opts.onRetry?.(attempt + 1, lastError);
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            opts.signal?.removeEventListener('abort', done);
-            resolve();
-          };
-          const timer = setTimeout(done, delay);
-          opts.signal?.addEventListener('abort', done);
-        });
+        await waitForRetry(delay, opts.signal);
         if (opts.signal?.aborted) throw lastError;
       }
     }

@@ -7,24 +7,26 @@ vi.mock('@/hooks/useTranslation', () => ({
 }));
 
 vi.mock('@/store/themeStore', () => ({
-  useThemeStore: () => ({ safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 } }),
+  useThemeStore: (select: (s: { safeAreaInsets: typeof gridInsets }) => number) =>
+    select({ safeAreaInsets: gridInsets }),
 }));
 
 vi.mock('@/store/readerStore', () => ({
-  useReaderStore: () => ({
-    hoveredBookKey: '',
-    getViewSettings: () => ({ isEink: false, rtl: false, ...viewSettings }),
-  }),
+  useReaderStore: (select: (s: unknown) => unknown) =>
+    select({
+      hoveredBookKey: '',
+      getViewSettings: () => ({ isEink: false, rtl: false, ...viewSettings }),
+    }),
 }));
 
 const viewSettings: Record<string, unknown> = {};
 const ttsState: Record<string, unknown> = {};
 vi.mock('@/app/reader/hooks/useTTSControl', () => ({
-  useTTSControl: () => ttsState,
+  useTTSControl: vi.fn(() => ttsState),
 }));
 
 vi.mock('@/app/reader/hooks/useTTSDownloads', () => ({
-  useTTSDownloads: () => ({
+  useTTSDownloads: vi.fn(() => ({
     supported: false,
     chapters: [],
     statuses: new Map(),
@@ -39,7 +41,7 @@ vi.mock('@/app/reader/hooks/useTTSDownloads', () => ({
     clearDownloads: vi.fn(),
     statusOf: () => 'none',
     refresh: vi.fn(),
-  }),
+  })),
 }));
 
 vi.mock('@/store/readerProgressStore', () => ({
@@ -114,10 +116,17 @@ vi.mock('@/app/reader/components/tts/TTSPlayerSheet', () => ({
 }));
 
 import TTSControl from '@/app/reader/components/tts/TTSControl';
+import { useTTSControl } from '@/app/reader/hooks/useTTSControl';
+import { useTTSDownloads } from '@/app/reader/hooks/useTTSDownloads';
 import { useSettingsStore } from '@/store/settingsStore';
 import type { SystemSettings } from '@/types/settings';
 
 const gridInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+const expandPlayer = async () => {
+  fireEvent.click(screen.getByTestId('mini-player'));
+  await act(async () => vi.dynamicImportSettled());
+};
 
 describe('TTSControl', () => {
   beforeEach(() => {
@@ -165,6 +174,20 @@ describe('TTSControl', () => {
     expect(screen.queryByTestId('player-sheet')).toBeNull();
   });
 
+  test('schedules no fade timer or download updates without a session', () => {
+    vi.useFakeTimers();
+    try {
+      Object.assign(ttsState, { showIndicator: false, ttsClientsInited: false });
+      const { rerender } = render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+      rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(useTTSDownloads).not.toHaveBeenCalled();
+      expect(useTTSControl).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('renders nothing while no session is active', () => {
     Object.assign(ttsState, { showIndicator: false, ttsClientsInited: false });
     render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
@@ -172,13 +195,13 @@ describe('TTSControl', () => {
     expect(screen.queryByTestId('player-sheet')).toBeNull();
   });
 
-  test('mounts the mini player immediately, before the clients are initialized', () => {
+  test('mounts the mini player immediately, before the clients are initialized', async () => {
     Object.assign(ttsState, { showIndicator: true, ttsClientsInited: false });
     render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
     expect(screen.getByTestId('mini-player')).toBeTruthy();
     // The full player opens whenever the mini player shows, even while the
     // clients initialize (it fills in once they are ready).
-    fireEvent.click(screen.getByTestId('mini-player'));
+    await expandPlayer();
     expect(screen.getByTestId('player-sheet').getAttribute('data-ready')).toBe('false');
     expect(screen.queryByTestId('mini-player')).toBeNull();
   });
@@ -188,29 +211,41 @@ describe('TTSControl', () => {
     const { rerender } = render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
     expect(screen.getByTestId('mini-player').getAttribute('aria-busy')).toBe('true');
     ttsState['ttsClientsInited'] = true;
-    rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+    rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
     expect(screen.getByTestId('mini-player').getAttribute('aria-busy')).toBe('false');
     ttsState['buffering'] = true;
-    rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+    rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
     expect(screen.getByTestId('mini-player').getAttribute('aria-busy')).toBe('true');
   });
 
-  test('expanding the mini player opens the sheet and hides the mini player', () => {
-    render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+  test('keeps controls until the sheet arrives and ignores a load after stopping', async () => {
+    const { rerender } = render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
     fireEvent.click(screen.getByTestId('mini-player'));
+    expect(screen.getByTestId('mini-player')).toBeTruthy();
+    expect(screen.queryByTestId('player-sheet')).toBeNull();
+    ttsState['showIndicator'] = false;
+    rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
+    await act(async () => vi.dynamicImportSettled());
+    expect(screen.queryByTestId('player-sheet')).toBeNull();
+    expect(screen.queryByTestId('mini-player')).toBeNull();
+  });
+
+  test('expanding the mini player opens the sheet and hides the mini player', async () => {
+    render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+    await expandPlayer();
     expect(screen.getByTestId('player-sheet')).toBeTruthy();
     // The two surfaces never show at the same time.
     expect(screen.queryByTestId('mini-player')).toBeNull();
   });
 
-  test('drops the pointer hold when the sheet replaces the card', () => {
+  test('drops the pointer hold when the sheet replaces the card', async () => {
     vi.useFakeTimers();
     try {
       render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
       // The pointer enters the card and opens the sheet: the card unmounts
       // under the pointer, so no pointerleave ever reports it gone.
       fireEvent.pointerEnter(screen.getByTestId('mini-player'));
-      fireEvent.click(screen.getByTestId('mini-player'));
+      await expandPlayer();
       fireEvent.click(screen.getByTestId('player-sheet'));
       expect(screen.getByTestId('mini-player').getAttribute('data-visible')).toBe('true');
       act(() => {
@@ -222,13 +257,13 @@ describe('TTSControl', () => {
     }
   });
 
-  test('passes the TTS session section to the chapters indicator', () => {
+  test('passes the TTS session section to the chapters indicator', async () => {
     render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
-    fireEvent.click(screen.getByTestId('mini-player'));
+    await expandPlayer();
     expect(screen.getByTestId('player-sheet').getAttribute('data-active-section')).toBe('2');
   });
 
-  test('a saved skip interval reaches both players only while narration supports time skips', () => {
+  test('a saved skip interval reaches both players only while narration supports time skips', async () => {
     const { settings } = useSettingsStore.getState();
     useSettingsStore.setState({
       settings: { ...settings, ttsNarrationSkipSeconds: 5 } as SystemSettings,
@@ -238,9 +273,9 @@ describe('TTSControl', () => {
       expect(screen.getByTestId('mini-player').getAttribute('data-skip')).toBe('none');
 
       ttsState['supportsNarrationTimeSkip'] = true;
-      rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+      rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
       expect(screen.getByTestId('mini-player').getAttribute('data-skip')).toBe('5');
-      fireEvent.click(screen.getByTestId('mini-player'));
+      await expandPlayer();
       expect(screen.getByTestId('player-sheet').getAttribute('data-skip')).toBe('5');
     } finally {
       useSettingsStore.setState({ settings });
@@ -264,7 +299,7 @@ describe('TTSControl', () => {
     expect(screen.queryByTestId('player-sheet')).toBeNull();
 
     ttsState['getController'] = () => ({ supportsPassageHighlight: false });
-    rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+    rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
     expect(screen.getByTestId('mini-player')).toBeTruthy();
     expect(screen.queryByLabelText('mini-highlight')).toBeNull();
   });
@@ -284,7 +319,7 @@ describe('TTSControl', () => {
     expect(screen.queryByText('Back to Read Aloud')).toBeNull();
 
     viewSettings['paragraphMode'] = { enabled: false };
-    rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+    rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
     expect(screen.getByText('Back to Read Aloud')).toBeTruthy();
   });
 
@@ -295,7 +330,7 @@ describe('TTSControl', () => {
       const { rerender } = render(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
       for (const enabled of [true, false]) {
         viewSettings['paragraphMode'] = { enabled };
-        rerender(<TTSControl bookKey='b1' gridInsets={gridInsets} />);
+        rerender(<TTSControl bookKey='b1' gridInsets={{ ...gridInsets }} />);
         act(() => vi.advanceTimersByTime(100));
       }
       act(() => vi.advanceTimersByTime(1000));

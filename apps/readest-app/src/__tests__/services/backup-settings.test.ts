@@ -88,7 +88,12 @@ function makeSettings(overrides: Partial<SystemSettings> = {}): SystemSettings {
       deviceId: 'webdav-device-id',
       lastSyncedAt: 666,
     },
-    readwise: { enabled: true, accessToken: 'rw-token', lastSyncedAt: 999 },
+    readwise: {
+      enabled: true,
+      accessToken: 'rw-token',
+      lastSyncedAt: 999,
+      noteCursors: { baseline: 1, byBook: { abc: 77 } },
+    },
     notion: {
       enabled: true,
       accessToken: 'notion-token',
@@ -188,6 +193,7 @@ describe('sanitizeSettingsForBackup - blacklist', () => {
     expect(out['lastSyncedAtNotes']).toBeUndefined();
     expect(out['lastSyncedAtReplicas']).toBeUndefined();
     expect(rec(out['readwise'])['lastSyncedAt']).toBeUndefined();
+    expect(rec(out['readwise'])['noteCursors']).toBeUndefined();
     expect(rec(out['notion'])['lastSyncedAt']).toBeUndefined();
     expect(rec(out['googleDrive'])['lastSyncedAt']).toBeUndefined();
   });
@@ -347,6 +353,16 @@ describe('sanitizeSettingsForBackup - credentials', () => {
 });
 
 describe('mergeRestoredSettings', () => {
+  it('retains book export progress only for the same Readwise destination', () => {
+    const device = makeSettings();
+    const backup = sanitizeSettingsForBackup(device, { includeCredentials: true });
+    expect(mergeRestoredSettings(device, backup).readwise.noteCursors).toEqual(
+      device.readwise.noteCursors,
+    );
+    backup.readwise.baseUrl = 'https://second.invalid';
+    expect(mergeRestoredSettings(device, backup).readwise.noteCursors).toBeUndefined();
+  });
+
   it('does not transfer locally saved TTS credentials to a different region', () => {
     const device = makeSettings();
     const backup = sanitizeSettingsForBackup(device);

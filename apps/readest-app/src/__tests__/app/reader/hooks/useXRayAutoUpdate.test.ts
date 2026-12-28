@@ -15,7 +15,10 @@ import { BUILTIN_PROVIDER_IDS } from '@/services/dictionaries/types';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
 import { useReaderStore } from '@/store/readerStore';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  h.syncBookXRay.mockClear();
+});
 
 test('syncs the X-Ray again once the dictionary settings that switch it on load', () => {
   renderHook(() => useXRayAutoUpdate('hash-1', undefined));
@@ -34,7 +37,6 @@ test('syncs the X-Ray again once the dictionary settings that switch it on load'
 });
 
 test('syncs the X-Ray again once X-Ray is added to the selection toolbar', () => {
-  h.syncBookXRay.mockClear();
   renderHook(() => useXRayAutoUpdate('hash-2', undefined));
   expect(h.syncBookXRay).toHaveBeenCalledTimes(1);
   act(() =>

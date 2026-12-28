@@ -1,6 +1,6 @@
 import { useVocabularyStore } from '@/store/vocabularyStore';
 import { vocabularyLang } from '@/services/vocabulary/entry';
-import SyntaxAnalysisView from './SyntaxAnalysisView';
+import dynamic from 'next/dynamic';
 import ThinkingDisclosure from './ThinkingDisclosure';
 import { AIRequestError, missingPrimary } from '@/services/ai/unified/providerError';
 import {
@@ -32,6 +32,10 @@ import {
 } from '@/services/translators';
 import Select from '@/components/Select';
 import { decodeTranslatedText } from '@/app/reader/utils/translationMarkup';
+
+const SyntaxAnalysisView = dynamic(() => import('./SyntaxAnalysisView'), {
+  loading: () => <span role='status' className='loading loading-spinner m-auto' />,
+});
 
 const notSupportedLangs = [''];
 
@@ -138,7 +142,12 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   // diagnosed from the popup itself (#5823).
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const book = useBookDataStore((s) => s.getBookData(bookKey)?.book);
-  const { translate, translator, translators } = useTranslator({
+  const {
+    translate,
+    translator,
+    translators,
+    ready = true,
+  } = useTranslator({
     provider,
     sourceLang,
     targetLang: targetLang || effectiveTargetLang,
@@ -208,13 +217,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   ]);
   useEffect(() => {
     if (syntax || fetchedKeyRef.current === translationKey) return;
-    // useTranslator updates its active translator in an effect after a switch.
-    if (
-      provider !== 'unified-ai' &&
-      translator?.name !== provider &&
-      translators.some((t) => t.name === provider && isTranslatorAvailable(t))
-    )
-      return;
+    if (provider !== 'unified-ai' && !ready) return;
     fetchedKeyRef.current = null;
     const c = new AbortController();
     setLoading(true);
@@ -256,7 +259,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
                   },
                 }),
               ]
-            : await translate([input]);
+            : await translate([input], { signal: c.signal });
         if (c.signal.aborted) return;
         const translatedText = result[0];
         const detectedSource = null;
@@ -290,6 +293,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     translationKey,
+    provider === 'unified-ai' ? null : ready,
     provider === 'unified-ai' ? null : translator?.name,
     provider === 'unified-ai' ? null : translate,
     syntax,

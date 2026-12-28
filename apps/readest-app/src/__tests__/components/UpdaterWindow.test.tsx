@@ -130,6 +130,14 @@ afterEach(() => {
 });
 
 describe('UpdaterContent — auto-translated changelog', () => {
+  // Android resolves the manifest and cache path after the button first renders.
+  // A synthetic click can bypass the disabled CSS and silently do nothing.
+  const clickAndroidDownload = async () => {
+    const button = await screen.findByRole('button', { name: 'DOWNLOAD & INSTALL' });
+    await waitFor(() => expect(button.matches(':disabled, .btn-disabled')).toBe(false));
+    fireEvent.click(button);
+  };
+
   it('contains a stable Android download failure and does not install a partial APK', async () => {
     mockOS = 'android';
     const failure = new Error('Response stream interrupted');
@@ -144,7 +152,7 @@ describe('UpdaterContent — auto-translated changelog', () => {
     } as Response);
 
     render(<UpdaterContent latestVersion='0.11.20' />);
-    fireEvent.click(await screen.findByRole('button', { name: 'DOWNLOAD & INSTALL' }));
+    await clickAndroidDownload();
 
     expect(await screen.findByText('Failed to download and install update')).toBeTruthy();
     expect(tauriDownload).toHaveBeenCalledOnce();
@@ -179,7 +187,7 @@ describe('UpdaterContent — auto-translated changelog', () => {
     } as Response);
 
     render(<UpdaterContent latestVersion='0.11.20' />);
-    fireEvent.click(await screen.findByRole('button', { name: 'DOWNLOAD & INSTALL' }));
+    await clickAndroidDownload();
 
     await waitFor(() => expect(tauriDownload).toHaveBeenCalledOnce());
     expect(vi.mocked(tauriDownload).mock.calls[0]!.slice(0, 2)).toEqual([

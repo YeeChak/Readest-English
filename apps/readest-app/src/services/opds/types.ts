@@ -1,4 +1,5 @@
 import type { Book } from '@/types/book';
+import type { OPDSCatalog } from '@/types/opds';
 import type { OPDSBookMetadata } from './metadata';
 
 // --- Constants ---
@@ -77,6 +78,9 @@ export interface SyncResult {
 }
 
 // --- Helpers ---
+
+export const isSubscribedCatalog = (catalog: OPDSCatalog) =>
+  !!catalog.autoDownload && !catalog.disabled && !catalog.deletedAt;
 
 export function isRetryEligible(entry: FailedEntry): boolean {
   if (entry.attempts >= MAX_RETRY_ATTEMPTS) return false;

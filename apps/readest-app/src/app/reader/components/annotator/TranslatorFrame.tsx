@@ -3,7 +3,7 @@ import Popup from '@/components/Popup';
 import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { Insets } from '@/types/misc';
-import { getPopupPosition, type Position } from '@/utils/sel';
+import type { Position } from '@/utils/sel';
 import { PopupResizeGrip, usePopupBox } from './PopupBox';
 
 export interface TranslatorFrameProps {
@@ -32,53 +32,29 @@ export function TranslatorFrame({
   const _ = useTranslation();
   const padding = useResponsiveSize(10);
   const insets = cellInsets ?? safeAreaInsets;
-  const { contentRef, cell, anchoredWidth, canAnchor, savedSize, box, gripProps, moveProps } =
-    usePopupBox(padding, 'readest-translator-popup-size', insets);
-  const left = padding + (insets?.left ?? 0);
-  const top = padding + (insets?.top ?? 0);
-  const right = cell.w - padding - (insets?.right ?? 0);
-  const bottom = cell.h - padding - (insets?.bottom ?? 0);
-  const size = box ?? savedSize;
-  const width = box?.w ?? anchoredWidth(savedSize?.w ?? popupWidth, trianglePosition);
-  // A size saved in a large window can cover the selected lines on a phone.
-  // Keep a usable panel next to the text when it fits. A manual drag wins.
-  let heightLimit = Math.max(1, bottom - top);
-  if (!box && savedSize) {
-    const { dir, point } = trianglePosition;
-    const room = dir === 'up' ? point.y - top : dir === 'down' ? bottom - point.y - 6 : heightLimit;
-    if (room >= popupHeight) heightLimit = Math.min(heightLimit, room);
-  }
-  const height = Math.min(size?.h ?? popupHeight, heightLimit);
-  // Only the size is persistent. A fresh selection has its own anchor.
-  const point =
-    box ??
-    (size
-      ? getPopupPosition(
-          trianglePosition,
-          { left: 0, top: 0, right: cell.w, bottom: cell.h },
-          width,
-          height,
-          padding,
-        ).point
-      : position.point);
-  // During rotation or a split-view resize, the old selection anchor can
-  // survive one frame longer than the cell bounds.
-  const y = Math.max(top, Math.min(point.y, bottom - height));
-  const arrow = !size && canAnchor(trianglePosition) ? trianglePosition : undefined;
-  const above = arrow?.dir === 'up' && arrow.point.y >= top + height;
-  const available = above ? trianglePosition.point.y - top : bottom - y;
+  const { contentRef, cell, place, fixedSize, gripProps, moveProps } = usePopupBox(
+    padding,
+    'readest-translator-popup-size',
+    insets,
+  );
+  const { frame, arrow } = place(position, trianglePosition, popupWidth, popupHeight);
+  const above = !fixedSize && arrow?.dir === 'up';
+  const available = above
+    ? arrow.point.y - padding - (insets?.top ?? 0)
+    : cell.h - padding - (insets?.bottom ?? 0) - frame.y;
+  // Pin the growing edge with CSS. Measuring the translation after paint used
+  // to cover the selection for a frame on opening and after streaming updates.
   return (
     <Popup
-      trianglePosition={arrow}
-      width={width}
-      minHeight={size ? undefined : height}
+      trianglePosition={fixedSize ? undefined : arrow}
+      width={frame.w}
+      height={fixedSize ? frame.h : undefined}
+      minHeight={fixedSize ? undefined : frame.h}
       safeAreaInsets={safeAreaInsets}
-      maxHeight={size ? undefined : Math.min(720, available)}
-      position={position}
+      maxHeight={fixedSize ? undefined : Math.min(720, available)}
       additionalStyle={{
-        left: Math.max(left, Math.min(point.x, right - width)),
-        ...(!above && { top: y }),
-        ...(size && { height }),
+        left: frame.x,
+        ...(above ? { top: 'auto', bottom: cell.h - arrow.point.y } : { top: frame.y }),
       }}
       className='flex min-w-0 select-text flex-col [overflow-wrap:anywhere]'
       onDismiss={onDismiss}

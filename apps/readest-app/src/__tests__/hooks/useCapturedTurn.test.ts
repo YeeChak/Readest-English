@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { applyPageTurnAttributes, getCapturedTurnStyle } from '@/app/reader/hooks/useCapturedTurn';
+import * as environment from '@/services/environment';
 import { useReaderStore } from '@/store/readerStore';
 import type { FoliateView } from '@/types/view';
 import type { ViewSettings } from '@/types/book';
@@ -171,6 +172,40 @@ describe('Page Flip', () => {
 });
 
 describe('applyPageTurnAttributes', () => {
+  it('batches distant preloads only while a reflowable Android curl can swipe', () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    const { view, renderer } = makeView();
+    const buffered = () => renderer.hasAttribute('data-native-paper-buffer');
+    type Service = NonNullable<ReturnType<typeof environment.getInitializedAppService>>;
+    const app = vi.spyOn(environment, 'getInitializedAppService');
+    try {
+      app.mockReturnValue({ isAndroidApp: true } as Service);
+      const curl = settings('curl');
+      for (const disabled of [
+        { disableSwipe: true },
+        { vertical: true },
+        { scrolled: true },
+        { animated: false },
+        { isEink: true },
+        { pageTurnStyle: 'slide' as const },
+      ]) {
+        applyPageTurnAttributes(view, curl, false);
+        expect(buffered()).toBe(true);
+        applyPageTurnAttributes(view, { ...curl, ...disabled }, false);
+        expect(buffered()).toBe(false);
+      }
+      applyPageTurnAttributes(view, settings('flip'), false);
+      expect(buffered()).toBe(true);
+      applyPageTurnAttributes(view, curl, true);
+      expect(buffered()).toBe(false);
+      app.mockReturnValue({ isIOSApp: true } as Service);
+      applyPageTurnAttributes(view, curl, false);
+      expect(buffered()).toBe(false);
+    } finally {
+      app.mockRestore();
+    }
+  });
+
   it('keeps the View Transition slide on fully supporting engines', () => {
     vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'web');
     stubEngine({ startViewTransition: true, nestedGroups: true });

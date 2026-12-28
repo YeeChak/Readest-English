@@ -77,7 +77,6 @@ import { getFixedLayoutDocs } from '@/app/reader/utils/fixedLayoutDocs';
 import { useVocabularyStore } from '@/store/vocabularyStore';
 import { vocabularyLang } from '@/services/vocabulary/entry';
 import { getBookDirFromLanguage, getBookDirFromWritingMode } from '@/utils/book';
-import { getIndexFromCfi } from '@/utils/cfi';
 import { useUICSS } from '@/hooks/useUICSS';
 import {
   handleKeydown,
@@ -156,17 +155,16 @@ const isLandscapeBox = (el: Element) => {
   return width > height;
 };
 
-// The hooks that follow the reading position (progress sync and save, file sync, the
-// translation of the shown page) subscribe to the progress, which every page turn writes. Here they
-// re-render on a turn without the viewer and everything it holds.
-const PositionFollowers: React.FC<{
-  bookKey: string;
-  viewRef: React.RefObject<FoliateView | null>;
-}> = ({ bookKey, viewRef }) => {
+// Isolate page consumers from the viewer and from each other. Autosave follows
+// every turn, while translation only needs progress when it is enabled.
+const PositionFollowers = ({ bookKey }: { bookKey: string }) => {
   useProgressAutoSave(bookKey);
   useFileSync(bookKey);
-  useTextTranslation(bookKey, viewRef.current);
+  return null;
+};
 
+const PageTranslation = ({ bookKey, view }: { bookKey: string; view: FoliateView | null }) => {
+  useTextTranslation(bookKey, view);
   return null;
 };
 
@@ -769,26 +767,6 @@ const FoliateViewer: React.FC<{
       if (isDialogueHighlightActive(viewSettings)) {
         manageDialogueHighlight(detail.doc, viewSettings);
       }
-
-      setTimeout(() => {
-        const sectionIndex = detail.index;
-        const booknotes = config.booknotes || [];
-        booknotes
-          .filter(
-            (item) =>
-              !item.deletedAt &&
-              item.type === 'annotation' &&
-              item.style &&
-              getIndexFromCfi(item.cfi) === sectionIndex,
-          )
-          .map((annotation) => {
-            try {
-              viewRef.current?.addAnnotation(annotation);
-            } catch (err) {
-              console.warn('Failed to add annotation', { annotation, error: err });
-            }
-          });
-      }, 100);
 
       if (!detail.doc.isEventListenersAdded) {
         // listened events in iframes are posted to the main window
@@ -1833,7 +1811,8 @@ const FoliateViewer: React.FC<{
           <Spinner loading={true} />
         </div>
       )}
-      <PositionFollowers bookKey={bookKey} viewRef={viewRef} />
+      <PositionFollowers bookKey={bookKey} />
+      <PageTranslation bookKey={bookKey} view={viewState?.view ?? null} />
     </>
   );
 };

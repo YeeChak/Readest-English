@@ -10,17 +10,16 @@ import { getEnabledCustomTTSServices } from '@/store/customTTSStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookProgress } from '@/store/readerProgressStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import {
-  ensureSharedAudioContext,
-  TTSController,
-  TTSHighlightOptions,
-  TTSVoicesGroup,
-} from '@/services/tts';
-import { DEFAULT_SENTENCE_GAP_SEC } from '@/services/tts/EdgeTTSClient';
+import type { TTSHighlightOptions, TTSVoicesGroup } from '@/services/tts';
+import { ensureSharedAudioContext } from '@/services/tts/WebAudioPlayer';
 import { loadOverlayRecording } from '@/services/audiobookshelf/overlayRecording';
 import { resolveTargetLang } from '@/services/translators/utils';
-import { DEFAULT_PARAGRAPH_GAP_SEC, TTSLoopState } from '@/services/tts/TTSController';
-import { scaleGapForRate } from '@/services/tts/gap';
+import type { TTSController, TTSLoopState } from '@/services/tts/TTSController';
+import {
+  DEFAULT_PARAGRAPH_GAP_SEC,
+  DEFAULT_SENTENCE_GAP_SEC,
+  scaleGapForRate,
+} from '@/services/tts/gap';
 import { eventDispatcher } from '@/utils/event';
 import { MEDIA_HIGHLIGHT_KEY } from '@/utils/shortcutKeys';
 import { genSSMLRaw, parseSSMLLang } from '@/utils/ssml';
@@ -77,7 +76,8 @@ const isTypingNote = () => !!document.activeElement?.hasAttribute('data-note-edi
 export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProps) => {
   const _ = useTranslation();
   const { appService, envConfig } = useEnv();
-  const { isDarkMode, themeCode } = useThemeStore();
+  const isDarkMode = useThemeStore((s) => s.isDarkMode);
+  const maskColor = useThemeStore((s) => s.themeCode?.bg);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const getView = useReaderStore((s) => s.getView);
   const getProgress = useReaderStore((s) => s.getProgress);
@@ -262,6 +262,12 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       eventDispatcher.off('tts-set-rate', handleTTSSetRate);
       eventDispatcher.off('tts-highlight', handleTTSHighlight);
       eventDispatcher.off('tts-sync-request', handleTTSSyncRequest);
+      // A pending module load has no session to detach yet.
+      if (!ttsControllerRef.current && isStartingTTSRef.current) {
+        startGenerationRef.current++;
+        isStartingTTSRef.current = false;
+        releaseUnblockAudio();
+      }
       if (ttsControllerRef.current) {
         const controller = ttsControllerRef.current;
         const bookHash = getBookHashFromKey(bookKey);
@@ -280,6 +286,26 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Drop local ownership before asking the manager to tear down a controller.
+  // A replaced or failed start can still be awaiting its voice or document.
+  const clearSession = useCallback(() => {
+    startGenerationRef.current++;
+    isStartingTTSRef.current = false;
+    ttsControllerRef.current = null;
+    previousSectionLabelRef.current = undefined;
+    playbackStateRef.current = 'stopped';
+    setTtsController(null);
+    setTtsClientsInitialized(false);
+    setIsPlaying(false);
+    setIsPaused(false);
+    setShowIndicator(false);
+    setShowBackToCurrentTTSLocation(false);
+    setTTSEnabled(bookKey, false);
+    setTimeoutOption(0);
+    setTimeoutTimestamp(0);
+    onRequestHidePanel?.();
+  }, [bookKey, onRequestHidePanel, setTTSEnabled]);
+
   // Manager-driven stops (sleep timer, end of book, headless error, replaced
   // by another book) must reconcile this reader's UI when it is mounted.
   useEffect(() => {
@@ -297,21 +323,11 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       ) {
         return;
       }
-      ttsControllerRef.current = null;
-      setTtsController(null);
-      setIsPlaying(false);
-      setIsPaused(false);
-      setShowIndicator(false);
-      setShowBackToCurrentTTSLocation(false);
-      setTTSEnabled(bookKey, false);
-      setTimeoutOption(0);
-      setTimeoutTimestamp(0);
-      onRequestHidePanel?.();
+      clearSession();
     };
     ttsSessionManager.addEventListener('session-changed', onSessionChanged);
     return () => ttsSessionManager.removeEventListener('session-changed', onSessionChanged);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookKey]);
+  }, [clearSession]);
 
   // Opening a book whose hash doesn't match the active session stops it —
   // unless that session's book is still mounted elsewhere (split view).
@@ -683,11 +699,18 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsController, bookKey]);
 
-  // Location tracking — re-highlight when progress changes.
-  // Reactive subscription via readerProgressStore so the effect below
-  // re-runs on page turns without dragging in the whole readerStore.
-  const progress = useBookProgress(bookKey);
+  // A start reads the latest position directly. Follow subsequent page turns
+  // from the moment the player appears, including paused or adopted sessions.
+  const progressKey = showIndicator || ttsController ? bookKey : null;
+  const progress = useBookProgress(progressKey);
+  const trackedBook = useRef<string | null>(null);
   useEffect(() => {
+    // Subscribing reads the current page. It is not a user relocation and
+    // must not turn off following before the first highlight arrives.
+    if (trackedBook.current !== progressKey) {
+      trackedBook.current = progressKey;
+      return;
+    }
     const ttsController = ttsControllerRef.current;
     if (!ttsController) return;
     // A page turn can render a section afresh, without the A-B tint.
@@ -746,7 +769,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       setShowBackToCurrentTTSLocation(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress]);
+  }, [progress, progressKey]);
 
   // A page drawn again in place, as a PDF page is on a resize, rotation or
   // zoom, gets a new overlayer with no relocate, so the effect above doesn't
@@ -863,7 +886,11 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     view.renderer.goTo?.(resolved);
   };
 
-  const viewSettings = getViewSettings(bookKey);
+  // saveViewSettings mutates the settings object, then replaces its view
+  // state. Follow that per-book revision only while the player is active.
+  const viewSettings = useReaderStore((s) =>
+    progressKey ? s.getViewState(progressKey) : null,
+  )?.viewSettings;
   const bookData = getBookData(bookKey);
   const ttsTime = useMemo(() => {
     const rate = viewSettings?.ttsRate ?? 1;
@@ -967,7 +994,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   // The mask is painted in the page's color, which these settings change.
   useEffect(() => {
     ttsController?.setHideTextAhead(!!viewSettings?.ttsHideTextAhead, {
-      maskColor: themeCode?.bg,
+      maskColor,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -977,7 +1004,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     viewSettings?.invertImgColorInDark,
     viewSettings?.applyThemeToPDF,
     viewSettings?.contrast,
-    themeCode?.bg,
+    maskColor,
     isDarkMode,
   ]);
 
@@ -1012,18 +1039,8 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       // always takes effect immediately. The teardown below is best-effort and
       // must never block or skip these resets if it hangs or throws, which was
       // observed with iOS system TTS (Edge TTS was unaffected). See #4676.
-      ttsControllerRef.current = null;
-      // Cancels a start still initializing, and lets the next one through.
-      startGenerationRef.current++;
-      isStartingTTSRef.current = false;
-      setTtsController(null);
-      setIsPlaying(false);
+      clearSession();
       emitPlaybackState('stopped');
-      onRequestHidePanel?.();
-      setShowIndicator(false);
-      setShowBackToCurrentTTSLocation(false);
-      previousSectionLabelRef.current = undefined;
-      setTTSEnabled(bookKey, false);
       getView(bookKey)?.deselect();
       releaseUnblockAudio();
 
@@ -1037,7 +1054,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [appService],
+    [clearSession],
   );
 
   // handleTTSSpeak / handleTTSStop (plain functions, registered once at mount via closure)
@@ -1103,9 +1120,11 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         }
       }
 
-      if (ttsControllerRef.current) {
-        ttsControllerRef.current.stop();
+      const previousController = ttsControllerRef.current;
+      if (previousController) {
+        previousController.stop();
         ttsControllerRef.current = null;
+        setTtsController(null);
       }
 
       try {
@@ -1132,6 +1151,9 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         // starting. The catch handler rolls both back if the start fails.
         setShowIndicator(true);
         setIsPlaying(true);
+        // Keep the synchronous audio unlock above on the original gesture.
+        const { TTSController } = await import('@/services/tts/TTSController');
+        if (startGenerationRef.current !== generation) return;
         const ttsController = new TTSController(appService, view, undefined, handleSectionChange);
         ttsController.setSkipInlineAnnotations(viewSettings.ttsSkipInlineAnnotations ?? false);
         ttsController.setSkipEmbeddedTranslation(viewSettings.hideEmbeddedTranslation ?? false);
@@ -1177,12 +1199,12 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         // Turned off while the engines initialized: never touch the view a
         // newer session may own.
         if (startGenerationRef.current !== generation) {
-          void ttsController.shutdown();
+          void ttsSessionManager.stopController(getBookHashFromKey(bookKey), ttsController, 'user');
           return;
         }
         await ttsController.initViewTTS(ttsFromIndex);
         if (startGenerationRef.current !== generation) {
-          void ttsController.shutdown();
+          void ttsSessionManager.stopController(getBookHashFromKey(bookKey), ttsController, 'user');
           return;
         }
         const speechSection = view.renderer.getContents().find((x) => x.index === ttsFromIndex);
@@ -1247,11 +1269,15 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
       } catch (error) {
         // A start the user cancelled must not touch the session after it.
         if (startGenerationRef.current !== generation) return;
-        // The full player may already be open (it opens before init): close
-        // it with the mini player rather than leave dead controls up.
-        onRequestHidePanel?.();
-        setShowIndicator(false);
-        setIsPlaying(false);
+        // A failure may follow claim() or even precede the dynamic import.
+        // Stop only our controller, preserving another pane's media session.
+        const failed = ttsControllerRef.current ?? previousController;
+        clearSession();
+        if (failed) {
+          void ttsSessionManager.stopController(getBookHashFromKey(bookKey), failed, 'user');
+        } else if (!ttsSessionManager.getActiveSession()) {
+          releaseUnblockAudio();
+        }
         eventDispatcher.dispatch('toast', {
           message: _('TTS not available for this page'),
           type: 'error',
@@ -1269,6 +1295,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     if (ttsControllerRef.current) {
       await handleStop(bookKey);
     } else {
+      if (isStartingTTSRef.current) await handleStop(bookKey);
       await ttsSessionManager.stopBook(getBookHashFromKey(bookKey), 'user');
     }
   };
@@ -1280,7 +1307,10 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     const { bookKey: closingKey } = event.detail;
     if (bookKey !== closingKey) return;
     const controller = ttsControllerRef.current;
-    if (!controller) return;
+    if (!controller) {
+      if (isStartingTTSRef.current) await handleStop(bookKey);
+      return;
+    }
     if (!controller.terminated) {
       ttsSessionManager.detach(getBookHashFromKey(bookKey));
     } else {

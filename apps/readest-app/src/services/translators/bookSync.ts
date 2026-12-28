@@ -3,7 +3,7 @@ import {
   pullBookData,
   pushBookData,
   type BookDataKind,
-  type BookDataListings,
+  createBookDataSession,
 } from '@/services/sync/bookData/engine';
 import type { BookDataDestination } from '@/services/sync/bookData/types';
 import { SYNC_BOOK_TRANSLATIONS_DIR } from '@/services/sync/file/layout';
@@ -18,8 +18,8 @@ export const TRANSLATION_BATCH_SIZE = 200;
 // How long a translation waits for the batches other devices synced, when the
 // book opens, before it asks the translator.
 export const TRANSLATION_SYNC_WAIT_MS = 5000;
-// Translations not in a batch yet are saved this long after the last one, so a
-// closed window or a killed app loses none: the next open batches them.
+// Checkpoint unbatched translations within this interval, even if more keep
+// arriving. The next open can reuse them after a process was killed.
 export const TRANSLATION_PENDING_SAVE_MS = 2000;
 export const getBookTranslationsDir = (bookHash: string) => `book-translations/${bookHash}`;
 
@@ -55,36 +55,42 @@ export const createBookTranslations = (
   // They are saved on the device too, and leave only once a batch holds them.
   const unsent = new Map<string, string>();
   let fresh = 0;
-  const take = (pairs: Pair[]) => {
+  // A file becomes eligible for upload only after its name and contents agree.
+  const batches = new Set<string>();
+  const take = (unit: string, pairs: Pair[]) => {
+    batches.add(unit);
     for (const [key, translation] of pairs) if (!synced.has(key)) synced.set(key, translation);
   };
 
+  const readFile = async (file: string) =>
+    (await appService.readFile(`${dir}/${file}`, 'Cache', 'binary')) as ArrayBuffer;
+  const matches = (unit: string, body: ArrayBuffer) => unit === `${md5(new Uint8Array(body))}.json`;
   const kind = {
     id: SYNC_BOOK_TRANSLATIONS_DIR,
-    listLocal: async () =>
-      (await appService.readDirectory(dir, 'Cache').catch(() => []))
-        .map(({ path }) => path)
-        .filter((name) => BATCH.test(name)),
+    listLocal: async () => [...batches],
     filesOf: (unit) => [unit],
     contentTypeOf: () => 'application/json',
-    readLocal: async (unit) =>
-      (await appService.readFile(`${dir}/${unit}`, 'Cache', 'binary')) as ArrayBuffer,
+    async readLocal(unit) {
+      const body = await readFile(unit);
+      return matches(unit, body) ? body : null;
+    },
     unitOf: (file) => (BATCH.test(file) ? file : null),
-    hasLocal: (unit) => appService.exists(`${dir}/${unit}`, 'Cache'),
+    hasLocal: async (unit) => batches.has(unit),
     async importUnit(unit, read) {
       const body = await read(unit);
+      if (!body || !matches(unit, body)) return false;
       const pairs = parseBatch(body);
       if (!pairs) return false;
       await appService.createDir(dir, 'Cache', true);
-      await appService.writeFile(`${dir}/${unit}`, 'Cache', body!);
-      take(pairs);
+      await appService.writeFile(`${dir}/${unit}`, 'Cache', body);
+      take(unit, pairs);
       return true;
     },
   } satisfies BookDataKind;
 
   // Rounds with the destinations run one after another, so two never upload
   // the same batch at once.
-  const listings: BookDataListings = new Map();
+  const { listings, select } = createBookDataSession();
   let round = Promise.resolve();
   const run = (task: () => Promise<unknown>) =>
     (round = round.then(task).then(
@@ -92,37 +98,66 @@ export const createBookTranslations = (
       (err) => console.warn('Book translation sync failed', err),
     ));
 
+  let hasPending = false;
   const loaded = (async () => {
-    for (const unit of await kind.listLocal()) {
-      take(parseBatch(await kind.readLocal(unit).catch(() => null)) ?? []);
+    const files = await appService.readDirectory(dir, 'Cache').catch(() => []);
+    for (const { path } of files) {
+      if (!BATCH.test(path)) continue;
+      const pairs = parseBatch(await kind.readLocal(path).catch(() => null));
+      if (pairs) take(path, pairs);
     }
-    const saved = await kind.readLocal(PENDING_FILE).catch(() => null);
-    for (const [key, translation] of parseBatch(saved) ?? []) {
+    const saved = parseBatch(await readFile(PENDING_FILE).catch(() => null)) ?? [];
+    hasPending = saved.length > 0;
+    for (const [key, translation] of saved) {
       if (!unsent.has(key)) unsent.set(key, translation);
     }
   })();
-  const opening = getDestinations().catch(() => []);
+  let enabled: boolean | undefined;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelSave = () => {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+  };
+  const opening = getDestinations()
+    .catch(() => [])
+    .then((destinations) => {
+      enabled ??= destinations.length > 0;
+      if (!enabled) cancelSave();
+      return destinations;
+    });
   const pulled = run(async () => {
     await loaded;
-    await pullBookData(kind, bookHash, await opening, listings);
+    await pullBookData(kind, bookHash, select(await opening), listings);
   });
   // Batches an earlier upload left behind go out now.
-  run(async () => pushBookData(kind, bookHash, await opening, listings));
-  const ready = loaded.then(() =>
-    Promise.race([pulled, new Promise((resolve) => setTimeout(resolve, TRANSLATION_SYNC_WAIT_MS))]),
-  );
+  run(async () => pushBookData(kind, bookHash, select(await opening), listings));
+  const ready = loaded.then(async () => {
+    if (enabled === false) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, TRANSLATION_SYNC_WAIT_MS);
+    });
+    await Promise.race([pulled, timeout]);
+    clearTimeout(timer);
+  });
 
-  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  // A slow checkpoint must not land after the flush that superseded it.
+  let saving = Promise.resolve();
   const savePending = () => {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      void (async () => {
-        // With Book Data off, translations stay in this device's translation cache.
-        if (!(await opening).length) return;
+    cancelSave();
+    saving = saving
+      .then(async () => {
+        await loaded;
+        if (enabled === undefined) await opening;
+        if (!enabled || (!hasPending && !unsent.size)) return;
         await appService.createDir(dir, 'Cache', true);
-        await appService.writeFile(`${dir}/${PENDING_FILE}`, 'Cache', JSON.stringify([...unsent]));
-      })().catch(() => {});
-    }, TRANSLATION_PENDING_SAVE_MS);
+        if (!enabled) return;
+        const pairs = [...unsent];
+        await appService.writeFile(`${dir}/${PENDING_FILE}`, 'Cache', JSON.stringify(pairs));
+        hasPending = pairs.length > 0;
+      })
+      .catch(() => {});
+    return saving;
   };
 
   const flushOnce = async () => {
@@ -131,20 +166,23 @@ export const createBookTranslations = (
     const pairs = [...unsent].filter(([key]) => !synced.has(key));
     try {
       const destinations = await getDestinations();
-      if (!destinations.length) {
+      enabled = destinations.length > 0;
+      if (!enabled) {
+        cancelSave();
         unsent.clear();
         return;
       }
       if (pairs.length) {
         const body = JSON.stringify(pairs);
         await appService.createDir(dir, 'Cache', true);
-        await appService.writeFile(`${dir}/${md5(body)}.json`, 'Cache', body);
-        take(pairs);
+        const unit = `${md5(body)}.json`;
+        await appService.writeFile(`${dir}/${unit}`, 'Cache', body);
+        take(unit, pairs);
       }
       for (const key of [...unsent.keys()]) if (synced.has(key)) unsent.delete(key);
-      savePending();
+      await savePending();
       // Also sends a batch whose upload failed earlier in this session.
-      await run(async () => pushBookData(kind, bookHash, destinations, listings));
+      await run(async () => pushBookData(kind, bookHash, select(destinations), listings));
     } catch (err) {
       console.warn('Book translation sync failed', err);
     }
@@ -154,16 +192,18 @@ export const createBookTranslations = (
   const flush = () => (flushing = flushing.then(flushOnce));
 
   return {
-    /** The synced translation for a cache key, once the open-time sync is in or timed out. */
+    /** Prefer a synced translation, falling back to an unbatched local answer. */
     async get(key: string): Promise<string | undefined> {
       await ready;
-      return synced.get(key);
+      return synced.get(key) ?? unsent.get(key);
     },
     /** A translation shown in the book; batched for sync. */
     add(key: string, translation: string) {
       if (!translation || synced.has(key) || unsent.has(key)) return;
       unsent.set(key, translation);
-      savePending();
+      if (enabled !== false && saveTimer === undefined) {
+        saveTimer = setTimeout(savePending, TRANSLATION_PENDING_SAVE_MS);
+      }
       if (++fresh < TRANSLATION_BATCH_SIZE) return;
       fresh = 0;
       void flush();

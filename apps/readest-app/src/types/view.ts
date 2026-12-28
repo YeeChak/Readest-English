@@ -27,6 +27,8 @@ export interface Renderer extends HTMLElement {
   atEnd: boolean;
   containerPosition: number;
   getPageTurnKey?: (delta?: number) => string | null;
+  resumePaperPreload?: () => void;
+  isBeyondPageTurns?: (doc: Document | null, keys: readonly string[]) => boolean;
   /** Retained fixed-layout views: prepare, scrub and settle without snapshots. */
   preparePageTurn?: (forward: boolean) => Promise<boolean>;
   beginPageTurn?: (forward: boolean) => Promise<boolean>;

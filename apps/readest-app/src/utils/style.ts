@@ -2085,8 +2085,15 @@ export const applyNamespacedAttributes = (document: Document) => {
     }
     return null;
   };
-  for (const element of document.querySelectorAll('*')) {
-    for (const { name, value } of Array.from(element.attributes)) {
+  // This runs before layout, including on adjacent chapter preloads. Walk
+  // elements without materialising a NodeList. Snapshot only the names so
+  // adding a namespaced twin cannot extend the iteration.
+  const elements = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+  for (let node = elements.nextNode(); node; node = elements.nextNode()) {
+    const element = node as Element;
+    if (!element.hasAttributes()) continue;
+    for (const name of element.getAttributeNames()) {
+      if (!name.includes(':')) continue;
       const [, prefix, localName] = PREFIXED_ATTR_REGEX.exec(name) ?? [];
       if (!prefix) continue;
       // Foliate can hand us a section fragment rather than the source XHTML
@@ -2100,7 +2107,8 @@ export const applyNamespacedAttributes = (document: Document) => {
           ? XML_NAMESPACE
           : (lookupNamespace(element, prefix) ?? (prefix === 'epub' ? EPUB_OPS_NAMESPACE : null));
       if (uri && !element.hasAttributeNS(uri, localName!)) {
-        element.setAttributeNS(uri, name, value);
+        const value = element.getAttribute(name);
+        if (value !== null) element.setAttributeNS(uri, name, value);
       }
     }
   }

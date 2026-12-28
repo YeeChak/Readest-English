@@ -59,6 +59,12 @@ export interface RemoteBookConfig {
   updatedAt: number;
 }
 
+/** Per-backend switches. An absent switch keeps the legacy default (enabled). */
+export interface BookSyncSelection {
+  syncProgress?: boolean;
+  syncNotes?: boolean;
+}
+
 /**
  * Convert the live local BookConfig into the wire envelope. We deliberately
  * drop transient view state (search config, RSVP position, viewSettings,
@@ -85,12 +91,18 @@ export const buildRemotePayload = (
   book: Book,
   config: BookConfig,
   deviceId: string,
+  selection: BookSyncSelection = {},
+  peer?: RemoteBookConfig,
 ): RemoteBookConfig => {
+  // The two groups share a file. Keep a disabled group exactly at the
+  // destination, including its clock, even on a retry or the first write.
+  const keepProgress = selection.syncProgress === false;
+  const position = keepProgress ? peer?.config : config;
   const trimmed: Partial<BookConfig> = {
-    progress: config.progress,
-    location: config.location,
-    xpointer: config.xpointer,
-    updatedAt: config.updatedAt,
+    progress: position?.progress,
+    location: position?.location,
+    xpointer: position?.xpointer,
+    updatedAt: keepProgress ? (position?.updatedAt ?? peer?.updatedAt ?? 0) : config.updatedAt,
   };
   const { referencePageCount, userStylesheet, userUIStylesheet, userStylesheetsUpdatedAt } =
     config.viewSettings ?? {};
@@ -99,7 +111,7 @@ export const buildRemotePayload = (
     bookHash: book.hash,
     metaHash: book.metaHash,
     config: trimmed,
-    booknotes: config.booknotes ?? [],
+    booknotes: (selection.syncNotes === false ? peer?.booknotes : config.booknotes) ?? [],
     ...(referencePageCount ? { referencePageCount } : {}),
     ...(config.ttsPacks ? { ttsPacks: config.ttsPacks } : {}),
     ...(userStylesheetsUpdatedAt
@@ -111,11 +123,23 @@ export const buildRemotePayload = (
   };
 };
 
-export const parseRemotePayload = (raw: string | null): RemoteBookConfig | null => {
+export const parseRemotePayload = (
+  raw: string | null,
+  expectedHash?: string,
+): RemoteBookConfig | null => {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as RemoteBookConfig;
-    if (!parsed || parsed.schemaVersion !== 1) return null;
+    if (
+      !parsed ||
+      parsed.schemaVersion !== 1 ||
+      (expectedHash !== undefined && parsed.bookHash !== expectedHash) ||
+      !parsed.config ||
+      typeof parsed.config !== 'object' ||
+      Array.isArray(parsed.config) ||
+      !Array.isArray(parsed.booknotes)
+    )
+      return null;
     return parsed;
   } catch {
     return null;
@@ -154,15 +178,28 @@ export interface RemoteLibraryIndex {
   emptyDirs?: string[];
 }
 
+// Book IDs double as directory names. Legacy imports can use non-hex IDs.
+export const isBookDirectoryName = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.trim() !== '' &&
+  value !== '.' &&
+  value !== '..' &&
+  !/[\\/]/.test(value);
+
 export const parseRemoteLibraryIndex = (raw: string | null): RemoteLibraryIndex | null => {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as RemoteLibraryIndex;
-    if (parsed && parsed.schemaVersion === 1) return parsed;
+    if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.books)) return null;
+    if (parsed.books.some((book) => !isBookDirectoryName(book?.hash))) return null;
+    for (const names of [parsed.uploadedHashes, parsed.emptyDirs]) {
+      if (names != null && (!Array.isArray(names) || !names.every(isBookDirectoryName)))
+        return null;
+    }
+    return parsed;
   } catch {
-    // Ignore parse errors — a malformed index is treated as "no index".
+    return null;
   }
-  return null;
 };
 
 /**

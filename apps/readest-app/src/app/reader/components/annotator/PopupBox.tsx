@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import type { Position } from '@/utils/sel';
+import { getPopupPosition, type Position } from '@/utils/sel';
 import type { Insets } from '@/types/misc';
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -170,37 +170,50 @@ export const usePopupBox = (padding: number, sizeKey: string, insets?: Insets) =
       y: clamp(raw.y, top, cell.h - bottom - h),
     };
   };
-  // Reflow can leave the old word outside the pane. Do not let Popup use
-  // a stale arrow to override the fitted position or collapse its height.
-  const canAnchor = ({ dir, point }: Position) => {
-    if (point.x < left || point.x > cell.w - right || point.y < top || point.y > cell.h - bottom)
-      return false;
-    const minHeight = Math.min(MIN_POPUP_HEIGHT, maxHeight);
-    if (dir === 'up') return point.y - top >= minHeight;
-    if (dir === 'down') return cell.h - bottom - point.y - 6 >= minHeight;
-    return true;
-  };
-  const anchoredWidth = (requested: number, anchor: Position) => {
-    // A wide saved panel should not spill back over the other column.
-    const room =
-      anchor.dir === 'left'
-        ? anchor.point.x - left
-        : anchor.dir === 'right'
-          ? cell.w - right - anchor.point.x - 6
-          : maxWidth;
-    return Math.min(requested, maxWidth, room >= MIN_POPUP_WIDTH ? room : maxWidth);
+  const place = (position: Position, anchor: Position, width: number, height: number) => {
+    if (box) return { frame: fitToCell(box), arrow: undefined };
+    const { dir, point } = anchor;
+    // Keep the text exposed when a usable panel fits beside it. Include the
+    // 6px gap getPopupPosition leaves below or to the right of the selection.
+    const roomW =
+      dir === 'left' ? point.x - left : dir === 'right' ? cell.w - right - point.x - 6 : maxWidth;
+    const roomH =
+      dir === 'up' ? point.y - top : dir === 'down' ? cell.h - bottom - point.y - 6 : maxHeight;
+    // During reflow the old word can be outside the pane. In that case fit
+    // the popup to the cell without letting a stale arrow override its size.
+    const canAnchor =
+      point.x >= left &&
+      point.x <= cell.w - right &&
+      point.y >= top &&
+      point.y <= cell.h - bottom &&
+      roomW >= Math.min(MIN_POPUP_WIDTH, maxWidth) &&
+      roomH >= Math.min(MIN_POPUP_HEIGHT, maxHeight);
+    const w = Math.min(savedSize?.w ?? width, canAnchor ? roomW : maxWidth);
+    const h = Math.min(savedSize?.h ?? height, canAnchor ? roomH : maxHeight);
+    // The original position may have been pushed back over the word by the
+    // larger dimensions. Recompute it after fitting, before clamping to insets.
+    const origin =
+      savedSize || (canAnchor && (w !== width || h !== height))
+        ? getPopupPosition(
+            anchor,
+            { left: 0, top: 0, right: cell.w, bottom: cell.h },
+            w,
+            h,
+            padding,
+          )
+        : position;
+    return {
+      frame: fitToCell({ ...origin.point, w, h }),
+      arrow: canAnchor ? anchor : undefined,
+    };
   };
 
   return {
     contentRef,
     cell,
-    fitToCell,
-    anchoredWidth,
-    canAnchor,
-    maxHeight,
+    place,
+    fixedSize: !!(box || savedSize),
     popupKey,
-    savedSize,
-    box: box && fitToCell(box),
     gripProps: {
       ...dragProps,
       onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => startDrag(e, false),

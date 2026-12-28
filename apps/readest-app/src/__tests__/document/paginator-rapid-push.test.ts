@@ -170,6 +170,21 @@ describe('push page-turn handover', () => {
     document.body.innerHTML = '';
   });
 
+  it('excludes removed chapters and the shared last spread from a paper trim', async () => {
+    const { p, view } = await setupPaginator();
+    expect(p.isBeyondPageTurns(null, ['0:0'])).toBe(false);
+    p.setAttribute('data-native-paper-buffer', '');
+    expect(p.isBeyondPageTurns(null, ['0:0', '0:4'])).toBe(true);
+    expect(p.isBeyondPageTurns(null, ['0:0', '1:0'])).toBe(false);
+    expect(p.isBeyondPageTurns(null, ['0:0', 'turn:1'])).toBe(false);
+    // A half-spread at the cut used to include the removed chapter.
+    vi.mocked(view().getBoundingClientRect).mockReturnValue(rect(1800));
+    expect(p.isBeyondPageTurns(null, ['0:3'])).toBe(true);
+    expect(p.isBeyondPageTurns(null, ['0:4'])).toBe(false);
+    vi.mocked(view().getBoundingClientRect).mockReturnValue(rect(200));
+    expect(p.isBeyondPageTurns(null, [])).toBe(false);
+  });
+
   describe('startCssAnimateScroll', () => {
     const setup = (start: number) => {
       const container = document.createElement('div');

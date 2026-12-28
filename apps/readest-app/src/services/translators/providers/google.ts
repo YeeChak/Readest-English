@@ -1,6 +1,7 @@
 import { stubTranslation as _ } from '@/utils/misc';
 import { normalizeToShortLang } from '@/utils/lang';
 import { TranslationProvider } from '../types';
+import { createRequestLimiter, translateChunks } from './transport';
 
 /**
  * The unofficial endpoint behind the Google Translate widget. It needs no key,
@@ -24,29 +25,7 @@ const TRANSLATE_URL = 'https://translate.googleapis.com/translate_a/single';
 // undocumented, and being flagged costs minutes rather than one failed request.
 const MAX_CONCURRENT_REQUESTS = 4;
 
-let activeRequests = 0;
-const requestQueue: Array<() => void> = [];
-
-/**
- * Caps outbound requests across every concurrent `translate()` call — the
- * counter is module-level because Google judges the caller, not the call.
- */
-async function withRequestLimit<T>(task: () => Promise<T>): Promise<T> {
-  if (activeRequests < MAX_CONCURRENT_REQUESTS) {
-    activeRequests++;
-  } else {
-    await new Promise<void>((resolve) => requestQueue.push(resolve));
-  }
-  try {
-    return await task();
-  } finally {
-    const next = requestQueue.shift();
-    // Hand the occupied slot straight over; leaving activeRequests untouched
-    // makes the transfer atomic with respect to fresh callers.
-    if (next) next();
-    else activeRequests--;
-  }
-}
+const withRequestLimit = createRequestLimiter(() => MAX_CONCURRENT_REQUESTS);
 
 const buildUrl = (line: string, sourceLang: string, targetLang: string) => {
   const url = new URL(TRANSLATE_URL);
@@ -68,39 +47,27 @@ export const googleProvider: TranslationProvider = {
   // sentence reorders, including nested tags, class and href attributes, and
   // non-Latin targets.
   preservesMarkup: true,
-  translate: async (text: string[], sourceLang: string, targetLang: string): Promise<string[]> => {
-    if (!text.length) return [];
-
-    const results: string[] = [];
-
-    const translationPromises = text.map(async (line, index) => {
-      if (!line?.trim().length) {
-        results[index] = line;
-        return;
-      }
-
-      const fetch = window.fetch.bind(window);
-      const response = await withRequestLimit(() => fetch(buildUrl(line, sourceLang, targetLang)));
-
-      if (!response.ok) {
-        throw new Error(`Translation failed with status ${response.status}`);
-      }
-
-      const data = await response.json();
-      if (Array.isArray(data) && Array.isArray(data[0])) {
-        const translatedText = data[0]
-          .filter((segment) => Array.isArray(segment) && segment[0])
-          .map((segment) => segment[0])
-          .join('');
-
-        results[index] = translatedText || line;
-      } else {
-        results[index] = line;
-      }
-    });
-
-    await Promise.all(translationPromises);
-
-    return results;
+  translate: async (text, sourceLang, targetLang, _token, _useCache, signal) => {
+    signal?.throwIfAborted();
+    return translateChunks(
+      text.map((line) => [line]),
+      MAX_CONCURRENT_REQUESTS,
+      async (line) => {
+        if (!line?.trim()) return line;
+        return withRequestLimit(async () => {
+          const url = buildUrl(line, sourceLang, targetLang);
+          const response = await window.fetch(url, { signal });
+          if (!response.ok) throw new Error(`Translation failed with status ${response.status}`);
+          const data = await response.json();
+          signal?.throwIfAborted();
+          if (!Array.isArray(data) || !Array.isArray(data[0])) return line;
+          const translatedText = data[0]
+            .filter((segment) => Array.isArray(segment) && segment[0])
+            .map((segment) => segment[0])
+            .join('');
+          return translatedText || line;
+        }, signal);
+      },
+    );
   },
 };

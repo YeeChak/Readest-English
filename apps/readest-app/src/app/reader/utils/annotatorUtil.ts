@@ -248,6 +248,20 @@ export function buildRangeFromPoints(
   return null;
 }
 
+// Foliate resolves anchors asynchronously. A broken range must not stop
+// its neighbours from drawing or leave a rejected promise on a page turn.
+export async function restoreAnnotationOverlay(
+  view: FoliateView,
+  note: BookNote,
+  kind: 'highlight' | 'note',
+): Promise<void> {
+  try {
+    await view.addAnnotation(kind === 'note' ? { ...note, value: NOTE_PREFIX + note.cfi } : note);
+  } catch (error) {
+    console.warn('Failed to restore annotation', error);
+  }
+}
+
 /**
  * Remove any overlays drawn for a BookNote from the given view.
  *
@@ -256,7 +270,7 @@ export function buildRangeFromPoints(
  *   - a note bubble overlay (keyed by `${NOTE_PREFIX}${cfi}`)
  *
  * The set of overlays drawn is defined by the progress-sync effect in
- * Annotator.tsx, and this helper mirrors those filters so that deleting
+ * PositionFollowers.tsx, and this helper mirrors those filters so deleting
  * an annotation from the sidebar clears every overlay that was drawn
  * for it, not just the note bubble.
  */

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { Book, BookNote } from '@/types/book';
 import { AppService } from '@/types/system';
 import { DocumentLoader } from '@/libs/document';
+import { createAppLocalStore } from '@/services/sync/file/appLocalStore';
+import { getConfigFilename } from '@/utils/book';
 import { SectionProgress } from 'foliate-js/progress.js';
 
 function makeFakeBook(overrides: Partial<Book> = {}): Book {
@@ -155,6 +157,34 @@ export function bookTests(
   });
 
   describe('Book config', () => {
+    it('keeps missing and unreadable configs out of sync while the reader can still open', async () => {
+      const appService = getService();
+      const settings = await appService.loadSettings();
+      const store = createAppLocalStore({
+        appService,
+        settings,
+        envConfig: { getAppService: async () => appService },
+      });
+      const book = makeFakeBook({ hash: 'storedconfig' });
+      expect(await store.loadConfig(book)).toBeNull();
+      expect((await appService.loadBookConfig(book, settings)).viewSettings).toBeDefined();
+
+      await appService.createDir(book.hash, 'Books', true);
+      await appService.writeFile(getConfigFilename(book), 'Books', '{"progress":');
+      await expect(store.loadConfig(book)).rejects.toThrow();
+      expect((await appService.loadBookConfig(book, settings)).viewSettings).toBeDefined();
+      expect(await appService.readFile(getConfigFilename(book), 'Books', 'text')).toBe(
+        '{"progress":',
+      );
+
+      await store.saveBookConfig(book, { location: 'saved', updatedAt: 100, progress: [3, 20] });
+      expect(await store.loadConfig(book)).toMatchObject({
+        location: 'saved',
+        updatedAt: 100,
+        progress: [3, 20],
+      });
+    });
+
     it('should load default config for newly imported book', async () => {
       const service = getService();
       const books: Book[] = [];

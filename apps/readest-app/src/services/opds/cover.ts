@@ -65,6 +65,7 @@ interface ApplyOPDSCoverParams {
   customHeaders?: Record<string, string>;
   /** The catalog accepts a self-signed certificate (see `allowsSelfSignedCert`). */
   allowSelfSignedCert?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -82,7 +83,9 @@ export const applyOPDSCover = async ({
   password = '',
   customHeaders = {},
   allowSelfSignedCert = false,
+  signal,
 }: ApplyOPDSCoverParams): Promise<boolean> => {
+  if (signal?.aborted) return false;
   const useProxy = needsProxy(coverUrl);
   const downloadUrl = useProxy ? getProxiedURL(coverUrl, true, customHeaders) : coverUrl;
   const headers: Record<string, string> = {
@@ -98,6 +101,7 @@ export const applyOPDSCover = async ({
       useProxy,
       customHeaders,
       allowSelfSignedCert,
+      signal,
     );
     if (authHeader) {
       headers['Authorization'] = authHeader;
@@ -115,12 +119,14 @@ export const applyOPDSCover = async ({
       singleThreaded: true,
       // Same per-catalog self-signed/private-CA opt-in the book download uses (#4988).
       skipSslVerification: allowSelfSignedCert,
+      signal,
     });
+    if (signal?.aborted) return false;
     const bytes = (await appService.readFile(tmpPath, 'None', 'binary')) as ArrayBuffer;
-    if (!bytes?.byteLength) return false;
+    if (!bytes?.byteLength || signal?.aborted) return false;
     await appService.writeFile(getCoverFilename(book), 'Books', bytes);
   } catch (error) {
-    console.warn('[OPDS] failed to apply the feed cover:', error);
+    if (!signal?.aborted) console.warn('[OPDS] failed to apply the feed cover:', error);
     return false;
   } finally {
     try {

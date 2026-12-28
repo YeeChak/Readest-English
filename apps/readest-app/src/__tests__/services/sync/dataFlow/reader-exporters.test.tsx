@@ -41,17 +41,20 @@ vi.mock('@/context/EnvContext', () => ({
   }),
 }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => s }));
-vi.mock('@/store/settingsStore', () => {
-  const state = {
-    get settings() {
-      return h.settings;
-    },
-    setSettings: vi.fn(),
-    saveSettings: vi.fn(async () => {}),
+vi.mock('@/store/settingsStore', async () => {
+  const { create } = await import('zustand');
+  return {
+    useSettingsStore: create(() => ({
+      settings: h.settings,
+      setSettings: vi.fn(),
+      saveSettings: vi.fn(async () => {}),
+    })),
   };
-  return { useSettingsStore: Object.assign(() => state, { getState: () => state }) };
 });
-vi.mock('@/store/bookDataStore', () => ({ ...bookDataStoreHooks(() => h.bookData) }));
+vi.mock('@/store/bookDataStore', async () => {
+  const { create } = await import('zustand');
+  return bookDataStoreHooks(create(() => h.bookData));
+});
 vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
 vi.mock('@/utils/cover', () => ({ getPublicCoverUrl: vi.fn(async () => undefined) }));
 vi.mock('@/services/nav', () => ({ findTocItemBS: () => null }));

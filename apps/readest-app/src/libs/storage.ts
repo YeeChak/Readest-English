@@ -31,6 +31,7 @@ type DownloadFileParams = {
   singleThreaded?: boolean;
   skipSslVerification?: boolean;
   onProgress?: ProgressHandler;
+  signal?: AbortSignal;
 };
 
 export const downloadFile = async ({
@@ -41,7 +42,9 @@ export const downloadFile = async ({
   singleThreaded,
   skipSslVerification,
   onProgress,
+  signal,
 }: DownloadFileParams) => {
+  signal?.throwIfAborted();
   try {
     const downloadUrl = url;
     if (!downloadUrl) {
@@ -53,8 +56,9 @@ export const downloadFile = async ({
         headers: responseHeaders,
         blob,
         dispose,
-      } = await webDownload(downloadUrl, onProgress, headers);
+      } = await webDownload(downloadUrl, onProgress, headers, signal);
       try {
+        signal?.throwIfAborted();
         // A File wrapper copies nothing: OPFS storage streams it from the download.
         await appService.writeFile(dst, 'None', new File([blob], getPathFilename(dst)));
       } finally {
@@ -73,7 +77,7 @@ export const downloadFile = async ({
       );
     }
   } catch (error) {
-    console.error(`File '${dst}' download failed:`, error);
+    if (!signal?.aborted) console.error(`File '${dst}' download failed:`, error);
     throw error;
   }
 };

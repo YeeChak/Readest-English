@@ -106,7 +106,8 @@ vi.mock('@/store/bookDataStore', () => ({
 vi.mock('@/services/sync/bookData/destinationsFor', () => ({
   getBookDataDestinations: bookData.getBookDataDestinations,
 }));
-vi.mock('@/services/sync/bookData/engine', () => ({
+vi.mock('@/services/sync/bookData/engine', async (original) => ({
+  ...(await original<typeof import('@/services/sync/bookData/engine')>()),
   pullBookData: bookData.pullBookData,
   pushBookData: bookData.pushBookData,
 }));
@@ -324,6 +325,27 @@ describe('BookTTSCacheStore', () => {
     expect(bookData.pushBookData).toHaveBeenCalledTimes(1);
     release();
     await vi.waitFor(() => expect(bookData.pushBookData).toHaveBeenCalledTimes(2));
+  });
+
+  test('discards a stale pack destination and its listing after changing accounts', async () => {
+    let current = true;
+    const previous = { id: 'webdav', isCurrent: () => current };
+    const next = { id: 'webdav' };
+    bookData.getBookDataDestinations
+      .mockResolvedValueOnce([previous])
+      .mockResolvedValueOnce([next]);
+    bookData.pushBookData.mockClear();
+    const store = new BookTTSCacheStore(appService, () => 'changed-account', 1024 * 1024);
+    await store.open();
+    await vi.waitFor(() => expect(bookData.pushBookData).toHaveBeenCalledTimes(1));
+    const first = bookData.pushBookData.mock.calls[0] as unknown[];
+    (first[3] as Map<string, Set<string>>).set('webdav', new Set(['1-a.mp3', '1-a.json']));
+    current = false;
+    await store.completeDownloadSections([]);
+    await vi.waitFor(() => expect(bookData.pushBookData).toHaveBeenCalledTimes(2));
+    const second = bookData.pushBookData.mock.calls[1] as unknown[];
+    expect((second[2] as unknown[])[0]).toBe(next);
+    expect((second[3] as Map<string, unknown>).has('webdav')).toBe(false);
   });
 
   test("a book's push rounds reuse the open's destinations and listings", async () => {

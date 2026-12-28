@@ -96,8 +96,25 @@ export const createVaultNote = (book: VaultBook): string =>
     '',
   ].join('\n');
 
+const FRONTMATTER = /^\uFEFF?---[ \t]*(?=\r?\n)[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const BOOK_ID_KEY = /^(["']?)readest_book_id\1[ \t]*:/m;
+
+// A filename can be reused after a rename or a vault change. Only the
+// book property at the start of the file identifies a writable note.
+export const matchesVaultBook = (text: string, bookHash: string): boolean => {
+  const header = FRONTMATTER.exec(text)?.[0];
+  if (!header) return false;
+  const ids = header.split('\n').filter((line) => BOOK_ID_KEY.test(line));
+  if (ids.length !== 1) return false;
+  const value = ids[0]!
+    .replace(BOOK_ID_KEY, '')
+    .replace(/[ \t]+#[^\n]*$/, '')
+    .trim();
+  return value === bookHash || value === `"${bookHash}"` || value === `'${bookHash}'`;
+};
+
 const splitFrontmatter = (text: string): { frontmatter: string; body: string } => {
-  const match = /^---\n[\s\S]*?\n---(?:\n|$)/.exec(text);
+  const match = FRONTMATTER.exec(text);
   return match
     ? { frontmatter: match[0], body: text.slice(match[0].length) }
     : { frontmatter: '', body: text };
@@ -111,15 +128,46 @@ interface Unit {
   callout: string;
 }
 
-const findUnit = (lines: string[], noteId: string): Unit | null => {
+// Editing in reading order shifts the rest of the note, but leaves each
+// later block's distance from the end unchanged. Zero marks duplicate ids.
+const indexBlockIds = (lines: string[]) => {
+  const offsets = new Map<string, number>();
+  lines.forEach((line, index) => {
+    if (!line.startsWith('^rd-')) return;
+    const id = line.trimEnd();
+    offsets.set(id, offsets.has(id) ? 0 : lines.length - index);
+  });
+  return offsets;
+};
+
+const findUnit = (lines: string[], offsets: Map<string, number>, noteId: string): Unit | null => {
   const idText = `^${blockId(noteId)}`;
-  const idLine = lines.findIndex((line) => line.trimEnd() === idText);
-  if (idLine < 0) return null;
+  const offset = offsets.get(idText);
+  if (offset === undefined) return null;
+  // A moved block or duplicate must still match the first actual id line.
+  let idLine = lines.length - offset;
+  if (lines[idLine]?.trimEnd() !== idText) {
+    idLine = lines.findIndex((line) => line.trimEnd() === idText);
+    if (offset && idLine >= 0) offsets.set(idText, lines.length - idLine);
+  }
+  return idLine < 0 ? null : readUnit(lines, idLine);
+};
+
+const readUnit = (lines: string[], idLine: number): Unit => {
   let end = idLine;
   while (end > 0 && !lines[end - 1]!.trim()) end--;
   let start = end;
   while (start > 0 && lines[start - 1]!.startsWith('>')) start--;
   return { start, idLine, callout: lines.slice(start, end).join('\n') };
+};
+
+// Only needed when a new highlight precedes all existing ones.
+const firstInsertion = (lines: string[], active: VaultHighlight[]) => {
+  const ids = new Set(active.map((highlight) => `^${blockId(highlight.id)}`));
+  const first = lines.findIndex((line) => ids.has(line.trimEnd()));
+  if (first >= 0) return readUnit(lines, first).start;
+  const heading = lines.findIndex((line) => line.trim() === HIGHLIGHTS_HEADING);
+  return heading >= 0 ? heading + 1 : lines.length;
 };
 
 const unitLines = (callout: string, noteId: string) => [
@@ -141,16 +189,17 @@ export const mergeVaultNote = (
     const key = /^(["']?)progress\1:.*$/m;
     frontmatter = key.test(frontmatter)
       ? frontmatter.replace(key, progress)
-      : frontmatter.replace(/^readest_book_id:/m, `${progress}\n$&`);
+      : frontmatter.replace(BOOK_ID_KEY, `${progress}\n$&`);
   }
   const lines = body.replace(/\s+$/, '').split('\n');
+  let offsets = indexBlockIds(lines);
   const written: WrittenBlocks = { ...previous };
   let changed = 0;
   const untouched = (noteId: string, unit: Unit) => written[noteId] === hash(unit.callout);
 
   for (const highlight of highlights) {
     if (!highlight.deleted) continue;
-    const unit = findUnit(lines, highlight.id);
+    const unit = findUnit(lines, offsets, highlight.id);
     if (unit && untouched(highlight.id, unit)) {
       lines.splice(unit.start, unit.idLine - unit.start + 1);
       if (!lines[unit.start - 1]?.trim() && !lines[unit.start]?.trim()) {
@@ -162,28 +211,28 @@ export const mergeVaultNote = (
   }
 
   const active = highlights.filter((highlight) => !highlight.deleted);
-  const starts = active.map((h) => findUnit(lines, h.id)?.start ?? Infinity);
-  const heading = lines.findIndex((line) => line.trim() === HIGHLIGHTS_HEADING);
-  let cursor = Math.min(...starts);
-  if (cursor === Infinity) cursor = heading >= 0 ? heading + 1 : lines.length;
+  // Removing blocks can invalidate the offsets of everything before them.
+  if (changed) offsets = indexBlockIds(lines);
+  let cursor: number | undefined;
 
   for (const highlight of active) {
-    const unit = findUnit(lines, highlight.id);
+    const unit = findUnit(lines, offsets, highlight.id);
+    // A block this device wrote and can no longer find was deleted by the user.
+    if (!unit && written[highlight.id]) continue;
+    const owned = unit && untouched(highlight.id, unit);
     // A block this device owns keeps the day it shows, so moving to another
     // time zone doesn't rewrite it. Any other block is dated by this device,
     // so a date the user edited never matches.
-    const shownDay =
-      unit && untouched(highlight.id, unit)
-        ? SHOWN_DAY.exec(unit.callout.split('\n')[0]!)?.[1]
-        : undefined;
+    const shownDay = owned ? SHOWN_DAY.exec(unit.callout.split('\n')[0]!)?.[1] : undefined;
     const rendered = renderHighlight(highlight, book.title, shownDay);
     if (unit) {
-      // A block written before highlights had dates is adopted like a matching one.
-      const undated =
-        !written[highlight.id] && unit.callout === renderHighlight(highlight, book.title, '');
       if (unit.callout === rendered) {
-        written[highlight.id] = hash(rendered);
-      } else if (undated || untouched(highlight.id, unit)) {
+        if (!owned) written[highlight.id] = hash(rendered);
+      } else if (
+        owned ||
+        // Adopt a matching block written before highlights had dates.
+        (!written[highlight.id] && unit.callout === renderHighlight(highlight, book.title, ''))
+      ) {
         const replacement = unitLines(rendered, highlight.id);
         lines.splice(unit.start, unit.idLine - unit.start + 1, ...replacement);
         written[highlight.id] = hash(rendered);
@@ -194,13 +243,13 @@ export const mergeVaultNote = (
       cursor = unit.idLine + 1;
       continue;
     }
-    // A block this device wrote and can no longer find was deleted by the user.
-    if (written[highlight.id]) continue;
+    cursor ??= firstInsertion(lines, active);
     const insert = unitLines(rendered, highlight.id);
     if (cursor > 0 && lines[cursor - 1]!.trim()) insert.unshift('');
     if (cursor < lines.length && lines[cursor]!.trim()) insert.push('');
     lines.splice(cursor, 0, ...insert);
     cursor += insert.length - (insert.at(-1) === '' ? 1 : 0);
+    offsets.set(`^${blockId(highlight.id)}`, lines.length - cursor + 1);
     written[highlight.id] = hash(rendered);
     changed++;
   }

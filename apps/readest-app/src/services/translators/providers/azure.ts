@@ -2,6 +2,12 @@ import { stubTranslation as _ } from '@/utils/misc';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { isTauriAppPlatform } from '@/services/environment';
 import { TranslationProvider } from '../types';
+import {
+  createRequestLimiter,
+  translateChunks,
+  waitForSession,
+  withRequestSignal,
+} from './transport';
 import { splitTextIntoSentenceChunks } from '../utils';
 import { normalizeToShortLang } from '@/utils/lang';
 import {
@@ -82,31 +88,7 @@ const translateUrlFor = (pageUrl: string | undefined): string => {
 // Concurrent lines must not each scrape the translator page, so the in-flight
 // request is shared between callers.
 let authPromise: Promise<BingAuthParams> | null = null;
-let activeRequests = 0;
-const requestQueue: Array<() => void> = [];
-
-/**
- * Caps outbound requests across every concurrent `translate()` call — the
- * counter is module-level because the budget is per user, not per call.
- * A task holds at most one slot at a time (auth is awaited before a translate
- * slot is taken), so this cannot deadlock.
- */
-async function withRequestLimit<T>(task: () => Promise<T>): Promise<T> {
-  if (activeRequests < maxConcurrentRequests()) {
-    activeRequests++;
-  } else {
-    await new Promise<void>((resolve) => requestQueue.push(resolve));
-  }
-  try {
-    return await task();
-  } finally {
-    const next = requestQueue.shift();
-    // Hand the occupied slot straight over; leaving activeRequests untouched
-    // makes the transfer atomic with respect to fresh callers.
-    if (next) next();
-    else activeRequests--;
-  }
-}
+const withRequestLimit = createRequestLimiter(maxConcurrentRequests);
 
 async function fetchAuthParams(_token?: string | null): Promise<BingAuthParams> {
   if (isTauriAppPlatform()) {
@@ -140,7 +122,8 @@ async function fetchAuthParams(_token?: string | null): Promise<BingAuthParams> 
   return data;
 }
 
-async function getAuthParams(token?: string | null): Promise<BingAuthParams> {
+async function getAuthParams(token?: string | null, signal?: AbortSignal): Promise<BingAuthParams> {
+  signal?.throwIfAborted();
   if (cachedAuth && cachedAuth.expiresAt > Date.now()) {
     return cachedAuth;
   }
@@ -152,7 +135,7 @@ async function getAuthParams(token?: string | null): Promise<BingAuthParams> {
     .finally(() => {
       authPromise = null;
     });
-  return authPromise;
+  return waitForSession(authPromise, signal);
 }
 
 async function translateChunk(
@@ -160,9 +143,11 @@ async function translateChunk(
   fromLang: string,
   toLang: string,
   token?: string | null,
+  signal?: AbortSignal,
   retryAuth = true,
 ): Promise<string> {
-  const auth = await getAuthParams(token);
+  const auth = await getAuthParams(token, signal);
+  signal?.throwIfAborted();
   const body = new URLSearchParams({
     fromLang,
     text: chunk,
@@ -172,31 +157,33 @@ async function translateChunk(
   });
   const query = buildTranslateQuery(auth);
 
-  const response = await withRequestLimit(() =>
-    isTauriAppPlatform()
-      ? tauriFetch(`${translateUrl}?${query}`, {
+  const direct = isTauriAppPlatform();
+  const data = await withRequestLimit(
+    () =>
+      withRequestSignal(direct, signal, async (transportSignal) => {
+        const init = {
           method: 'POST',
-          headers: BING_REQUEST_HEADERS,
+          headers: direct
+            ? BING_REQUEST_HEADERS
+            : { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: body.toString(),
-        })
-      : window.fetch(`${PROXY_URL}?endpoint=translate&${query}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: body.toString(),
-        }),
+          signal: transportSignal,
+        };
+        const response = direct
+          ? await tauriFetch(`${translateUrl}?${query}`, init)
+          : await window.fetch(`${PROXY_URL}?endpoint=translate&${query}`, init);
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error(`bing translate failed with status ${response.status}`);
+        }
+        return response.json().catch(() => {
+          signal?.throwIfAborted();
+          throw new Error('bing translate failed: malformed response');
+        });
+      }),
+    signal,
   );
-
-  if (!response.ok) {
-    throw new Error(`bing translate failed with status ${response.status}`);
-  }
-
-  // An empty or non-JSON body (the reply to a redirected POST, an HTML
-  // interstitial) is a failure to report, not a translation to echo back.
-  const data = await response.json().catch(() => {
-    throw new Error('bing translate failed: malformed response');
-  });
+  signal?.throwIfAborted();
   // A rejected or expired token answers `statusCode: 205` with HTTP 200.
   const statusCode = typeof data?.statusCode === 'number' ? data.statusCode : null;
   if (statusCode !== null && statusCode !== 200) {
@@ -204,7 +191,7 @@ async function translateChunk(
       // Drop the params this attempt used so the retry scrapes a fresh page,
       // without discarding params another call may have just refreshed.
       if (cachedAuth?.token === auth.token) cachedAuth = null;
-      return translateChunk(chunk, fromLang, toLang, token, false);
+      return translateChunk(chunk, fromLang, toLang, token, signal, false);
     }
     throw new Error(`bing translate failed with status ${statusCode}`);
   }
@@ -227,7 +214,10 @@ export const azureProvider: TranslationProvider = {
     sourceLang: string,
     targetLang: string,
     token?: string | null,
+    _useCache?: boolean,
+    signal?: AbortSignal,
   ): Promise<string[]> => {
+    signal?.throwIfAborted();
     if (!text.length) return [];
 
     // Bing only accepts its own language list — bare subtags plus script
@@ -241,25 +231,13 @@ export const azureProvider: TranslationProvider = {
       !normalized || normalized.toLowerCase() === 'auto' ? 'auto-detect' : normalized;
     const toLang = normalizeToShortLang(targetLang);
 
-    const results: string[] = [];
-    await Promise.all(
-      text.map(async (line, index) => {
-        if (!line?.trim().length) {
-          results[index] = line;
-          return;
-        }
-        // Bing caps a single request at 1000 characters, so longer paragraphs
-        // go out as several chunks and are stitched back together. Whole sentences
-        // are packed per request; only a sentence over the cap is split, at clauses.
-        const translated = await Promise.all(
-          splitTextIntoSentenceChunks(line, MAX_CHARS_PER_REQUEST, MAX_CHARS_PER_REQUEST).map(
-            (chunk) => translateChunk(chunk, fromLang, toLang, token),
-          ),
-        );
-        results[index] = translated.join('');
-      }),
+    const lines = text.map((line) =>
+      line?.trim()
+        ? splitTextIntoSentenceChunks(line, MAX_CHARS_PER_REQUEST, MAX_CHARS_PER_REQUEST)
+        : [line],
     );
-
-    return results;
+    return translateChunks(lines, maxConcurrentRequests(), async (chunk) =>
+      chunk?.trim() ? translateChunk(chunk, fromLang, toLang, token, signal) : chunk,
+    );
   },
 };

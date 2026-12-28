@@ -8,7 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let hoveredBookKey: string | null = null;
 let paragraphBar: { bookKey: string; height: number } | null = null;
 vi.mock('@/store/readerStore', () => ({
-  useReaderStore: () => ({ hoveredBookKey, paragraphBar }),
+  useReaderStore: (
+    select: (state: {
+      hoveredBookKey: typeof hoveredBookKey;
+      paragraphBar: typeof paragraphBar;
+    }) => boolean,
+  ) => select({ hoveredBookKey, paragraphBar }),
 }));
 
 const { useMiniPlayerAutoHide } = await import('@/app/reader/components/tts/useMiniPlayerAutoHide');

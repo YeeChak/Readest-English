@@ -99,6 +99,7 @@ interface BookDataState {
     bookKey: string,
     config: BookConfig,
     settings: SystemSettings,
+    source?: 'reading' | 'sync-notes',
   ) => Promise<void>;
   updateBooknotes: (key: string, booknotes: BookNote[]) => BookConfig | undefined;
   getBookData: (keyOrId: string) => BookData | null;
@@ -169,11 +170,20 @@ export const useBookDataStore = create<BookDataState>((set, get) => ({
     bookKey: string,
     config: BookConfig,
     settings: SystemSettings,
+    source = 'reading',
   ) => {
     const appService = await envConfig.getAppService();
     const { library, hashIndex, setLibrary } = useLibraryStore.getState();
     const hash = bookKey.split('-')[0]!;
     const idx = hashIndex.get(hash);
+    if (source === 'sync-notes') {
+      // Persist an incoming note without making a stale local position win
+      // the next progress merge or moving this book to the front of the shelf.
+      const book = idx === undefined ? deletedWhileReading.get(hash) : library[idx];
+      if (book && (idx !== undefined || book.progress !== null))
+        await appService.saveBookConfig(book, get().getConfig(bookKey) ?? config, settings);
+      return;
+    }
     const now = Date.now();
     if (idx === undefined) {
       const deleted = deletedWhileReading.get(hash);

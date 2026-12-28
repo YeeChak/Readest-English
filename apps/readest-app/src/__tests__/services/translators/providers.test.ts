@@ -32,7 +32,13 @@ vi.mock('@/utils/simplecc', () => ({
 }));
 
 const mockFetch = vi.fn();
-vi.stubGlobal('fetch', mockFetch);
+// A lazy locale fetch may race a provider test when files run in shuffled
+// order. It must not consume a queued translation response or a request slot.
+vi.stubGlobal('fetch', (url: string, ...args: unknown[]) =>
+  String(url).startsWith('/locales/')
+    ? Promise.resolve(new Response('{}'))
+    : mockFetch(url, ...args),
+);
 
 // ---------------------------------------------------------------------------
 // Google Translate Provider
@@ -105,6 +111,44 @@ describe('googleProvider', () => {
     const { googleProvider } = await import('@/services/translators/providers/google');
     const result = await googleProvider.translate(['Hello'], 'en', 'fr');
     expect(result).toEqual(['Hello']);
+  });
+
+  it('drops a queued page on abort without disturbing the four active lookups', async () => {
+    const { googleProvider } = await import('@/services/translators/providers/google');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockFetch.mockImplementation(async () => {
+      await gate;
+      return { ok: true, json: async () => [[['translated']]] };
+    });
+    const first = googleProvider.translate(['a', 'b', 'c', 'd'], 'en', 'fr');
+    const controller = new AbortController();
+    const queued = googleProvider.translate(['x', 'y'], 'en', 'fr', null, false, controller.signal);
+    const rejected = expect(queued).rejects.toBeDefined();
+    controller.abort();
+    release();
+    await rejected;
+    expect(await first).toEqual(Array(4).fill('translated'));
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+    await googleProvider.translate(['last'], 'en', 'fr');
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+  });
+
+  it('stops the rest of a page when cancelled during a request', async () => {
+    const { googleProvider } = await import('@/services/translators/providers/google');
+    const controller = new AbortController();
+    const { signal } = controller;
+    mockFetch.mockImplementation(async () => {
+      controller.abort();
+      return { ok: true, json: async () => [[['late']]] };
+    });
+    await expect(
+      googleProvider.translate(Array(20).fill('x'), 'en', 'fr', null, false, signal),
+    ).rejects.toBe(signal.reason);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0]![1].signal).toBe(signal);
   });
 
   it('caps concurrent requests instead of fanning out over the whole page', async () => {
@@ -871,6 +915,22 @@ describe('deeplProvider', () => {
     json: async () => ({ translations: [{ text }] }),
   });
 
+  it('skips a cancelled DeepL lookup and passes cancellation through to its request', async () => {
+    const { deeplProvider } = await import('@/services/translators/providers/deepl');
+    const controller = new AbortController();
+    const { signal } = controller;
+    mockFetch.mockImplementation(async () => {
+      controller.abort();
+      return ok('late');
+    });
+    const send = () => deeplProvider.translate(['x'], 'en', 'fr', null, false, signal);
+    const first = send();
+    await expect(first).rejects.toBe(signal.reason);
+    await expect(send()).rejects.toBe(signal.reason);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(mockFetch.mock.calls[0]![1].signal).toBe(signal);
+  });
+
   const sentBody = () => JSON.parse(String(mockFetch.mock.calls[0]![1].body));
 
   it.each([
@@ -998,6 +1058,32 @@ describe('azureProvider', () => {
     const result = await azureProvider.translate([], 'en', 'fr');
     expect(result).toEqual([]);
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('drops cancelled chunks during shared session setup while another caller still translates', async () => {
+    const { azureProvider } = await import('@/services/translators/providers/azure');
+    const controller = new AbortController();
+    mockProxyAuthAndTranslation('Bonjour');
+    mockFetch.mockResolvedValue(translationBody('Bonjour'));
+    const stopped = azureProvider.translate(['a', 'b'], 'en', 'fr', null, false, controller.signal);
+    const active = azureProvider.translate(['Hello'], 'en', 'fr');
+    controller.abort();
+    await expect(stopped).rejects.toBe(controller.signal.reason);
+    await expect(active).resolves.toEqual(['Bonjour']);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(new URLSearchParams(mockFetch.mock.calls[1]![1].body).get('text')).toBe('Hello');
+  });
+
+  it('detaches completed Bing response bodies from a later cancellation on Tauri', async () => {
+    vi.mocked(isTauriAppPlatform).mockReturnValue(true);
+    vi.mocked(tauriFetch)
+      .mockResolvedValueOnce(new Response(BING_PAGE))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ translations: [{ text: 'ok' }] }])));
+    const { azureProvider } = await import('@/services/translators/providers/azure');
+    const controller = new AbortController();
+    await azureProvider.translate(['x'], 'en', 'fr', null, false, controller.signal);
+    controller.abort();
+    expect(vi.mocked(tauriFetch).mock.calls[1]![1]?.signal?.aborted).toBe(false);
   });
 
   it('translates text through the same-origin proxy in web builds', async () => {

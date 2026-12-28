@@ -34,7 +34,8 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
     private var ready = false
     @Volatile private var dead = false
     private val waiting = ArrayList<() -> Unit>()
-    private val textures = LinkedHashMap<String, Int>()
+    // Match RuntimeShader: a page just drawn is a likely reverse target.
+    private val textures = LinkedHashMap<String, Int>(8, 0.75f, true)
     private val maxPages = maxResidentPages(context)
     private val mesh = NativePaperMesh()
     private val buffer = ByteBuffer.allocateDirect(8192 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()

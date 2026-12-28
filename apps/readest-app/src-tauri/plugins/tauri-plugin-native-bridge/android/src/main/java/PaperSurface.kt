@@ -18,6 +18,7 @@ internal interface PaperSurface {
     val supportsFlip: Boolean
     val usesRuntimeShader: Boolean get() = false
     val drawQueued: Boolean get() = false
+    fun prepareSwipe() {}
 
     /** Release staging pixels on the upload thread unless the page takes ownership. */
     fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit = { it.recycle() },

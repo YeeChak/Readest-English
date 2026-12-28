@@ -1179,6 +1179,22 @@ export const useTextSelector = (
     if (hold && Math.hypot(ev.clientX - hold.x, ev.clientY - hold.y) > INSTANT_HOLD_MOVE_PX) {
       cancelImageHold();
     }
+    // Once the pager owns an Android swipe there is no selection to extend.
+    // Avoid a synchronous iframe layout read on each of its remaining moves.
+    const isAndroid = osPlatform === 'android' && appService?.isAndroidApp;
+    if (
+      isAndroid &&
+      (ev.pointerType === 'touch' || ev.pointerType === 'pen') &&
+      isLayeredTurnTouchClaimed(bookKey) &&
+      !instantHoldTimer.current &&
+      !isInstantAnnotating.current &&
+      !isHandleDragging.current &&
+      !gestureInitialRef.current &&
+      !selectionDragging.current
+    ) {
+      if (wordHold.current) cancelWordHold();
+      return;
+    }
     // The listener lives on the book iframe's document, so ev.clientX/Y are in
     // the (very wide, multi-column) iframe viewport. Map to window coordinates
     // via the iframe element's on-screen rect and scale, like the selection caret.
@@ -1236,7 +1252,6 @@ export const useTextSelector = (
     // caret in handleSelectionchange (no pointermove during a selection drag).
     // Android uses native touchmove (handleNativeTouchMove) — the iframe
     // pointermove doesn't fire there during a native selection drag.
-    const isAndroid = osPlatform === 'android' && appService?.isAndroidApp;
     if (isAndroid) return;
     // Only an active drag arms the turn: the zone reaches past the text, so a
     // mouse merely moving there with a selection on screen would otherwise turn

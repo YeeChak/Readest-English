@@ -71,9 +71,10 @@ describe('paginator loads the section before the page (browser)', () => {
   };
 
   it('keeps the page through restyles with sections loaded before it', async () => {
-    // b and c are short: both go in before the page
+    // Even with wider system serif fonts, c must fit in fewer than five
+    // spreads or the preloader stops before b. Keep both multi-page.
     const { el } = open(
-      [text('a', 40), text('b', 40), text('c', 40), text('d', 200)].map(makeSection),
+      [text('a', 40), text('b', 24), text('c', 24), text('d', 200)].map(makeSection),
     );
     await el.goTo({ index: 3 });
     expect(el.columnCount).toBe(2);
@@ -439,6 +440,33 @@ describe('paginator loads the section before the page (browser)', () => {
       }
       fireTouch(el, 'touchend', xs.at(-1));
     };
+
+    it.each([
+      ['swipe', (el: Renderer) => swipe(el, -1)],
+      ['key turn', (el: Renderer) => void el.prev()],
+    ])('keeps the initial backward preload through another section by %s', async (_, turn) => {
+      const sections = ['a', 'b', 'c'].map((name) => makeSection(pages(name, 1)));
+      const a = hold(sections[0]!);
+      const { el, reasons } = open(sections);
+      el.setAttribute('max-column-count', '1');
+      try {
+        await el.goTo({ index: 2 });
+        await vi.waitFor(() => expect(a.loads()).toBe(1), { timeout: 5000 });
+        reasons.length = 0;
+        // The turn to b starts a forward fill. It must not replace the wait
+        // for a that began when c was opened.
+        await el.prev();
+        expect(el.primaryIndex).toBe(1);
+        await turn(el);
+        await sleep(300);
+        expect(a.loads()).toBe(1);
+      } finally {
+        a.release();
+      }
+      await vi.waitFor(() => expect(el.primaryIndex).toBe(0), { timeout: 3000 });
+      expect(a.loads()).toBe(1);
+      expect(reasons).not.toContain('navigation');
+    });
 
     // b's first page, with a, the section before it, still loading
     const openOnB = async () => {

@@ -106,18 +106,19 @@ for (const entry of ['dist/cjs.js', 'dist/umd.js']) {
   });
 }
 
+const {
+  Parser,
+}: {
+  Parser: new (
+    options: Record<string, unknown>,
+  ) => {
+    resStore: Record<string, unknown>;
+    resScan: Record<string, unknown>;
+    get: () => unknown;
+  };
+} = appRequire('i18next-scanner');
+
 it('preserves i18next-scanner resource merging and removal of unused translations', () => {
-  const {
-    Parser,
-  }: {
-    Parser: new (
-      options: Record<string, unknown>,
-    ) => {
-      resStore: Record<string, unknown>;
-      resScan: Record<string, unknown>;
-      get: () => unknown;
-    };
-  } = appRequire('i18next-scanner');
   const parser = new Parser({ lngs: [], ns: [], removeUnusedKeys: true });
   parser.resStore = { en: { translation: { keep: 'existing', unused: 'remove', list: ['old'] } } };
   parser.resScan = { en: { translation: { keep: 'existing', added: 'new', list: ['new'] } } };
@@ -183,48 +184,38 @@ describe('GHSA-g3hv-75wg-m249: minimatch resolved by cpx2', () => {
     expect(matcher.minimatch.Minimatch).toBe(matcher.Minimatch);
   });
 
-  it('copies the actual PDF.js worker, WASM and fonts with the vendor script patterns', () => {
-    const cpx: { copySync: (source: string, destination: string) => void } = appRequire('cpx2');
-    const pdfRoot = path.resolve('../../packages/foliate-js/node_modules/pdfjs-dist');
-    const destination = mkdtempSync(path.join(tmpdir(), 'readest-minimatch-vendor-'));
+  const cpx: { copySync: (source: string, destination: string) => void } = appRequire('cpx2');
+  const pdfRoot = path.resolve('../../packages/foliate-js/node_modules/pdfjs-dist');
+
+  // Real vendor globs get isolated output directories and failure reports.
+  it.each([
+    {
+      pattern: 'legacy/build/pdf.worker.min.mjs',
+      dirs: ['legacy/build'],
+      names: ['pdf.worker.min.mjs'],
+    },
+    { pattern: 'wasm/*', dirs: ['wasm'] },
+    { pattern: '{cmaps,standard_fonts}/*', dirs: ['cmaps', 'standard_fonts'] },
+  ])('copies the actual PDF.js assets for $pattern', ({ pattern, dirs, names }) => {
+    const output = mkdtempSync(path.join(tmpdir(), 'readest-minimatch-vendor-'));
     try {
-      const groups = [
-        {
-          pattern: 'legacy/build/pdf.worker.min.mjs',
-          dirs: ['legacy/build'],
-          names: ['pdf.worker.min.mjs'],
-        },
-        { pattern: 'wasm/*', dirs: ['wasm'] },
-        { pattern: '{cmaps,standard_fonts}/*', dirs: ['cmaps', 'standard_fonts'] },
-      ];
-      for (const [index, group] of groups.entries()) {
-        const output = path.join(destination, String(index));
-        cpx.copySync(path.join(pdfRoot, group.pattern), output);
-        for (const dir of group.dirs) {
-          for (const name of group.names ?? readdirSync(path.join(pdfRoot, dir))) {
-            const relative = group.dirs.length > 1 ? path.join(dir, name) : name;
-            expect(
-              readFileSync(path.join(output, relative)).equals(
-                readFileSync(path.join(pdfRoot, dir, name)),
-              ),
-            ).toBe(true);
-          }
+      cpx.copySync(path.join(pdfRoot, pattern), output);
+      const expected: string[] = [];
+      for (const dir of dirs) {
+        const source = path.join(pdfRoot, dir);
+        for (const name of names ?? readdirSync(source)) {
+          const relative = dirs.length > 1 ? path.join(dir, name) : name;
+          expected.push(relative);
+          const copied = readFileSync(path.join(output, relative));
+          expect(copied.equals(readFileSync(path.join(source, name))), relative).toBe(true);
         }
-        const expected = group.dirs
-          .flatMap((dir) =>
-            (group.names ?? readdirSync(path.join(pdfRoot, dir))).map((name) =>
-              group.dirs.length > 1 ? path.join(dir, name) : name,
-            ),
-          )
-          .sort();
-        const actual = readdirSync(output, { recursive: true, withFileTypes: true })
-          .filter((item) => item.isFile())
-          .map((item) => path.relative(output, path.join(item.parentPath, item.name)))
-          .sort();
-        expect(actual).toEqual(expected);
       }
+      const actual = readdirSync(output, { recursive: true, withFileTypes: true })
+        .filter((item) => item.isFile())
+        .map((item) => path.relative(output, path.join(item.parentPath, item.name)));
+      expect(actual.sort()).toEqual(expected.sort());
     } finally {
-      rmSync(destination, { recursive: true, force: true });
+      rmSync(output, { recursive: true, force: true });
     }
   });
 });

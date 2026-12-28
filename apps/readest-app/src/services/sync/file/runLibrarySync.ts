@@ -26,7 +26,8 @@ import {
   type FileSyncBackendKind,
 } from '@/services/sync/file/providerRegistry';
 import { createAppLocalStore } from '@/services/sync/file/appLocalStore';
-import { FileSyncEngine, type SyncLibraryResult } from '@/services/sync/file/engine';
+import type { FileSyncEngine, SyncLibraryResult } from '@/services/sync/file/engine';
+import type { BookSyncSelection } from '@/services/sync/file/wire';
 import { downloadFont, syncFonts } from '@/services/sync/file/fonts';
 
 /**
@@ -73,18 +74,27 @@ const buildEngine = async (
   const appService = await envConfig.getAppService();
   const fileProvider = await createFileSyncProvider(kind, settings, parentTransferId);
   if (!fileProvider) return null;
+  const { FileSyncEngine } = await import('@/services/sync/file/engine');
   const store = createAppLocalStore({ appService, settings, envConfig });
-  return new FileSyncEngine(fileProvider, store);
+  const { syncProgress, syncNotes } = settings[settingsKeyForBackend(kind)] ?? {};
+  return new FileSyncEngine(fileProvider, store, { syncProgress, syncNotes });
 };
 
 const bookFile = (connector: FileSyncBackendKind, direction: FlowDirection) =>
   ({ connector, direction, kind: 'books' }) as const;
 
-export const recordLibraryPass = (connector: FileSyncBackendKind, result: SyncLibraryResult) => {
+export const recordLibraryPass = (
+  connector: FileSyncBackendKind,
+  result: SyncLibraryResult,
+  { syncProgress = true, syncNotes = true }: BookSyncSelection = {},
+) => {
   const add = (direction: FlowDirection, kind: FlowKind, count: number) =>
     recordFlow({ connector, direction, kind, count });
-  add('push', 'progress', result.configsUploaded ?? 0);
-  add('pull', 'progress', result.configsDownloaded ?? 0);
+  if (syncProgress || syncNotes) {
+    const configKind = syncProgress ? 'progress' : 'notes';
+    add('push', configKind, result.configsUploaded ?? 0);
+    add('pull', configKind, result.configsDownloaded ?? 0);
+  }
   add('push', 'books', result.filesUploaded ?? 0);
   // booksAdded are shelf rows: their files download on demand.
   add('pull', 'books', 0);
@@ -141,7 +151,7 @@ const syncOneBackend = async (
     },
   });
 
-  recordLibraryPass(kind, result);
+  recordLibraryPass(kind, result, ps);
   // Custom fonts ride the same pass (#7793); a font failure is not a library one.
   if (ps?.syncFonts !== false) {
     try {

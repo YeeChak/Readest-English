@@ -123,8 +123,108 @@ class CylindricalCurlParityTest {
     }
 
     @Test
+    fun projectedBandsMatchPerStripProjectionBitForBit() {
+        val projection = CylindricalCurlMath.BandProjection()
+        val c = CylindricalCurlMath.Params()
+        val expected = FloatArray(2); val actual = FloatArray(2)
+        // Reuse the same scratch space even across rotations, spreads, and flat poses.
+        for ((w, h) in listOf(320 to 711, 1080 to 2400, 1752 to 2800, 2800 to 1752, 720 to 3601)) {
+            val wf = w.toFloat(); val hf = h.toFloat()
+            for (columns in 1..2) for (pose in 0..40) for (grab in 0..20) {
+                CylindricalCurlMath.params(wf, pose / 40f, grab / 20f, columns, c)
+                projection.prepare(wf, hf, c, columns == 2)
+                // Test both renderer paths, including odd heights with unequal strips.
+                for (count in intArrayOf(1, 16)) for (i in 0 until count) {
+                    val y0 = (i * h / count).toFloat()
+                    val y1 = ((i + 1) * h / count).toFloat()
+                    referenceBand(wf, hf, y0, y1, c, columns == 2, expected)
+                    projection.fillActiveBand(y0, y1, actual)
+                    for (side in 0..1) {
+                        val a = expected[side].toRawBits(); val b = actual[side].toRawBits()
+                        if (a != b) {
+                            assertEquals("${w}x$h columns=$columns pose=$pose grab=$grab strip=$i/$count side=$side", a, b)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Independent oracle: the previous per-strip implementation, including its closing vertex.
+    private fun referenceBand(
+        w: Float, h: Float, y0: Float, y1: Float, curl: CylindricalCurlMath.Params, spread: Boolean, out: FloatArray,
+    ) {
+        val nx = curl.nx; val ny = curl.ny
+        val slope = ny / nx
+        val mid = w * 0.5f
+        val k = 2f / (7f * w)
+        val r = curl.radius
+        if (spread && r < 0.0001f) {
+            // The shader switches to a reflected flat leaf at zero radius.
+            out[0] = 0f; out[1] = w
+            return
+        }
+
+        // Invert P + z*V at screen row y. With F(y) the fold at that row,
+        // x = F(y) + b/nx + kz/(1-kz) * (F(h) + b/nx - w/2).
+        // On the cylinder flat <= b <= flat+r and 0 <= z <= 2r. Include
+        // z=0 for the flat layer boundary and the stationary spine on spreads.
+        val fold0 = curl.fold + (h * 0.5f - y0) * slope
+        val fold1 = curl.fold + (h * 0.5f - y1) * slope
+        val foldH = curl.fold - h * 0.5f * slope
+        val start = curl.flat / nx
+        val bulge = (curl.flat + r) / nx
+        val depth = k * 2f * r
+        val scale = depth / (1f - depth)
+        var left = minOf(fold0, fold1) + start + minOf(0f, foldH + start - mid) * scale
+        var right = maxOf(fold0, fold1) + bulge + maxOf(0f, foldH + bulge - mid) * scale
+        if (spread) right = maxOf(right, curl.origin)
+
+        // Project the planar flap, extending its plane over the AA-expanded leaf.
+        // Its t=0 edge is already inside the cylinder bounds. The remaining extrema
+        // are projected corners or intersections of projected edges with strip rows.
+        val hinge = curl.flat + curl.arcLen
+        val maxS = (w + 0.5f - curl.fold) * nx + (h + 1f) * 0.5f * abs(ny)
+        if (maxS >= hinge) {
+            val zEnd = r * (1f - CylindricalCurlMath.COS_ROLL)
+            val bEnd = curl.flat + r * CylindricalCurlMath.SIN_ROLL
+            var prevX = 0f; var prevY = 0f; var prevT = 0f
+            for (i in 0..4) {
+                val x = if (i == 1 || i == 2) w + 0.5f else curl.origin - 0.5f
+                val y = if (i == 2 || i == 3) h + 0.5f else -0.5f
+                val s = (x - curl.fold) * nx + (y - h * 0.5f) * ny
+                val t = s - hinge
+                val offset = s - (bEnd + t * CylindricalCurlMath.COS_ROLL)
+                val invW = 1f / (1f - k * (zEnd + t * CylindricalCurlMath.SIN_ROLL))
+                val sx = mid + (x - offset * nx - mid) * invW
+                val sy = h + (y - offset * ny - h) * invW
+                if (t >= 0f && sy >= y0 && sy <= y1) {
+                    left = minOf(left, sx); right = maxOf(right, sx)
+                }
+                if (i > 0 && (t >= 0f || prevT >= 0f) && sy != prevY) {
+                    val low = minOf(prevY, sy); val high = maxOf(prevY, sy)
+                    for (edge in 0..1) {
+                        val row = if (edge == 0) y0 else y1
+                        if (row < low || row > high) continue
+                        val u = (row - prevY) / (sy - prevY)
+                        // The sign of t/w interpolates linearly in screen space.
+                        if (prevT * (1f - u) + t * invW * u < 0f) continue
+                        val cross = prevX + u * (sx - prevX)
+                        left = minOf(left, cross); right = maxOf(right, cross)
+                    }
+                }
+                prevX = sx; prevY = sy; prevT = t * invW
+            }
+        }
+        // Guard float rounding and the GL mesh's discrete hinge approximation.
+        out[1] = (right + 2f).coerceIn(0f, w)
+        out[0] = (left - 2f).coerceIn(0f, out[1])
+    }
+
+    @Test
     fun activeBandContainsTheEntireTurn() {
         val mesh = NativePaperMesh()
+        val projection = CylindricalCurlMath.BandProjection()
         val band = FloatArray(2)
         val poses = floatArrayOf(0.02f, 0.1f, 0.25f, 0.5f, 0.75f, 0.9f, 0.98f)
         val grabs = floatArrayOf(0f, 0.05f, 0.1f, 0.5f, 0.9f, 0.95f, 1f)
@@ -137,7 +237,8 @@ class CylindricalCurlParityTest {
                 var spreadArea = 0L
                 for (mirrored in listOf(false, true)) for (pose in poses) for (grab in grabs) {
                     val c = CylindricalCurlMath.params(wf, pose, grab, columns)
-                    CylindricalCurlMath.fillActiveBand(wf, hf, c, spread, band)
+                    projection.prepare(wf, hf, c, spread)
+                    projection.fillActiveBand(0f, hf, band)
                     val fullWidth = kotlin.math.ceil(band[1]).toInt() - kotlin.math.floor(band[0]).toInt()
                     val tilted = grab == 0.1f || grab == 0.9f
                     if (tilted) fullArea += fullWidth * h
@@ -146,7 +247,7 @@ class CylindricalCurlParityTest {
                     for (strip in 0 until 16) {
                         val top = strip * h / 16
                         val bottom = (strip + 1) * h / 16
-                        CylindricalCurlMath.fillActiveBand(wf, hf, top.toFloat(), bottom.toFloat(), c, spread, band)
+                        projection.fillActiveBand(top.toFloat(), bottom.toFloat(), band)
                         val (left, right) = band
                         val where = "${w}x$h columns=$columns mirrored=$mirrored pose=$pose grab=$grab strip=$strip band=[$left, $right]"
                         assertTrue(where, left >= 0 && left <= right && right <= w)

@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FileSyncProvider } from '@/services/sync/file/provider';
+import { type FileSyncProvider, SyncConflictError } from '@/services/sync/file/provider';
+import { putWithCasRetry } from '@/services/sync/file/engine';
+import { withTransferLog } from '@/services/sync/file/transferLog';
 import { useTransferStore } from '@/store/transferStore';
 
 const provider = vi.hoisted(() => ({
@@ -140,14 +142,58 @@ describe('file-provider transfer log', () => {
     ).toEqual(['Other.epub', 'config.json']);
   });
 
-  it('preserves absent optional streaming methods', async () => {
-    const { withTransferLog } = await import('@/services/sync/file/transferLog');
+  it('preserves conditional writes and the new ETag on a retry', async () => {
+    const path = '/Readest/books/h/config.json';
+    const lost = new SyncConflictError(path, 'old', 'live');
+    const put = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue({ etag: 'saved' });
+    const logged = withTransferLog({ ...provider, put }, 'webdav');
+    provider.head.mockResolvedValueOnce({ etag: 'old' }).mockResolvedValue({ etag: 'live' });
+    provider.readText.mockResolvedValueOnce('[]').mockResolvedValue('["新增"]');
+    const result = await putWithCasRetry<string[]>(
+      logged,
+      path,
+      ['本机'],
+      (local, remote) => [...local, ...remote],
+      (a) => JSON.stringify(a),
+      (a) => JSON.parse(a),
+    );
+    const body = '["本机","新增"]';
+    expect(result).toMatchObject({ etag: 'saved', data: ['本机', '新增'], written: true });
+    expect(result.conflicts).toHaveLength(1);
+    expect(provider.writeText).not.toHaveBeenCalled();
+    expect(put).toHaveBeenNthCalledWith(1, path, '["本机"]', { ifMatch: 'old' });
+    expect(put).toHaveBeenNthCalledWith(2, path, body, { ifMatch: 'live' });
+    const uploads = rows().filter((r) => r.type === 'upload');
+    expect(uploads[0]?.recoveredAt).toBeDefined();
+    expect(uploads[1]).toMatchObject({
+      status: 'completed',
+      transferredBytes: new TextEncoder().encode(body).length,
+    });
+  });
+
+  it('forwards binary create-only requests with the content type and original error', async () => {
+    const put = vi.fn().mockResolvedValueOnce({ etag: 'first' });
+    const logged = withTransferLog({ ...provider, put }, 's3');
+    const path = '/Readest/dictionaries/id/data.mdx';
+    const body = new ArrayBuffer(15);
+    const options = { ifNoneMatch: '*', contentType: 'application/octet-stream' };
+    expect(await logged.put!(path, body, options)).toEqual({ etag: 'first' });
+    expect(put).toHaveBeenCalledWith(path, body, options);
+    expect(rows()[0]).toMatchObject({ provider: 's3', status: 'completed', transferredBytes: 15 });
+    const conflict = new SyncConflictError(path, '*');
+    put.mockRejectedValueOnce(conflict);
+    await expect(logged.put!(path, body, options)).rejects.toBe(conflict);
+    expect(rows()[1]).toMatchObject({ status: 'failed' });
+  });
+
+  it('preserves absent optional methods', () => {
     const logged = withTransferLog(
       { ...provider, downloadStream: undefined, uploadStream: undefined },
       's3',
     );
     expect(logged.downloadStream).toBeUndefined();
     expect(logged.uploadStream).toBeUndefined();
+    expect(logged.put).toBeUndefined();
   });
 
   it('records remote deletions', async () => {

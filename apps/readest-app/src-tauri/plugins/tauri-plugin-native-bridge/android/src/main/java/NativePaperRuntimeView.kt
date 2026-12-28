@@ -62,18 +62,25 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     private val main = Handler(Looper.getMainLooper())
     private var uploads: Handler? = null
     @Volatile private var disposed = false
-    private val pages = LinkedHashMap<String, Page>()
+    // Drawing a cached page must refresh its place in the eviction order.
+    // After reversing, the oldest upload can be the page just left.
+    private val pages = LinkedHashMap<String, Page>(8, 0.75f, true)
     private val maxPages = maxResidentPages(context)
     private val curlShader = compile(CURL_SHADER)
     private val flipShader = compile(FLIP_SHADER)
     // The opaque page and shader rectangles tile the frame at integer pixel boundaries.
-    private val curlPaint = Paint(0).apply { shader = curlShader; blendMode = BlendMode.SRC }
-    private val flipPaint = Paint(0).apply { shader = flipShader; blendMode = BlendMode.SRC }
+    private val curlPaint = Paint(0).apply { blendMode = BlendMode.SRC }
+    private val flipPaint = Paint(0).apply { blendMode = BlendMode.SRC }
+    // RuntimeShader inputs cannot be null. The placeholder never reaches a
+    // draw: the next scene always binds both live pages before using the paint.
+    private val emptyPage = BitmapShader(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888),
+        Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     private val flatPaint = Paint(0).apply { isDither = false; blendMode = BlendMode.SRC }
     private val scaledPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.SRC }
     private val bounds = Rect()
     private val strip = Rect()
     private val curl = CylindricalCurlMath.Params()
+    private val projection = CylindricalCurlMath.BandProjection()
     private val band = FloatArray(2)
     private val flipFrame = FloatArray(PageFlipModel.FRAME_SIZE)
     private var flipMode = false
@@ -102,9 +109,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     /** Promote the capture off the UI thread. A failed promotion leaves the CPU bitmap with the page. */
     override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit,
                         done: (Boolean, List<String>, Exception?) -> Unit) {
-        val worker = uploads ?: HandlerThread("ReadestPaperUpload", Process.THREAD_PRIORITY_DISPLAY)
-            .apply { start() }.let { Handler(it.looper) }.also { uploads = it }
-        worker.post read@{
+        uploadWorker().post read@{
             // Like NativePaperView: refuse a stale capture unread, and fail the upload of
             // one too small to read instead of ending the app.
             val paperColor = try { if (valid()) bitmap.getPixel(2, 2) else null } catch (error: Exception) { error }
@@ -142,9 +147,12 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
         if (!pages.containsKey(from) || !pages.containsKey(to)) {
             done(IllegalStateException("Native page textures are not ready")); return
         }
+        // A confirmed preview keeps its page inputs. Upload and size changes
+        // invalidate bindings independently, even when the keys stay the same.
+        if (current != from || destination != to || forward != forwards ||
+            rtl != mirrored || columns != spreadColumns) boundShader = null
         current = from; destination = to; forward = forwards; rtl = mirrored
         columns = spreadColumns
-        boundShader = null
         draw(p, y)
         done(null)
     }
@@ -168,10 +176,28 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
 
     override fun discardPresentation() { presentation++ }
 
+    // Removing the page map alone leaves the last two full-size hardware
+    // buffers pinned by the shader inputs and Paint's cached native shader.
+    private fun releasePageInputs() {
+        boundShader = null
+        fun unbind(paint: Paint) {
+            val shader = paint.shader as? RuntimeShader ?: return
+            paint.shader = null
+            shader.setInputShader("uFront", emptyPage)
+            shader.setInputShader("uBack", emptyPage)
+        }
+        unbind(curlPaint)
+        unbind(flipPaint)
+    }
+
     override fun clear(preserveScene: Boolean) {
         pages.keys.filter { !preserveScene || (it != current && it != destination) }
             .forEach { recycleLater(pages.remove(it)!!) }
-        if (!preserveScene) { current = null; destination = null; invalidate() }
+        if (!preserveScene) {
+            current = null; destination = null
+            releasePageInputs()
+            invalidate()
+        }
     }
 
     override fun drop(key: String, valid: () -> Boolean, done: () -> Unit) {
@@ -181,7 +207,9 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
 
     override fun dispose() {
         disposed = true; presentation++
+        uploads?.post { releaseWarmup() }
         uploads?.looper?.quitSafely(); uploads = null
+        releasePageInputs()
         pages.values.forEach { recycleLater(it) }; pages.clear()
         current = null; destination = null
     }
@@ -200,8 +228,12 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
         if (flipMode) return drawFlip(canvas, base, sheet, w, h)
         val pose = if (forward) progress else 1f - progress
         bounds.set(0, 0, w, h)
-        if (pose <= 0f) return drawFlat(canvas, sheet.bitmap, 0, w, 0, h)
-        if (pose >= 0.9999f) return drawFlat(canvas, base.bitmap, 0, w, 0, h)
+        if (pose <= 0f || pose >= 0.9999f) {
+            // The flat cover uses only its bitmap. An idle preview can evict
+            // the other page before another curl binds a fresh pair of inputs.
+            releasePageInputs()
+            return drawFlat(canvas, if (pose <= 0f) sheet.bitmap else base.bitmap, 0, w, 0, h)
+        }
         val wf = w.toFloat(); val hf = h.toFloat()
         CylindricalCurlMath.params(wf, pose, grabY, columns, curl)
         curlShader!!.apply {
@@ -209,17 +241,19 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             if (bind) {
                 setInputShader("uFront", sheet.shader)
                 setInputShader("uBack", base.shader)
+                curlPaint.shader = this
             }
             setCurlPose(wf, hf, curl, columns, rtl, bind)
             boundShader = this
         }
         val strips = if (abs(curl.ny) > 0.01f) STRIP_COUNT else 1
+        projection.prepare(wf, hf, curl, columns >= 2)
         val leftPage = if (rtl) base.bitmap else sheet.bitmap
         val rightPage = if (rtl) sheet.bitmap else base.bitmap
         for (i in 0 until strips) {
             val top = i * h / strips
             val bottom = (i + 1) * h / strips
-            CylindricalCurlMath.fillActiveBand(wf, hf, top.toFloat(), bottom.toFloat(), curl, columns >= 2, band)
+            projection.fillActiveBand(top.toFloat(), bottom.toFloat(), band)
             val left = floor(if (rtl) wf - band[1] else band[0]).toInt()
             val right = ceil(if (rtl) wf - band[0] else band[1]).toInt()
             if (left > 0) drawFlat(canvas, leftPage, 0, left, top, bottom)
@@ -264,6 +298,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             if (boundShader !== this) {
                 setInputShader("uFront", sheet.shader)
                 setInputShader("uBack", base.shader)
+                flipPaint.shader = this
                 setFloatUniform("uSize", w.toFloat(), h.toFloat())
                 setFloatUniform("uMirror", if (rtl) 1f else 0f)
                 setColorUniform("uPaper", sheet.paperColor)
@@ -275,9 +310,87 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), flipPaint)
     }
 
+    // The first GPU submission after idle can miss the 120 Hz deadline even with
+    // resident pages. Submit a small offscreen tile while the WebView resolves
+    // the gesture. Neither the popup nor the visible page is invalidated here.
+    private var tileRenderer: HardwareRenderer? = null
+    private var tiles: ImageReader? = null
+    private var warmTile: (() -> Unit)? = null
+
+    internal val hasSwipePair get() = !disposed && pages.size >= 2
+
+    override fun prepareSwipe() {
+        if (!hasSwipePair) return
+        uploads?.post {
+            if (disposed) return@post
+            try {
+                warmTile?.invoke()
+            } catch (error: Exception) {
+                releaseWarmup()
+                Log.w("ReadestPaper", "Swipe warm-up skipped: ${error.message}")
+            }
+        }
+    }
+
+    private fun releaseWarmup() {
+        warmTile = null
+        tileRenderer?.destroy(); tileRenderer = null
+        tiles?.close(); tiles = null
+    }
+
+    private fun uploadWorker(): Handler = uploads ?: HandlerThread("ReadestPaperUpload", Process.THREAD_PRIORITY_DISPLAY)
+        .apply { start() }.let { Handler(it.looper) }.also { uploads = it }
+
+    private fun warmUp() {
+        uploadWorker().apply {
+            post {
+                if (disposed) return@post
+                try {
+                    val size = 128
+                    val edge = size.toFloat()
+                    val reader = ImageReader.newInstance(size, size, PixelFormat.RGBA_8888, 2,
+                        HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+                    tiles = reader
+                    reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, this)
+                    val page = BitmapShader(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) },
+                        Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                    val table = Bitmap.createBitmap(1, 2, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))
+                    val curl = RuntimeShader(CURL_SHADER).apply {
+                        setInputShader("uFront", page); setInputShader("uBack", page)
+                        setCurlPose(edge, edge, CylindricalCurlMath.params(edge, 0.5f, 0.5f, 2), 2, false)
+                    }
+                    val flip = RuntimeShader(FLIP_SHADER).apply {
+                        setInputShader("uFront", page); setInputShader("uBack", page)
+                        setInputBuffer("uLut", BitmapShader(table, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
+                        setFloatUniform("uSize", 1f, 1f); setColorUniform("uPaper", Color.WHITE)
+                    }
+                    val root = RenderNode("ReadestPaperWarmUp").apply { setPosition(0, 0, size, size) }
+                    val paint = Paint(0).apply { shader = curl; blendMode = BlendMode.SRC }
+                    val renderer = HardwareRenderer()
+                    tileRenderer = renderer
+                    renderer.isOpaque = true
+                    renderer.setSurface(reader.surface)
+                    renderer.setContentRoot(root)
+                    fun drawTile(first: Boolean) {
+                        root.beginRecording(size, size).apply {
+                            drawRect(0f, 0f, edge, edge, paint)
+                            if (first) drawRect(0f, 0f, 1f, 1f, Paint().apply { shader = flip })
+                        }
+                        root.endRecording()
+                        renderer.createRenderRequest().syncAndDraw()
+                    }
+                    drawTile(true)
+                    warmTile = { drawTile(false) }
+                } catch (error: Throwable) {
+                    releaseWarmup()
+                    Log.w("ReadestPaper", "RuntimeShader warm-up skipped: ${error.message}")
+                }
+            }
+        }
+    }
+
     companion object {
         private const val STRIP_COUNT = 16
-        @Volatile private var warmed = false
 
         private fun RuntimeShader.setCurlPose(w: Float, h: Float, curl: CylindricalCurlMath.Params,
                                               columns: Int, rtl: Boolean, bind: Boolean = true) {
@@ -301,48 +414,6 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
 
         private fun compile(source: String) = runCatching { RuntimeShader(source) }
             .onFailure { Log.w("ReadestPaper", "RuntimeShader unavailable: ${it.message}") }.getOrNull()
-
-        /** Draw both shaders once offscreen, so the first turn does not wait for their GPU programs. */
-        private fun warmUp() {
-            if (warmed) return
-            warmed = true
-            val worker = HandlerThread("ReadestPaperWarmUp").apply { start() }
-            Handler(worker.looper).post {
-                var reader: ImageReader? = null
-                var renderer: HardwareRenderer? = null
-                try {
-                    reader = ImageReader.newInstance(1, 1, PixelFormat.RGBA_8888, 2,
-                        HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
-                    reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, null)
-                    val page = BitmapShader(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) },
-                        Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                    val table = Bitmap.createBitmap(1, 2, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))
-                    val curl = RuntimeShader(CURL_SHADER).apply {
-                        setInputShader("uFront", page); setInputShader("uBack", page)
-                        setCurlPose(1f, 1f, CylindricalCurlMath.params(1f, 0.5f, 0.5f, 2), 2, false)
-                    }
-                    val flip = RuntimeShader(FLIP_SHADER).apply {
-                        setInputShader("uFront", page); setInputShader("uBack", page)
-                        setInputBuffer("uLut", BitmapShader(table, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
-                        setFloatUniform("uSize", 1f, 1f); setColorUniform("uPaper", Color.WHITE)
-                    }
-                    val root = RenderNode("ReadestPaperWarmUp").apply {
-                        setPosition(0, 0, 1, 1)
-                        beginRecording(1, 1).apply {
-                            drawRect(0f, 0f, 1f, 1f, Paint().apply { shader = curl })
-                            drawRect(0f, 0f, 1f, 1f, Paint().apply { shader = flip })
-                        }
-                        endRecording()
-                    }
-                    renderer = HardwareRenderer().apply { setSurface(reader.surface); setContentRoot(root) }
-                    renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
-                } catch (error: Throwable) {
-                    Log.w("ReadestPaper", "RuntimeShader warm-up skipped: ${error.message}")
-                } finally {
-                    renderer?.destroy(); reader?.close(); worker.quitSafely()
-                }
-            }
-        }
 
         /**
          * [NativePaperView]'s curl, inverted per pixel: the ray through a pixel under

@@ -1119,6 +1119,21 @@ describe('applyNamespacedAttributes', () => {
     expect(div.getAttribute('xml:lang')).toBe('en');
   });
 
+  it('repairs multiple prefixes once without losing empty values or ordinary attributes', () => {
+    const doc = parseAsSrcdoc(
+      '<p id="p" epub:type="chapter" xml:lang="" class="body" data-label="a:b">Text</p>',
+    );
+    const p = doc.querySelector('p')!;
+    applyNamespacedAttributes(doc);
+    const count = p.attributes.length;
+    applyNamespacedAttributes(doc);
+    expect(p.attributes.length).toBe(count);
+    expect(p.getAttributeNS(OPS, 'type')).toBe('chapter');
+    expect(p.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang')).toBe('');
+    expect(p.getAttribute('epub:type')).toBe('chapter');
+    expect(p.getAttribute('data-label')).toBe('a:b');
+  });
+
   it('leaves xmlns declarations untouched', () => {
     const doc = parseAsSrcdoc('<div>x</div>');
     applyNamespacedAttributes(doc);

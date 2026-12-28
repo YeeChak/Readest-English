@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createWebDAVProvider } from '@/services/sync/providers/webdav/WebDAVProvider';
+import * as transfer from '@/utils/transfer';
+import { buildBasicAuthHeader } from '@/services/sync/providers/webdav/client';
 import { FileSyncError } from '@/services/sync/file/provider';
 import type { FileSyncProvider } from '@/services/sync/file/provider';
 import type { WebDAVSettings } from '@/types/settings';
@@ -92,6 +94,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -113,6 +116,22 @@ runSemanticContract('WebDAVProvider', () => {
 });
 
 describe('WebDAVProvider construction', () => {
+  test('native transfers use the same connection snapshot as ordinary file requests', async () => {
+    vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', 'tauri');
+    const upload = vi.spyOn(transfer, 'tauriUpload').mockResolvedValue('');
+    const download = vi.spyOn(transfer, 'tauriDownload').mockResolvedValue({});
+    const mutable = { ...settings };
+    const provider = createWebDAVProvider(mutable);
+    mutable.serverUrl = 'https://new.example.com';
+    mutable.username = 'another';
+    await provider.uploadStream!('/book', 'local');
+    await provider.downloadStream!('/book', 'local');
+    const url = settings.serverUrl + '/book';
+    const headers = { Authorization: buildBasicAuthHeader(settings.username, settings.password) };
+    expect(upload).toHaveBeenCalledWith(url, 'local', 'PUT', undefined, headers);
+    expect(download).toHaveBeenCalledWith(url, 'local', undefined, headers);
+  });
+
   test('rootPath is normalised', () => {
     expect(createWebDAVProvider({ ...settings, rootPath: '/MyDav/' }).rootPath).toBe('/MyDav');
   });

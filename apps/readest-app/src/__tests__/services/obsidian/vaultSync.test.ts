@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { syncBookToVault, toVaultHighlights } from '@/services/obsidian/vaultSync';
 import type { VaultHighlight } from '@/services/obsidian/vaultNote';
 import type { Book, BookNote } from '@/types/book';
@@ -33,7 +33,12 @@ const memoryAppService = () => {
     writeFile: async (path: string, base: string, text: string) => {
       files.set(key(path, base), text);
     },
-    readDirectory: async () => [],
+    readDirectory: async (folder: string) => {
+      const prefix = key(`${folder}/`, 'None');
+      return [...files.keys()]
+        .filter((path) => path.startsWith(prefix))
+        .map((path) => ({ path: path.slice(prefix.length) }));
+    },
     createDir: async () => {},
     copyFile: async () => {},
   } as unknown as AppService;
@@ -55,6 +60,52 @@ describe('syncBookToVault', () => {
         highlight('a2'),
       ]),
     ).toBe(0);
+  });
+
+  it('rediscovers a renamed note without modifying the file now at its former path', async () => {
+    const app = memoryAppService();
+    await syncBookToVault(app, FOLDER, book, [1, 2], [highlight('a')]);
+    const original = `${FOLDER}/Dune.md`;
+    const moved = `${FOLDER}/Renamed.md`;
+    const before = (await app.readFile(original, 'None', 'text')) as string;
+    const unrelated = '---\nprogress: 7\nreadest_book_id: other\n---\nreadest_book_id: h1\n';
+    const renamed = before
+      .replace('readest_book_id: h1', '"readest_book_id": "h1"')
+      .replaceAll('\n', '\r\n');
+    await app.writeFile(moved, 'None', renamed);
+    await app.writeFile(original, 'None', unrelated);
+    await syncBookToVault(app, FOLDER, book, [3, 4], [highlight('a'), highlight('b')]);
+    expect(await app.readFile(original, 'None', 'text')).toBe(unrelated);
+    const updated = (await app.readFile(moved, 'None', 'text')) as string;
+    expect(updated).toContain('progress: 75\r\n');
+    expect(updated).toContain('^rd-b');
+    expect(updated.match(/\^rd-a/g)).toHaveLength(1);
+  });
+
+  it.each([
+    '# Example\nreadest_book_id: h1\n',
+    '---\n---\nreadest_book_id: h1\n---\n',
+    '---\nreadest_book_id: h1\nreadest_book_id: another\n---\n',
+  ])('does not adopt a note without an unambiguous book property (%#)', async (userNote) => {
+    const app = memoryAppService();
+    const path = `${FOLDER}/Dune.md`;
+    await app.writeFile(path, 'None', userNote);
+    await syncBookToVault(app, FOLDER, book, undefined, [highlight('a')]);
+    expect(await app.readFile(path, 'None', 'text')).toBe(userNote);
+    expect(await app.readFile(`${FOLDER}/Dune 2.md`, 'None', 'text')).toContain('^rd-a');
+  });
+
+  it('ignores stale paths outside the vault and writes nothing on an unchanged sync', async () => {
+    const app = memoryAppService();
+    await app.writeFile('obsidian/h1.json', 'Settings', JSON.stringify({ file: '../other.md' }));
+    const outside = `${FOLDER}/../other.md`;
+    const unrelated = '---\nreadest_book_id: h1\n---\n';
+    await app.writeFile(outside, 'None', unrelated);
+    await syncBookToVault(app, FOLDER, book, undefined, [highlight('a')]);
+    expect(await app.readFile(outside, 'None', 'text')).toBe(unrelated);
+    const write = vi.spyOn(app, 'writeFile');
+    expect(await syncBookToVault(app, FOLDER, book, undefined, [highlight('a')])).toBe(0);
+    expect(write).not.toHaveBeenCalled();
   });
 
   it('reports nothing for a book with no highlights', async () => {

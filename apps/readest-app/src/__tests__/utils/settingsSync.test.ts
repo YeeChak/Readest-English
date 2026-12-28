@@ -36,6 +36,33 @@ const local = {
   globalReadSettings: {},
 } as unknown as SystemSettings;
 
+test('keeps Readwise progress across windows only for the same connection', () => {
+  const readwise = { ...local.readwise, accessToken: 'fixture', lastSyncedAt: 100 };
+  const current = {
+    ...local,
+    readwise: { ...readwise, noteCursors: { baseline: 20, byBook: { one: 80, two: 95 } } },
+  };
+  const other = {
+    ...local,
+    readwise: {
+      ...readwise,
+      noteCursors: { baseline: 20, byBook: { one: 90, two: 83, three: 99 } },
+    },
+  };
+  expect(mergeSyncedGlobalSettings(current, other, {}).readwise.noteCursors?.byBook).toEqual({
+    one: 90,
+    two: 95,
+    three: 99,
+  });
+  const changed = {
+    ...other,
+    readwise: { ...readwise, baseUrl: 'https://other.invalid', lastSyncedAt: 0 },
+  };
+  expect(
+    mergeSyncedGlobalSettings(current, changed, {}).readwise.noteCursors?.byBook,
+  ).not.toHaveProperty('one');
+});
+
 test('ignores an obsolete provider in a broadcast from an older window', () => {
   const cloudSyncProviders = {
     webdav: { enabled: true },

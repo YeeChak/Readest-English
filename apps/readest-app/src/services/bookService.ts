@@ -1266,24 +1266,44 @@ export async function resolveNativeBookFilePath(
   }
 }
 
+const bookViewDefaults = (book: Book, settings: SystemSettings) => ({
+  ...settings.globalViewSettings,
+  ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
+});
+
+export async function loadStoredBookConfig(
+  fs: FileSystem,
+  book: Book,
+  settings: SystemSettings,
+): Promise<BookConfig | null> {
+  const path = getConfigFilename(book);
+  if (!(await fs.exists(path, 'Books'))) return null;
+  const raw = (await fs.readFile(path, 'Books', 'text')) as string;
+  try {
+    const config = deserializeConfig(
+      raw,
+      bookViewDefaults(book, settings),
+      DEFAULT_BOOK_SEARCH_CONFIG,
+    );
+    if (!Array.isArray(config)) return config;
+  } catch {
+    // A parser error can include a fragment of a private annotation.
+  }
+  throw new Error('Invalid stored book config');
+}
+
 export async function loadBookConfig(
   fs: FileSystem,
   book: Book,
   settings: SystemSettings,
 ): Promise<BookConfig> {
-  const globalViewSettings = {
-    ...settings.globalViewSettings,
-    ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
-  };
   try {
-    let str = '{}';
-    if (await fs.exists(getConfigFilename(book), 'Books')) {
-      str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
-    }
-    return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
+    const stored = await loadStoredBookConfig(fs, book, settings);
+    if (stored) return stored;
   } catch {
-    return deserializeConfig('{}', globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
+    // Opening a book still works even if a previous save was interrupted.
   }
+  return deserializeConfig('{}', bookViewDefaults(book, settings), DEFAULT_BOOK_SEARCH_CONFIG);
 }
 
 export async function saveBookConfig(
@@ -1292,16 +1312,9 @@ export async function saveBookConfig(
   config: BookConfig,
   settings?: SystemSettings,
 ): Promise<void> {
-  let serializedConfig: string;
-  if (settings) {
-    const globalViewSettings = {
-      ...settings.globalViewSettings,
-      ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
-    };
-    serializedConfig = serializeConfig(config, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
-  } else {
-    serializedConfig = serializeRawConfig(config);
-  }
+  const serializedConfig = settings
+    ? serializeConfig(config, bookViewDefaults(book, settings), DEFAULT_BOOK_SEARCH_CONFIG)
+    : serializeRawConfig(config);
   // Rewritten on every page turn: written in place, a power cut could empty it
   // and lose the book's notes and bookmarks (#8714).
   await fs.writeFile(getConfigFilename(book), 'Books', serializedConfig, { atomic: true });

@@ -35,12 +35,36 @@ export interface BookDataKind {
  */
 export type BookDataListings = Map<string, Set<string> | null>;
 
+// Keep folder preparation and listings together. A backend name may be reused
+// after changing accounts or roots, but its old folder and files must not be.
+export const createBookDataSession = () => {
+  const kept = new Map<string, BookDataDestination>();
+  const listings: BookDataListings = new Map();
+  const select = (current: BookDataDestination[]) => {
+    const active = current.filter((dest) => dest.isCurrent?.() !== false);
+    for (const [id, previous] of kept) {
+      if (previous.isCurrent?.() === false || !active.some((dest) => dest.id === id)) {
+        kept.delete(id);
+        listings.delete(id);
+      }
+    }
+    return active.map((dest) => {
+      const previous = kept.get(dest.id);
+      if (previous) return previous;
+      kept.set(dest.id, dest);
+      return dest;
+    });
+  };
+  return { select, listings };
+};
+
 const pushTo = async (
   kind: BookDataKind,
   bookHash: string,
   units: string[],
   dest: BookDataDestination,
   listings?: BookDataListings,
+  signal?: AbortSignal,
 ): Promise<number> => {
   let remote = listings?.get(dest.id);
   if (remote === undefined) {
@@ -50,10 +74,12 @@ const pushTo = async (
   if (!remote) return 0;
   let pushed = 0;
   for (const unit of units) {
+    if (signal?.aborted) break;
     const files = kind.filesOf(unit);
     if (files.every((file) => remote.has(file))) continue;
     const bodies: BookDataBody[] = [];
     for (const file of files) {
+      if (signal?.aborted || dest.isCurrent?.() === false) return pushed;
       const body = await kind.readLocal(unit, file).catch(() => null);
       if (!body) break;
       bodies.push(body);
@@ -61,10 +87,12 @@ const pushTo = async (
     if (bodies.length < files.length) continue;
     try {
       for (const [i, file] of files.entries()) {
+        if (signal?.aborted || dest.isCurrent?.() === false) return pushed;
         await dest.write(bookHash, kind.id, file, bodies[i]!, kind.contentTypeOf(file));
         remote.add(file);
       }
     } catch (err) {
+      if (signal?.aborted || dest.isCurrent?.() === false) break;
       // Quota, auth or network: the rest of this round would fail the same way.
       console.warn(`Book data push to ${dest.id} stopped at ${unit}`, err);
       break;
@@ -80,7 +108,9 @@ export const pushBookData = async (
   bookHash: string,
   destinations: BookDataDestination[],
   listings?: BookDataListings,
+  signal?: AbortSignal,
 ): Promise<number> => {
+  if (signal?.aborted || !destinations.some((dest) => dest.isCurrent?.() !== false)) return 0;
   let units: string[];
   try {
     units = await kind.listLocal();
@@ -92,7 +122,9 @@ export const pushBookData = async (
   let pushed = 0;
   for (const dest of destinations) {
     try {
-      pushed += await pushTo(kind, bookHash, units, dest, listings);
+      if (signal?.aborted) break;
+      if (dest.isCurrent?.() === false) continue;
+      pushed += await pushTo(kind, bookHash, units, dest, listings, signal);
     } catch (err) {
       console.warn(`Book data push to ${dest.id} failed`, err);
     }
@@ -110,6 +142,7 @@ export const pullBookData = async (
   const sources = new Map<string, BookDataDestination>();
   for (const dest of destinations) {
     try {
+      if (dest.isCurrent?.() === false) continue;
       const remote = await dest.list(bookHash, kind.id);
       listings?.set(dest.id, remote);
       if (!remote) continue;
@@ -125,7 +158,7 @@ export const pullBookData = async (
   let imported = 0;
   for (const [unit, dest] of sources) {
     try {
-      if (await kind.hasLocal(unit)) continue;
+      if (dest.isCurrent?.() === false || (await kind.hasLocal(unit))) continue;
       if (await kind.importUnit(unit, (file) => dest.read(bookHash, kind.id, file))) imported++;
     } catch (err) {
       console.warn(`Book data pull of ${unit} from ${dest.id} failed`, err);

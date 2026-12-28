@@ -2,6 +2,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   expandGlobalAnnotation,
+  expandAfterOverlayAttached,
+  expandAllRenderedSections,
   removeGlobalAnnotationOverlays,
 } from '@/app/reader/utils/globalAnnotations';
 import { removeBookNoteOverlays } from '@/app/reader/utils/annotatorUtil';
@@ -67,12 +69,98 @@ const makeView = (docs: Document[]): FakeView => {
 };
 
 describe('expandGlobalAnnotation idempotency (issue #4575)', () => {
+  it('reads rendered sections once per page for all global marks, including warm turns', () => {
+    const view = makeView(Array.from({ length: 3 }, () => makeDoc('foo', 1)));
+    const contents = vi.spyOn(view.renderer, 'getContents');
+    const globals = Array.from({ length: 100 }, (_, i) => note({ id: 'g' + i }));
+    for (const turn of [1, 2]) {
+      expandAllRenderedSections(view, globals);
+      expect(view.getCfiCalls).toBe(300);
+      expect(contents).toHaveBeenCalledTimes(turn);
+    }
+  });
   it('expands every occurrence on first call for a section', () => {
     const doc = makeDoc('foo', 3);
     const view = makeView([doc]);
     const added = expandGlobalAnnotation(view, note({}), doc, 0);
     expect(added).toHaveLength(3);
     expect(view.getCfiCalls).toBe(3);
+  });
+
+  it('keeps separate overlays for chunks sharing a spine and redraws only replaced layers', () => {
+    const first = makeDoc('foo', 1);
+    const second = makeDoc('foo', 2);
+    const a = { add: vi.fn(), remove: vi.fn() };
+    const b = { add: vi.fn(), remove: vi.fn() };
+    const replacement = { add: vi.fn(), remove: vi.fn() };
+    const sections = [
+      { index: 5, doc: first, overlayer: a },
+      { index: 5, doc: second, overlayer: b },
+    ];
+    const view = makeView([]);
+    view.renderer.getContents = () => sections;
+    view.dispatchEvent = (event: Event) => {
+      (event as CustomEvent).detail.draw(vi.fn());
+      return true;
+    };
+    const global = note({});
+    expandAllRenderedSections(view, [global]);
+    expect(a.add).toHaveBeenCalledOnce();
+    expect(b.add).toHaveBeenCalledTimes(2);
+    sections[1]!.overlayer = replacement;
+    expandAllRenderedSections(view, [global]);
+    expect(a.add).toHaveBeenCalledOnce();
+    expect(replacement.add).toHaveBeenCalledTimes(2);
+    sections.shift();
+    expect(expandGlobalAnnotation(view, note({ id: 'late' }), first, 5)).toEqual([]);
+    expect(replacement.add).toHaveBeenCalledTimes(2);
+    global.deletedAt = 2;
+    sections[0]!.doc = makeDoc('foo', 3);
+    expandAllRenderedSections(view, [global]);
+    expect(replacement.add).toHaveBeenCalledTimes(2);
+    expandAllRenderedSections(view, note({}));
+    expect(replacement.add).toHaveBeenCalledTimes(5);
+  });
+
+  it('draws late adjacent chunks after attachment without waiting for another page turn', async () => {
+    const view = makeView([]);
+    const doc = makeDoc('foo', 2);
+    const section = { index: 2, doc, overlayer: { add: vi.fn(), remove: vi.fn() } };
+    const chunks: (typeof section)[] = [];
+    const contents = vi.fn(() => chunks);
+    view.renderer.getContents = contents as unknown as typeof view.renderer.getContents;
+    const getNotes = () => [note({})];
+    expandAfterOverlayAttached(view, getNotes);
+    chunks.push(section);
+    expandAfterOverlayAttached(view, getNotes);
+    chunks.push({ ...section, doc: makeDoc('foo', 1) });
+    expect(contents).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(contents).toHaveBeenCalledTimes(1);
+    expect(view.getCfiCalls).toBe(3);
+    expandAfterOverlayAttached(view, getNotes);
+    section.overlayer = { add: vi.fn(), remove: vi.fn() };
+    await Promise.resolve();
+    expect(view.getCfiCalls).toBe(5);
+  });
+
+  it('ignores an overlay when the book closed before attachment', async () => {
+    const view = makeView([makeDoc('foo', 1)]);
+    expandAfterOverlayAttached(view, () => undefined);
+    await Promise.resolve();
+    expect(view.getCfiCalls).toBe(0);
+  });
+
+  it('does not memoize a chunk until its overlayer is attached', () => {
+    const view = makeView([]);
+    const doc = makeDoc('foo', 2);
+    const section: { index: number; doc: Document; overlayer?: unknown } = { index: 0, doc };
+    view.renderer.getContents = () => [section];
+    expandAllRenderedSections(view, [note({})]);
+    expect(view.getCfiCalls).toBe(0);
+    section.overlayer = { add: vi.fn(), remove: vi.fn() };
+    expandAllRenderedSections(view, [note({})]);
+    expect(view.getCfiCalls).toBe(2);
   });
 
   it('does NO work when re-expanding the same note into the same section', () => {
@@ -172,7 +260,18 @@ describe('global annotation copies (issue #6186)', () => {
     const added = expandGlobalAnnotation(view, n, doc, 0);
     removeGlobalAnnotationOverlays(view, n);
     const removed = overlayer.remove.mock.calls.map(([value]) => value);
-    for (const value of added) expect(removed).toContain(value);
+    expect(removed).toEqual(added);
+  });
+
+  it('clears every copy past 256 matches even when the first match is the home anchor', () => {
+    const doc = makeDoc('Thorin', 300);
+    const { view, overlayer } = makeDrawingView([doc]);
+    const n = note({ text: 'Thorin', cfi: 'cfi-1' });
+    const added = expandGlobalAnnotation(view, n, doc, 0);
+    expect(added).toHaveLength(299);
+    removeGlobalAnnotationOverlays(view, n);
+    const removed = new Set(overlayer.remove.mock.calls.map(([value]) => value));
+    expect(added.filter((key) => !removed.has(key))).toHaveLength(0);
   });
 
   it('removes the copies when a global note is deleted', () => {

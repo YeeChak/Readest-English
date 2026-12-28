@@ -28,6 +28,25 @@ describe('withRetry', () => {
     }
   });
 
+  test('skips cancelled requests and handles aborts inside onRetry before starting a timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const fn = vi.fn().mockRejectedValue(new Error('offline'));
+      const settled = vi.fn();
+      withRetry(fn, { signal, onRetry: () => controller.abort() }).catch(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ message: 'offline' }));
+
+      await expect(withRetry(fn, { signal })).rejects.toBe(signal.reason);
+      expect(fn).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('should retry on failure and succeed', async () => {
     const fn = vi
       .fn()

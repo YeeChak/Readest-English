@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, cleanup, renderHook, waitFor as waitForWithOptions } from '@testing-library/react';
 import type { Book, BookConfig, BookNote } from '@/types/book';
 import type { SystemSettings } from '@/types/settings';
-import type { FileSyncBackendKind } from '@/services/sync/file/providerRegistry';
+import {
+  createFileSyncProvider,
+  type FileSyncBackendKind,
+} from '@/services/sync/file/providerRegistry';
+import { createAppLocalStore } from '@/services/sync/file/appLocalStore';
 import { FileSyncError } from '@/services/sync/file/provider';
 import { buildRemotePayload, type RemoteBookConfig } from '@/services/sync/file/wire';
 import { eventDispatcher } from '@/utils/event';
@@ -69,10 +73,6 @@ vi.mock('@/hooks/useTranslation', () => ({
 const envMocks = vi.hoisted(() => ({ envConfig: {}, appService: {} }));
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => envMocks,
-}));
-
-vi.mock('@/app/reader/hooks/useWindowActiveChanged', () => ({
-  useWindowActiveChanged: () => {},
 }));
 
 const settingsState = vi.hoisted(() => ({
@@ -206,6 +206,298 @@ afterEach(() => {
 });
 
 describe('useFileSync across multiple backends (#5062)', () => {
+  test('without a backend, page turns do not scan notes or register sync listeners', () => {
+    routing.backends = [];
+    const listen = vi.spyOn(document, 'addEventListener');
+    const events = vi.spyOn(eventDispatcher, 'on');
+    try {
+      const { rerender } = renderHook(() => useFileSync('h1-view1'));
+      for (let page = 0; page < 12; page++) {
+        progressState.location = String(page);
+        rerender();
+      }
+      expect({
+        visibility: listen.mock.calls.filter(([name]) => name === 'visibilitychange').length,
+        events: events.mock.calls.length,
+        reads: getConfigMock.mock.calls.length,
+        providers: vi.mocked(createFileSyncProvider).mock.calls.length,
+      }).toEqual({ visibility: 0, events: 0, reads: 0, providers: 0 });
+    } finally {
+      listen.mockRestore();
+      events.mockRestore();
+    }
+  });
+
+  test('losing focus during an opening pull waits for the remote notes before writing', async () => {
+    routing.backends = ['gdrive'];
+    const reading = Promise.withResolvers<RemoteBookConfig | null>();
+    readBookConfig.mockReturnValueOnce(reading.promise);
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(readBookConfig).toHaveBeenCalledOnce());
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(pushBookConfig).not.toHaveBeenCalled();
+      reading.resolve(remoteConfig({ updatedAt: 3, booknotes: [noteB] }));
+      await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+      expect(pushBookConfig.mock.calls[0]![1].booknotes).toEqual([noteB]);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  test('manual sync waits for the remote notes before writing back to a drive', async () => {
+    routing.backends = ['gdrive'];
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookCover).toHaveBeenCalledOnce());
+    pushBookConfig.mockClear();
+    const reading = Promise.withResolvers<RemoteBookConfig | null>();
+    readBookConfig.mockReturnValueOnce(reading.promise);
+    const pull = eventDispatcher.dispatch('pull-file-sync', { bookKey: 'h1-view1' });
+    const repeated = eventDispatcher.dispatch('pull-file-sync', { bookKey: 'h1-view1' });
+    await eventDispatcher.dispatch('push-file-sync', { bookKey: 'h1-view1' });
+    expect(pushBookConfig).not.toHaveBeenCalled();
+    reading.resolve(remoteConfig({ updatedAt: 3, booknotes: [noteB] }));
+    await Promise.all([pull, repeated]);
+    expect(readBookConfig).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    expect(pushBookConfig.mock.calls[0]![1].booknotes).toEqual([noteB]);
+  });
+
+  test('changing providers during a timestamp save must not apply the previous notes', async () => {
+    routing.backends = ['webdav'];
+    const saving = Promise.withResolvers<void>();
+    saveSettingsMock.mockReturnValueOnce(saving.promise);
+    readBookConfig.mockResolvedValueOnce(remoteConfig({ updatedAt: 3, booknotes: [noteA] }));
+    const { rerender } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(saveSettingsMock).toHaveBeenCalledOnce());
+    routing.backends = [];
+    settingsState.settings = { ...settingsState.settings };
+    rerender();
+    await act(async () => saving.resolve());
+    expect(setConfigMock).not.toHaveBeenCalled();
+    expect(saveConfigMock).not.toHaveBeenCalled();
+    expect(pushBookConfig).not.toHaveBeenCalled();
+  });
+
+  test('disabling a backend during a write drops the waiting upload and leaves sync time alone', async () => {
+    const saving = Promise.withResolvers<undefined>();
+    pushBookConfig.mockReturnValueOnce(saving.promise);
+    const { rerender } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    await eventDispatcher.dispatch('push-file-sync', { bookKey: 'h1-view1' });
+    saveSettingsMock.mockClear();
+    routing.backends = [];
+    settingsState.settings = { ...settingsState.settings };
+    rerender();
+    await act(async () => saving.resolve(undefined));
+    expect(pushBookConfig).toHaveBeenCalledOnce();
+    expect(saveSettingsMock).not.toHaveBeenCalled();
+  });
+
+  test('turning a page alone leaves no closing write for a notes-only backend', async () => {
+    routing.backends = ['webdav'];
+    settingsState.settings.webdav!.syncProgress = false;
+    const { rerender, unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookCover).toHaveBeenCalledOnce());
+    pushBookConfig.mockClear();
+    progressState.location = 'next';
+    rerender();
+    unmount();
+    expect(pushBookConfig).not.toHaveBeenCalled();
+  });
+
+  test('a progress-only backend does not inspect annotation stamps during reading', async () => {
+    routing.backends = ['webdav'];
+    settingsState.settings.webdav!.syncNotes = false;
+    const readStamp = vi.fn(() => 1);
+    const { rerender } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookCover).toHaveBeenCalledOnce());
+    bookDataState.config.booknotes = [
+      {
+        ...noteA,
+        get updatedAt() {
+          return readStamp();
+        },
+      },
+    ];
+    progressState.location = 'next';
+    rerender();
+    expect(readStamp).not.toHaveBeenCalled();
+  });
+
+  test('a completed upload cannot clear a page turn that happened during the upload', async () => {
+    routing.backends = ['webdav'];
+    const saving = Promise.withResolvers<undefined>();
+    pushBookConfig.mockReturnValueOnce(saving.promise);
+    const { rerender, unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+
+    progressState.location = 'next';
+    bookDataState.config = { ...bookDataState.config, location: 'next' };
+    rerender();
+    saving.resolve(undefined);
+    await waitFor(() => expect(pushBookCover).toHaveBeenCalledOnce());
+    unmount();
+    expect(pushBookConfig.mock.calls.map(([, config]) => config.location)).toEqual([
+      'local-loc',
+      'next',
+    ]);
+  });
+
+  test('manual sync pushes once even after the automatic timer has already been flushed', async () => {
+    routing.backends = ['webdav'];
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookCover).toHaveBeenCalledOnce());
+    await eventDispatcher.dispatch('push-file-sync', { bookKey: 'h1-view1' });
+    pushBookConfig.mockClear();
+    await eventDispatcher.dispatch('push-file-sync', { bookKey: 'other' });
+    expect(pushBookConfig).not.toHaveBeenCalled();
+    await eventDispatcher.dispatch('push-file-sync', { bookKey: 'h1-view1' });
+    expect(pushBookConfig).toHaveBeenCalledOnce();
+  });
+
+  test('a pull cannot validate a snapshot that was queued before it started', async () => {
+    routing.backends = ['webdav'];
+    const saving = Promise.withResolvers<undefined>();
+    pushBookConfig.mockReturnValueOnce(saving.promise);
+    const { result } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    const queued = result.current.pushNow();
+    readBookConfig.mockResolvedValueOnce(remoteConfig({ updatedAt: 3, booknotes: [noteB] }));
+    await act(async () => {
+      await result.current.pullNow();
+      saving.resolve(undefined);
+      await queued;
+    });
+    expect(pushBookConfig.mock.calls[0]).toHaveLength(3);
+    expect(pushBookConfig.mock.calls[1]?.at(3)).toEqual({ mergeBeforeWrite: true });
+    expect(bookDataState.config.booknotes).toEqual([noteB]);
+  });
+
+  test('slow writes run in order and keep only the latest waiting position on close', async () => {
+    routing.backends = ['webdav'];
+    const saving = Promise.withResolvers<undefined>();
+    pushBookConfig.mockReturnValueOnce(saving.promise);
+    const { rerender, unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    for (const location of ['second', 'third', 'last']) {
+      progressState.location = location;
+      bookDataState.config = { ...bookDataState.config, location };
+      rerender();
+      if (location !== 'last')
+        await eventDispatcher.dispatch('push-file-sync', { bookKey: 'h1-view1' });
+    }
+    unmount();
+    expect(pushBookConfig).toHaveBeenCalledOnce();
+    await act(async () => saving.resolve(undefined));
+    expect(pushBookConfig.mock.calls.map(([, config]) => config.location)).toEqual([
+      'local-loc',
+      'last',
+    ]);
+  });
+
+  test('turning off sync discards a late pull before the next provider, merge or write', async () => {
+    const reading = Promise.withResolvers<RemoteBookConfig | null>();
+    readBookConfig.mockReturnValueOnce(reading.promise);
+    const { rerender, unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(readBookConfig).toHaveBeenCalledOnce());
+    routing.backends = [];
+    settingsState.settings = { ...settingsState.settings };
+    rerender();
+    await act(async () => reading.resolve(remoteConfig({ updatedAt: 7, booknotes: [noteA] })));
+    unmount();
+    expect(readBookConfig).toHaveBeenCalledOnce();
+    expect(saveSettingsMock).not.toHaveBeenCalled();
+    expect(setConfigMock).not.toHaveBeenCalled();
+    expect(pushBookConfig).not.toHaveBeenCalled();
+    expect(pushBookCover).not.toHaveBeenCalled();
+  });
+
+  test('switching servers of the same kind pulls the new server and ignores the old result', async () => {
+    routing.backends = ['webdav'];
+    const reading = Promise.withResolvers<RemoteBookConfig | null>();
+    readBookConfig
+      .mockReturnValueOnce(reading.promise)
+      .mockResolvedValueOnce(remoteConfig({ updatedAt: 3, booknotes: [noteB] }));
+    const { rerender } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(readBookConfig).toHaveBeenCalledOnce());
+    settingsState.settings = {
+      ...settingsState.settings,
+      webdav: { ...settingsState.settings.webdav, serverUrl: 'https://new.example' },
+    };
+    rerender();
+    await waitFor(() => expect(createAppLocalStore).toHaveBeenCalledTimes(2));
+    await act(async () => reading.resolve(remoteConfig({ updatedAt: 7, booknotes: [noteA] })));
+    expect(readBookConfig).toHaveBeenCalledTimes(2);
+    expect(bookDataState.config.booknotes).toEqual([noteB]);
+    expect(saveConfigMock).toHaveBeenCalledOnce();
+  });
+
+  test('closing still flushes progress to both providers without continuing a late open pull', async () => {
+    const reading = Promise.withResolvers<RemoteBookConfig | null>();
+    readBookConfig.mockReturnValueOnce(reading.promise);
+    const { result, unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(readBookConfig).toHaveBeenCalledOnce());
+    unmount();
+    await act(async () => reading.resolve(null));
+    // A listener retained by an already dispatched event cannot push again.
+    await result.current.pushNow();
+    expect(pushBookConfig).toHaveBeenCalledTimes(2);
+    for (const call of pushBookConfig.mock.calls)
+      expect(call.at(3)).toEqual({ mergeBeforeWrite: true });
+    expect(readBookConfig).toHaveBeenCalledOnce();
+    expect(pushBookCover).not.toHaveBeenCalled();
+  });
+
+  test('a failed provider setup still lets the other provider sync', async () => {
+    vi.mocked(createFileSyncProvider).mockRejectedValueOnce(new Error('drive unavailable'));
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    expect(createFileSyncProvider).toHaveBeenCalledTimes(2);
+    expect(readBookConfig).toHaveBeenCalledOnce();
+  });
+
+  test('turning off sync after closing stops a slow final write from reaching another backend', async () => {
+    const saving = Promise.withResolvers<undefined>();
+    pushBookConfig.mockReturnValueOnce(saving.promise);
+    const { unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    unmount();
+    routing.backends = [];
+    settingsState.settings = { ...settingsState.settings };
+    saveSettingsMock.mockClear();
+    await act(async () => saving.resolve(undefined));
+    expect(pushBookConfig).toHaveBeenCalledOnce();
+    expect(saveSettingsMock).not.toHaveBeenCalled();
+  });
+
+  test('closing while a provider loads skips its engine and the remaining providers', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(createFileSyncProvider).mockImplementationOnce(async () => {
+      await pending;
+      return {} as never;
+    });
+    const { unmount } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(createFileSyncProvider).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => finish());
+    expect(createAppLocalStore).not.toHaveBeenCalled();
+    expect(createFileSyncProvider).toHaveBeenCalledTimes(1);
+  });
+
+  test('a send-only target publishes the local snapshot without importing a peer', async () => {
+    routing.backends = ['webdav'];
+    settingsState.settings.webdav!.strategy = 'send';
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledOnce());
+    expect(readBookConfig).not.toHaveBeenCalled();
+    expect(pushBookConfig.mock.calls[0]?.at(3)).toEqual({ mergeBeforeWrite: false });
+  });
+
   test('pulling from two backends chains the merges', async () => {
     // Only WebDAV sends a location. Google Drive contributes its own newer
     // note but must not reset the working location to the local one.
@@ -309,6 +601,20 @@ describe('useFileSync across multiple backends (#5062)', () => {
  * that were never pinned by a test.
  */
 describe('useFileSync review fixes', () => {
+  test('after a failed read only the unconfirmed destination needs another read before writing', async () => {
+    readBookConfig.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(null);
+    const { result } = renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(pushBookConfig).toHaveBeenCalledTimes(2));
+    expect(pushBookConfig.mock.calls[0]?.at(3)).toEqual({ mergeBeforeWrite: true });
+    expect(pushBookConfig.mock.calls[1]).toHaveLength(3);
+    pushBookConfig.mockClear();
+    await act(async () => {
+      await result.current.pullNow();
+      await result.current.pushNow();
+    });
+    expect(pushBookConfig.mock.calls.map((c) => c.length)).toEqual([3, 3]);
+  });
+
   test('one backend pull failing does not stop the other from applying (no break in the catch)', async () => {
     // webdav's pull throws; gdrive's must still run and its merge must still
     // land in the applied config — a `break` in the catch would abort the
@@ -490,6 +796,49 @@ describe('useFileSync review fixes', () => {
     expect(pushBookConfig).toHaveBeenCalledTimes(6);
     const expiredHints = hints.filter((m) => m === 'Google Drive session expired');
     expect(expiredHints).toHaveLength(1);
+  });
+
+  test('pulling notes alone persists them without promoting the current page to a new reading event', async () => {
+    routing.backends = ['webdav'];
+    settingsState.settings.webdav!.syncProgress = false;
+    readBookConfig.mockResolvedValueOnce(
+      remoteConfig({ updatedAt: 99, location: 'ignored', booknotes: [noteA] }),
+    );
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() => expect(saveConfigMock).toHaveBeenCalledOnce());
+    expect(saveConfigMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'h1-view1',
+      expect.objectContaining({ location: 'local-loc', updatedAt: 1, booknotes: [noteA] }),
+      expect.anything(),
+      'sync-notes',
+    );
+  });
+
+  test('a notes-only peer cannot block a newer reading position from a sibling backend', async () => {
+    settingsState.settings.webdav!.syncProgress = false;
+    settingsState.settings.googleDrive!.syncNotes = false;
+    readBookConfig
+      .mockResolvedValueOnce(
+        remoteConfig({ updatedAt: 100, location: 'ignored', booknotes: [noteA] }),
+      )
+      .mockResolvedValueOnce(
+        remoteConfig({ updatedAt: 5, location: 'wanted', booknotes: [noteB] }),
+      );
+
+    renderHook(() => useFileSync('h1-view1'));
+    await waitFor(() =>
+      expect(bookDataState.config).toMatchObject({
+        updatedAt: 5,
+        location: 'wanted',
+        booknotes: [noteA],
+      }),
+    );
+    const { FileSyncEngine } = await import('@/services/sync/file/engine');
+    expect(vi.mocked(FileSyncEngine).mock.calls.map((args) => args[2])).toEqual([
+      { syncProgress: false },
+      { syncNotes: false },
+    ]);
   });
 
   test('a backend with syncNotes false does not contribute its remote notes even when a sibling wants notes', async () => {

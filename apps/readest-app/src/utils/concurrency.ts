@@ -56,6 +56,20 @@ export function createSerialRunner(): <T>(run: () => Promise<T>) => Promise<T> {
   };
 }
 
+// Wake immediately on cancellation. Callers recheck the signal before retrying
+// so they can preserve the original error or propagate the abort reason.
+export const waitForRetry = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+
 export async function runWithConcurrency<T, R>(
   items: T[],
   concurrency: number,

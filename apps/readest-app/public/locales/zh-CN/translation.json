@@ -2542,6 +2542,7 @@
   "Pro": "Pro",
   "Plus": "Plus",
   "TTS not available for this page": "此页面无法使用 TTS",
+  "Could not open the audio player. Please try again.": "无法打开朗读面板，请重试。",
   "Draw": "绘图",
   "Eraser": "橡皮擦",
   "Undo": "撤销",

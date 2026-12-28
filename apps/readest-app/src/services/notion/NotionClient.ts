@@ -13,6 +13,7 @@ import {
   buildAnnotationWebUrl,
   parseAnnotationDeepLink,
 } from '@/utils/deeplink';
+import { waitForRetry } from '@/utils/concurrency';
 import { getContentMd5 } from '@/utils/misc';
 import { renderNoteTemplate } from '@/utils/note';
 import type { NotionNoteMapping, NotionSyncStoreLike } from './NotionSyncStore';
@@ -93,7 +94,8 @@ interface NoteState {
   note: BookNote;
   isDeleted: boolean;
   payloadHash: string;
-  blocks: NotionBlock[];
+  chapter: string | null;
+  templateBody?: NotionBlock[];
   existing: NotionNoteMapping | null;
 }
 
@@ -119,9 +121,6 @@ const READEST_TO_NOTION_COLOR: Record<HighlightColor, string> = {
 
 const quoteColor = (note: BookNote): string =>
   (note.color && READEST_TO_NOTION_COLOR[note.color]) || 'default';
-
-const sleep = (milliseconds: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 export const normalizeNotionObjectId = (input: string): string | null => {
   const trimmed = input.trim();
@@ -181,7 +180,7 @@ const textBlocks = (
   annotations?: Record<string, unknown>,
   link?: string,
   props?: Record<string, unknown>,
-): NotionBlock[] => itemBlocks(type, richTextItems(text, annotations, link), props);
+): NotionBlock[] => chunkBlocks(type, richTextItems(text, annotations, link), props);
 
 // Joins neighbouring runs that share formatting and link, such as the text
 // around a Markdown escape, so a block holds as few rich text items as it can.
@@ -214,8 +213,13 @@ const itemBlocks = (
   type: string,
   runs: RichTextItem[],
   props?: Record<string, unknown>,
+): NotionBlock[] => chunkBlocks(type, mergeItems(runs), props);
+
+const chunkBlocks = (
+  type: string,
+  items: RichTextItem[],
+  props?: Record<string, unknown>,
 ): NotionBlock[] => {
-  const items = mergeItems(runs);
   const blocks: NotionBlock[] = [];
   for (let index = 0; index < items.length; index += MAX_RICH_TEXT_ITEMS_PER_BLOCK) {
     blocks.push({
@@ -325,32 +329,36 @@ interface NoteTemplate {
   title: string;
 }
 
-const buildNoteBlocks = (
+const defaultNoteBody = (
   note: BookNote,
   chapter: string | null,
   includeChapterHeading: boolean,
-  markerUrl?: string,
-  template?: NoteTemplate,
+): NotionBlock[] => [
+  ...(includeChapterHeading && chapter ? textBlocks('heading_3', chapter) : []),
+  ...textBlocks('quote', note.text ?? '', undefined, undefined, { color: quoteColor(note) }),
+  ...(note.note
+    ? textBlocks('callout', note.note, undefined, undefined, {
+        icon: { type: 'emoji', emoji: '📝' },
+        color: 'gray_background',
+      })
+    : []),
+];
+
+// The divider and date are the two fixed blocks before the note content.
+// Hash the unlinked date for templates and attach its link only when sending.
+const buildNoteBlocks = (
+  note: BookNote,
+  body: NotionBlock[],
+  marker?: { bookHash: string; payloadHash: string },
 ): NotionBlock[] => [
   { object: 'block', type: 'divider', divider: {} },
   ...textBlocks(
     'paragraph',
     `Added on ${formatNotionDate(note.createdAt)}`,
     { italic: true, color: 'gray' },
-    markerUrl,
+    marker && noteMarkerUrl(marker.bookHash, note, marker.payloadHash, body.length + 2),
   ),
-  ...(template
-    ? templateBlocks(renderTemplate(note, chapter, template), quoteColor(note))
-    : [
-        ...(includeChapterHeading && chapter ? textBlocks('heading_3', chapter) : []),
-        ...textBlocks('quote', note.text ?? '', undefined, undefined, { color: quoteColor(note) }),
-        ...(note.note
-          ? textBlocks('callout', note.note, undefined, undefined, {
-              icon: { type: 'emoji', emoji: '📝' },
-              color: 'gray_background',
-            })
-          : []),
-      ]),
+  ...body,
 ];
 
 // Book text and notes are written literally, as in the built-in layout:
@@ -362,14 +370,15 @@ const escapeMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+\-
 // annotation link is always the web form, which opens from Notion anywhere.
 const renderTemplate = (note: BookNote, chapter: string | null, template: NoteTemplate) => {
   const link = { bookHash: template.bookHash, noteId: note.id, cfi: note.cfi };
+  const webLink = buildAnnotationWebUrl(link);
   return renderNoteTemplate(template.source, {
     title: escapeMarkdown(template.title),
     chapter: { title: escapeMarkdown(chapter ?? '') },
     annotation: {
       ...note,
       bookHash: template.bookHash,
-      link: buildAnnotationWebUrl(link),
-      webLink: buildAnnotationWebUrl(link),
+      link: webLink,
+      webLink,
       appLink: buildAnnotationAppUrl(link),
       text: escapeMarkdown(note.text || ''),
       note: escapeMarkdown(note.note || ''),
@@ -485,18 +494,11 @@ export class NotionClient {
   constructor(
     private readonly config: NotionSettings,
     private readonly syncStore?: NotionSyncStoreLike,
+    private readonly signal?: AbortSignal,
   ) {}
 
   private get token(): string {
     return this.config.accessToken.trim();
-  }
-
-  private async proxyHeaders(body?: string): Promise<Record<string, string>> {
-    return {
-      'X-Notion-Token': `Bearer ${this.token}`,
-      'Notion-Version': NOTION_API_VERSION,
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    };
   }
 
   private async request(
@@ -504,29 +506,31 @@ export class NotionClient {
     options: { method?: RequestMethod; body?: string } = {},
   ): Promise<Response> {
     const { method = 'GET', body } = options;
-    const nativeHeaders = {
-      Authorization: `Bearer ${this.token}`,
+    const native = isTauriAppPlatform();
+    const headers = {
+      [native ? 'Authorization' : 'X-Notion-Token']: `Bearer ${this.token}`,
       'Notion-Version': NOTION_API_VERSION,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     };
-
+    // Cancel reads immediately. A write already sent needs its response so we
+    // can persist the returned ids before stopping at the next request.
+    const readOnly = method === 'GET' || path.endsWith('/query');
     for (let attempt = 0; ; attempt += 1) {
-      const response = isTauriAppPlatform()
-        ? await tauriFetch(`${NOTION_API_BASE_URL}${path}`, {
-            method,
-            headers: nativeHeaders,
-            body,
-          })
-        : await globalThis.fetch(`/api/notion${path}`, {
-            method,
-            headers: await this.proxyHeaders(body),
-            body,
-          });
+      this.signal?.throwIfAborted();
+      const init = {
+        method,
+        headers,
+        body,
+        ...(readOnly && this.signal ? { signal: this.signal } : {}),
+      };
+      const response = native
+        ? await tauriFetch(`${NOTION_API_BASE_URL}${path}`, init)
+        : await globalThis.fetch(`/api/notion${path}`, init);
 
       const retryable = response.status === 429 || response.status === 529;
       if (!retryable || attempt >= MAX_RATE_LIMIT_RETRIES - 1) return response;
       await response.body?.cancel().catch(() => {});
-      await sleep(retryDelay(response, attempt));
+      await waitForRetry(retryDelay(response, attempt), this.signal);
     }
   }
 
@@ -755,6 +759,7 @@ export class NotionClient {
       } else if (response.status !== 404) {
         throw new Error(await responseMessage(response));
       }
+      this.signal?.throwIfAborted();
       await this.syncStore!.clearBookMappings(targetId, bookHash);
     }
 
@@ -762,6 +767,7 @@ export class NotionClient {
     if (recovered) return { ...recovered, resetMappings: !!mapping };
     if (!createIfMissing) return null;
 
+    this.signal?.throwIfAborted();
     if (!mapping) await this.syncStore!.clearBookMappings(targetId, bookHash);
     try {
       return {
@@ -798,6 +804,9 @@ export class NotionClient {
     bookHash: string,
     pending: PendingNote[],
   ): Promise<void> {
+    const encoder = new TextEncoder();
+    const envelopeBytes = JSON.stringify({ children: [] }).length;
+    let batchBytes = envelopeBytes;
     let batch: Array<{ block: NotionBlock; noteIndex: number }> = [];
 
     const flush = async () => {
@@ -827,22 +836,24 @@ export class NotionClient {
           ),
         );
       }
+      this.signal?.throwIfAborted();
       batch = [];
+      batchBytes = envelopeBytes;
     };
 
     for (let noteIndex = 0; noteIndex < pending.length; noteIndex += 1) {
       const operation = pending[noteIndex]!;
-      for (const block of operation.blocks.slice(operation.newBlockIds.length)) {
-        const candidate = [...batch, { block, noteIndex }];
-        const candidateBytes = new TextEncoder().encode(
-          JSON.stringify({ children: candidate.map((entry) => entry.block) }),
-        ).byteLength;
+      for (let i = operation.newBlockIds.length; i < operation.blocks.length; i++) {
+        const block = operation.blocks[i]!;
+        // Count the UTF-8 JSON once per block. A nonempty array also needs a comma.
+        const bytes = encoder.encode(JSON.stringify(block)).byteLength;
         if (
-          batch.length > 0 &&
-          (candidate.length > MAX_BLOCKS_PER_REQUEST || candidateBytes > MAX_APPEND_BODY_BYTES)
+          batch.length === MAX_BLOCKS_PER_REQUEST ||
+          (batch.length > 0 && batchBytes + 1 + bytes > MAX_APPEND_BODY_BYTES)
         ) {
           await flush();
         }
+        batchBytes += bytes + (batch.length ? 1 : 0);
         batch.push({ block, noteIndex });
       }
     }
@@ -985,6 +996,14 @@ export class NotionClient {
     let skipped = 0;
 
     try {
+      this.signal?.throwIfAborted();
+      const eligible = notes.filter(
+        (note) => note.type === 'annotation' || note.type === 'excerpt',
+      );
+      if (eligible.length === 0) {
+        return { success: true, inserted, updated, deleted, skipped };
+      }
+
       const resolvedTarget = await this.resolveDataSourceId(configuredTargetId);
       if (!resolvedTarget.success) {
         return {
@@ -994,63 +1013,45 @@ export class NotionClient {
         };
       }
       const targetId = resolvedTarget.dataSourceId;
-      const eligible = notes.filter(
-        (note) => note.type === 'annotation' || note.type === 'excerpt',
-      );
-      if (eligible.length === 0) {
-        return { success: true, inserted, updated, deleted, skipped };
-      }
-
       const template =
         this.config.useCustomTemplate && this.config.customTemplate
           ? { source: this.config.customTemplate, bookHash, title: bookTitle }
           : undefined;
+      const includeChapterHeading = this.config.includeChapterHeading ?? true;
       const states: NoteState[] = [];
       for (const note of eligible) {
+        this.signal?.throwIfAborted();
         const isDeleted = !!note.deletedAt || !note.text;
-        let payloadHash: string;
-        let blocks: NotionBlock[];
-        if (isDeleted) {
-          payloadHash = getContentMd5({ deleted: true });
-          blocks = [];
-        } else {
-          const chapter = chapterForNote(note);
-          const unmarkedBlocks = buildNoteBlocks(
-            note,
-            chapter,
-            this.config.includeChapterHeading ?? true,
-            undefined,
-            template,
-          );
-          payloadHash = getContentMd5({
-            text: note.text,
-            note: note.note,
-            color: quoteColor(note),
-            chapter,
-            createdAt: note.createdAt,
-            includeChapterHeading: this.config.includeChapterHeading ?? true,
-            // Only templated notes hash their rendered blocks, so turning the
-            // template on, or editing it, rewrites them; without one the hash
-            // stays as before.
-            blocks: template ? unmarkedBlocks : undefined,
-          });
-          blocks = buildNoteBlocks(
-            note,
-            chapter,
-            this.config.includeChapterHeading ?? true,
-            noteMarkerUrl(bookHash, note, payloadHash, unmarkedBlocks.length),
-            template,
-          );
-        }
+        const chapter = isDeleted ? null : chapterForNote(note);
+        // A custom template participates in the identity. Reuse the exact
+        // content hashed here, even if the template has dynamic fields.
+        const templateBody =
+          template && !isDeleted
+            ? templateBlocks(renderTemplate(note, chapter, template), quoteColor(note))
+            : undefined;
+        const payloadHash = isDeleted
+          ? getContentMd5({ deleted: true })
+          : getContentMd5({
+              text: note.text,
+              note: note.note,
+              color: quoteColor(note),
+              chapter,
+              createdAt: note.createdAt,
+              includeChapterHeading,
+              blocks: templateBody && buildNoteBlocks(note, templateBody),
+            });
         states.push({
-          note,
+          // Deferred rendering must use the same fields as the hash above.
+          note: { ...note },
           isDeleted,
           payloadHash,
-          blocks,
+          chapter,
+          templateBody,
           existing: await this.syncStore.getNoteMapping(targetId, bookHash, note.id),
         });
       }
 
+      this.signal?.throwIfAborted();
       const pageMapping = await this.syncStore.getPageMapping(targetId, bookHash);
       const hasActiveNotes = states.some((state) => !state.isDeleted);
       const needsRemoteState = states.some(
@@ -1082,6 +1083,7 @@ export class NotionClient {
         const children = bookPage.children ?? (await this.listBlockChildren(bookPage.pageId));
         const remoteGroups = this.remoteNoteGroups(children, bookHash);
         for (const state of states) {
+          this.signal?.throwIfAborted();
           if (
             !pageMapping ||
             bookPage.resetMappings ||
@@ -1102,7 +1104,8 @@ export class NotionClient {
       const pending: PendingNote[] = [];
 
       for (const state of states) {
-        const { note, isDeleted, blocks, payloadHash, existing } = state;
+        this.signal?.throwIfAborted();
+        const { note, isDeleted, payloadHash, existing } = state;
 
         if (existing?.payloadHash === payloadHash) {
           if (existing.staleBlockIds.length > 0) {
@@ -1129,10 +1132,12 @@ export class NotionClient {
 
         const pendingHash = `pending:${payloadHash}`;
         const isResuming = existing?.payloadHash === pendingHash;
+        const body =
+          state.templateBody ?? defaultNoteBody(note, state.chapter, includeChapterHeading);
         const operation: PendingNote = {
           note,
           payloadHash,
-          blocks,
+          blocks: buildNoteBlocks(note, body, { bookHash, payloadHash }),
           newBlockIds: isResuming ? existing.blockIds : [],
           staleBlockIds: isResuming
             ? existing.staleBlockIds
@@ -1157,6 +1162,7 @@ export class NotionClient {
         if (!bookPage) throw new Error('Notion book page is unavailable');
         await this.appendPendingNotes(bookPage.pageId, targetId, bookHash, pending);
         for (const operation of pending) {
+          this.signal?.throwIfAborted();
           const next = this.mapping(
             targetId,
             bookHash,

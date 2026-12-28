@@ -3,7 +3,6 @@ import { useEnv } from '@/context/EnvContext';
 import type { EnvConfigType } from '@/services/environment';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
-import { useBookProgress } from '@/store/readerProgressStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { eventDispatcher } from '@/utils/event';
 import { debounce } from '@/utils/debounce';
@@ -26,14 +25,19 @@ const savePagebound = async (envConfig: EnvConfigType, patch: Partial<PageboundS
   await saveSettings(envConfig, newSettings);
 };
 
-export const usePageboundSync = (bookKey: string) => {
+export const usePageboundSync = (bookKey: string, location?: string) => {
   const _ = useTranslation();
   const { envConfig } = useEnv();
   const getConfig = useBookDataStore((s) => s.getConfig);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const setConfig = useBookDataStore((s) => s.setConfig);
   const saveConfig = useBookDataStore((s) => s.saveConfig);
-  const progress = useBookProgress(bookKey);
+  const mode = useSettingsStore(({ settings: { pagebound } }) => {
+    if (!pagebound?.enabled || !pagebound.refreshToken) return 'off';
+    return pagebound.autoSync === true ? 'auto' : 'manual';
+  });
+  const autoLocation = mode === 'auto' ? location : undefined;
+  const pendingPosition = useRef<{ token: string } | null>(null);
   // Each push can add the book to the shelf and always adds a reading update,
   // so a push requested while one is running is dropped, not doubled.
   const pushingRef = useRef(false);
@@ -41,12 +45,13 @@ export const usePageboundSync = (bookKey: string) => {
   // Remember the auto-matched book so later pushes skip the search and the
   // book menu shows it; never overwrite a link the user picked meanwhile.
   const rememberLink = useCallback(
-    async (link: PageboundBookLink) => {
+    async (link: PageboundBookLink, connected: () => boolean) => {
       const config = getConfig(bookKey);
       if (!config || config.pagebound) return;
       const { settings } = useSettingsStore.getState();
       await saveConfig(envConfig, bookKey, { ...config, pagebound: link }, settings);
-      setConfig(bookKey, { pagebound: link });
+      const latest = getConfig(bookKey);
+      if (connected() && latest && !latest.pagebound) setConfig(bookKey, { pagebound: link });
     },
     [bookKey, envConfig, getConfig, saveConfig, setConfig],
   );
@@ -56,30 +61,58 @@ export const usePageboundSync = (bookKey: string) => {
       const config = getConfig(bookKey);
       const book = getBookData(bookKey)?.book;
       const { pagebound } = useSettingsStore.getState().settings;
-      if (!config || !book || !pagebound?.enabled || !pagebound.refreshToken) return;
-      if (pushingRef.current) return;
+      if (!config || !book || !pagebound?.enabled || !pagebound.refreshToken) return false;
+      if (pushingRef.current) return false;
       pushingRef.current = true;
 
-      const client = new PageboundClient(pagebound, async (session: PageboundSession) => {
-        // Skip a renewal that finished after the user disconnected or signed in again.
+      // Track our own renewal without crediting a different account for a
+      // response that arrived after disconnect or a new sign-in.
+      let token = pagebound.refreshToken;
+      const controller = new AbortController();
+      const connected = () => {
         const current = useSettingsStore.getState().settings.pagebound;
-        if (!current?.enabled || current.refreshToken !== pagebound.refreshToken) return;
-        await savePagebound(envConfig, session);
+        return (
+          !controller.signal.aborted &&
+          !!current?.enabled &&
+          current.refreshToken === token &&
+          (!silent || current.autoSync === true)
+        );
+      };
+      const client = new PageboundClient(
+        pagebound,
+        async (session: PageboundSession) => {
+          if (!connected()) return;
+          const pending = pendingPosition.current;
+          if (pending?.token === token) pending.token = session.refreshToken;
+          token = session.refreshToken;
+          await savePagebound(envConfig, session);
+        },
+        controller.signal,
+      );
+      // A close can intentionally flush an update. Watch the connection
+      // until that push settles, independently of the reader's lifetime.
+      const unsubscribe = useSettingsStore.subscribe(() => {
+        if (!connected()) controller.abort();
       });
+      let delivered = false;
       try {
         // Only an explicit push is shared with followers, like a manual
         // update in Pagebound; page-turn syncs stay out of their feeds.
         const link = await client.pushProgress(book, config, { broadcast: !silent });
+        if (!connected()) return false;
+        delivered = true;
         recordPush(book.title);
-        await rememberLink(link);
+        await rememberLink(link, connected);
+        if (!connected()) return false;
         await savePagebound(envConfig, { lastSyncedAt: Date.now() });
-        if (!silent) {
+        if (!silent && connected()) {
           eventDispatcher.dispatch('toast', {
             message: _('Reading progress synced to Pagebound'),
             type: 'success',
           });
         }
       } catch (error) {
+        if (!connected()) return false;
         console.error('Pagebound progress sync failed:', error);
         // One book it can't take says nothing about the connection.
         if (!(error instanceof PageboundBookError)) {
@@ -94,8 +127,10 @@ export const usePageboundSync = (bookKey: string) => {
           });
         }
       } finally {
+        unsubscribe();
         pushingRef.current = false;
       }
+      return delivered;
     },
     [_, bookKey, envConfig, getBookData, getConfig, rememberLink],
   );
@@ -103,16 +138,28 @@ export const usePageboundSync = (bookKey: string) => {
   const debouncedAutoPush = useMemo(
     () =>
       debounce(() => {
-        if (useSettingsStore.getState().settings.pagebound?.autoSync !== true) return;
-        pushProgress({ silent: true });
+        const pending = pendingPosition.current;
+        pendingPosition.current = null;
+        const { pagebound } = useSettingsStore.getState().settings;
+        if (!pending || pagebound?.autoSync !== true || pending.token !== pagebound.refreshToken)
+          return;
+        void pushProgress({ silent: true });
       }, PAGEBOUND_SYNC_DEBOUNCE_MS),
     [pushProgress],
   );
 
   useEffect(() => {
+    if (mode === 'off') return;
     const handlePush = async (event: CustomEvent) => {
       if (event.detail.bookKey !== bookKey) return;
-      await pushProgress({ silent: false });
+      const position = pendingPosition.current;
+      const sent = await pushProgress({ silent: false });
+      // The manual update already counted this position. Keep a newer one
+      // queued if the reader turned a page during the request.
+      if (sent && position === pendingPosition.current) {
+        pendingPosition.current = null;
+        debouncedAutoPush.cancel();
+      }
     };
     // Flush a pending auto-push when the book closes or the user taps Sync.
     const handleFlush = (event: CustomEvent) => {
@@ -120,16 +167,20 @@ export const usePageboundSync = (bookKey: string) => {
       debouncedAutoPush.flush();
     };
     eventDispatcher.on('pagebound-push-progress', handlePush);
-    eventDispatcher.on('sync-book-progress', handleFlush);
+    if (mode === 'auto') eventDispatcher.on('sync-book-progress', handleFlush);
     return () => {
       eventDispatcher.off('pagebound-push-progress', handlePush);
-      eventDispatcher.off('sync-book-progress', handleFlush);
+      if (mode === 'auto') eventDispatcher.off('sync-book-progress', handleFlush);
+      pendingPosition.current = null;
       debouncedAutoPush.cancel();
     };
-  }, [bookKey, pushProgress, debouncedAutoPush]);
+  }, [bookKey, mode, pushProgress, debouncedAutoPush]);
 
   useEffect(() => {
+    if (mode !== 'auto') return;
+    const token = useSettingsStore.getState().settings.pagebound?.refreshToken;
+    if (!token) return;
+    pendingPosition.current = { token };
     debouncedAutoPush();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress?.location]);
+  }, [autoLocation, mode, debouncedAutoPush]);
 };

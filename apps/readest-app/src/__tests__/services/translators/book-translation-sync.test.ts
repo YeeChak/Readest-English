@@ -29,6 +29,30 @@ afterEach(() => {
 });
 
 describe('book translation sync', () => {
+  it('re-lists only the replaced connection when the same backend changes folders', async () => {
+    const old = cloud();
+    const next = cloud();
+    const other = { ...cloud(), id: 's3' };
+    const list = vi.spyOn(other, 'list');
+    let current = true;
+    const previous = { ...old, isCurrent: () => current };
+    const a = createBookTranslations(device() as unknown as AppService, BOOK, async () => [
+      current ? previous : next,
+      other,
+    ]);
+    a.add(key('Hello'), 'Bonjour');
+    await a.flush();
+    current = false;
+    await a.flush();
+    a.add(key('Bye'), 'Salut');
+    await a.flush();
+    expect(old.files.size).toBe(1);
+    expect(next.files.size).toBe(2);
+    expect(next.lists).toBe(1);
+    expect(other.files.size).toBe(2);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('carries a book’s translations to another device in one batch', async () => {
     const dest = cloud();
     const a = open(device(), [dest]);
@@ -124,6 +148,107 @@ describe('book translation sync', () => {
 
     const b = open(device(), [dest]);
     expect(await b.get(key('Hello'))).toBe('Bonjour');
+  });
+
+  it.each([false, true])('releases timers and skips empty saves (sync %s)', async (on) => {
+    vi.useFakeTimers();
+    const app = device();
+    const read = vi.spyOn(app, 'readDirectory');
+    const a = open(app, on ? [cloud()] : []);
+    await a.get('miss');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    for (let i = 0; i < 99; i++) a.add(key(String(i)), 'Bonjour');
+    expect(vi.getTimerCount()).toBe(on ? 1 : 0);
+    await a.flush();
+    await a.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(app.files.size).toBe(on ? 1 : 0);
+  });
+
+  it('checkpoints a continuous stream and reuses the pending answer after a restart', async () => {
+    vi.useFakeTimers();
+    const app = device();
+    const dest = cloud();
+    const a = open(app, [dest]);
+    a.add(key('Hello'), 'Bonjour');
+    await vi.advanceTimersByTimeAsync(TRANSLATION_PENDING_SAVE_MS - 1);
+    a.add(key('Bye'), 'Salut');
+    await vi.advanceTimersByTimeAsync(1);
+    const b = open(app, [dest]);
+    expect(await b.get(key('Hello'))).toBe('Bonjour');
+    expect(await b.get(key('Bye'))).toBe('Salut');
+    await b.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(dest.files.size).toBe(1);
+  });
+
+  it('does not accept another batch under a valid remote name', async () => {
+    const dest = cloud();
+    const a = open(device(), [dest]);
+    a.add(key('Hello'), 'Bonjour');
+    await a.flush();
+    const [name] = [...dest.files.keys()];
+    dest.files.set(
+      name!,
+      new TextEncoder().encode(JSON.stringify([[key('Hello'), 'wrong']])).buffer as ArrayBuffer,
+    );
+    const app = device();
+    expect(await open(app, [dest]).get(key('Hello'))).toBeUndefined();
+    expect(app.files.size).toBe(0);
+  });
+
+  it('repairs a misplaced local batch from another device and never relays its old bytes', async () => {
+    const app = device();
+    const dest = cloud();
+    const a = open(app, [dest]);
+    a.add(key('Hello'), 'Bonjour');
+    await a.flush();
+    const [path] = [...app.files.keys()];
+    app.files.set(path!, JSON.stringify([[key('Hello'), 'wrong']]));
+    const empty = cloud();
+    await open(app, [empty]).flush();
+    expect(empty.files.size).toBe(0);
+    expect(await open(app, [dest]).get(key('Hello'))).toBe('Bonjour');
+    expect(await open(app, []).get(key('Hello'))).toBe('Bonjour');
+  });
+
+  it.each([false, true])('keeps the previous checkpoint on disable (saving %s)', async (saving) => {
+    vi.useFakeTimers();
+    const app = device();
+    const targets = [cloud()];
+    const a = createBookTranslations(app as unknown as AppService, BOOK, async () => [...targets]);
+    a.add(key('Hello'), 'Bonjour');
+    await vi.advanceTimersByTimeAsync(TRANSLATION_PENDING_SAVE_MS);
+    let finish = () => {};
+    if (saving) {
+      app.createDir = () => new Promise<void>((resolve) => (finish = resolve));
+    }
+    a.add(key('Bye'), 'Salut');
+    if (saving) await vi.advanceTimersByTimeAsync(TRANSLATION_PENDING_SAVE_MS);
+    targets.length = 0;
+    await a.flush();
+    finish();
+    app.createDir = async () => {};
+    await vi.advanceTimersByTimeAsync(TRANSLATION_PENDING_SAVE_MS);
+    const b = open(app, [cloud()]);
+    await b.flush();
+    expect(await b.get(key('Hello'))).toBe('Bonjour');
+  });
+
+  it('does not forward a batch that changed on disk after loading', async () => {
+    const app = device();
+    const dest = cloud();
+    dest.failWrites = true;
+    const a = open(app, [dest]);
+    a.add(key('Hello'), 'Bonjour');
+    await a.flush();
+    const [path] = [...app.files.keys()];
+    app.files.set(path!, JSON.stringify([[key('Hello'), 'wrong']]));
+    dest.failWrites = false;
+    await a.flush();
+    expect(dest.files.size).toBe(0);
   });
 
   it('stops waiting for a destination that does not answer', async () => {

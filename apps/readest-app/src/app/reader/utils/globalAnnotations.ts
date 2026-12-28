@@ -144,27 +144,6 @@ function* findTextRanges(doc: Document, text: string): Generator<Range> {
 }
 
 /**
- * Locate the live overlayer for a given section index on a foliate view.
- * Returns undefined when the section isn't currently rendered OR when
- * `create-overlayer` hasn't yet attached an overlayer (e.g. very first
- * paint frame). Callers should treat undefined as "skip, try again on
- * the next render pass".
- */
-function getLiveSection(
-  view: FoliateView,
-  index: number,
-): { overlayer: OverlayerLike; doc: Document } | undefined {
-  const contents = (view.renderer?.getContents?.() ?? []) as Array<{
-    index?: number;
-    doc?: Document;
-    overlayer?: OverlayerLike;
-  }>;
-  const hit = contents.find((c) => c.index === index && c.overlayer && c.doc);
-  if (!hit) return undefined;
-  return { overlayer: hit.overlayer!, doc: hit.doc! };
-}
-
-/**
  * Minimal interface we rely on from foliate's `Overlayer`. We intentionally
  * stay loose-typed because the foliate-js package ships plain JS and we
  * don't want a hard dependency on its internals beyond these two methods.
@@ -191,7 +170,14 @@ interface OverlayerLike {
  * signature embeds `updatedAt` (bumped on every edit/recolor/global toggle) so
  * an edited note re-expands once the caller has torn down its old overlays.
  */
-const expandedByDoc = new WeakMap<Document, Map<string, string>>();
+const expandedByDoc = new WeakMap<
+  Document,
+  {
+    index: number;
+    overlayer: OverlayerLike;
+    notes: Map<string, { signature: string; occurrences: number }>;
+  }
+>();
 
 const annotationSignature = (note: BookNote): string =>
   `${note.updatedAt ?? 0}:${note.style ?? ''}:${note.color ?? ''}:${note.text ?? ''}`;
@@ -223,22 +209,34 @@ export function expandGlobalAnnotation(
   index: number,
 ): string[] {
   if (!view || !doc) return [];
+  // Several live chunks can share a spine index. Never draw a stale
+  // document's ranges into the first matching chunk's overlay.
+  const live = view.renderer
+    ?.getContents?.()
+    .find((s) => s.index === index && s.doc === doc && s.overlayer);
+  return live ? expandIntoOverlay(view, note, doc, index, live.overlayer as OverlayerLike) : [];
+}
+
+function expandIntoOverlay(
+  view: FoliateView,
+  note: BookNote,
+  doc: Document,
+  index: number,
+  overlayer: OverlayerLike,
+): string[] {
   if (!note.global) return [];
   if (!note.text || note.text.trim().length === 0) return [];
   if (note.deletedAt) return [];
-
-  // We need the *live* overlayer for this section — the `doc` arg may
-  // be the same one the overlayer is attached to, but the overlayer
-  // itself lives on the renderer's content record.
-  const live = getLiveSection(view, index);
-  if (!live) return [];
-  const { overlayer } = live;
 
   // Skip the (expensive) re-fan-out when this exact note has already been
   // expanded into this section's current document — see `expandedByDoc`.
   const signature = annotationSignature(note);
   let docMemo = expandedByDoc.get(doc);
-  if (docMemo?.get(note.id) === signature) return [];
+  if (!docMemo || docMemo.overlayer !== overlayer || docMemo.index !== index) {
+    docMemo = { index, overlayer, notes: new Map() };
+    expandedByDoc.set(doc, docMemo);
+  }
+  if (docMemo.notes.get(note.id)?.signature === signature) return [];
 
   const added: string[] = [];
   const seen = new Set<string>();
@@ -287,11 +285,9 @@ export function expandGlobalAnnotation(
   // into this section's document, so later page turns short-circuit above.
   // Recorded even when there were zero matches — a note that doesn't appear in
   // this section must not be re-walked every turn either.
-  if (!docMemo) {
-    docMemo = new Map<string, string>();
-    expandedByDoc.set(doc, docMemo);
-  }
-  docMemo.set(note.id, signature);
+  // The original anchor also consumes a number. Using added.length would
+  // leave the last synthetic copy behind when that anchor comes first.
+  docMemo.notes.set(note.id, { signature, occurrences: occ });
 
   return added;
 }
@@ -302,15 +298,45 @@ export function expandGlobalAnnotation(
  * don't try to scan unloaded sections (foliate hasn't materialised their
  * DOM), and `onCreateOverlay` will pick them up as the reader navigates.
  */
-export function expandAllRenderedSections(view: FoliateView | null, note: BookNote): void {
-  if (!view || !note.global || note.deletedAt) return;
+export function expandAllRenderedSections(
+  view: FoliateView | null,
+  marks: BookNote | BookNote[],
+): void {
+  if (!view) return;
+  const notes = Array.isArray(marks) ? marks : [marks];
+  if (!notes.length) return;
+  // One synchronous snapshot per pass. A later relocation must re-read
+  // current documents and overlays, including a replacement on the same doc.
   const sections = view.renderer?.getContents?.() ?? [];
-  for (const section of sections) {
-    const sec = section as { doc?: Document; index?: number };
-    if (sec.doc && typeof sec.index === 'number') {
-      expandGlobalAnnotation(view, note, sec.doc, sec.index);
+  for (const note of notes) {
+    if (!note.global || note.deletedAt) continue;
+    for (const { doc, index, overlayer } of sections) {
+      if (doc && typeof index === 'number' && overlayer) {
+        expandIntoOverlay(view, note, doc, index, overlayer as OverlayerLike);
+      }
     }
   }
+}
+
+// Foliate emits create-overlay synchronously, just before attaching the layer.
+// Read all live chunks after attachment, once per burst and before next paint.
+const pendingOverlays = new WeakSet<FoliateView>();
+
+export function expandAfterOverlayAttached(
+  view: FoliateView,
+  getNotes: () => BookNote[] | undefined,
+): void {
+  if (pendingOverlays.has(view)) return;
+  pendingOverlays.add(view);
+  queueMicrotask(() => {
+    pendingOverlays.delete(view);
+    try {
+      const notes = getNotes();
+      if (notes) expandAllRenderedSections(view, notes);
+    } catch (err) {
+      console.warn('Failed to expand global annotations', err);
+    }
+  });
 }
 
 /**
@@ -336,14 +362,13 @@ function rangeNodePathHash(node: Node): string {
 /**
  * Remove every synthetic overlay this note may have laid down across
  * currently-rendered sections. We hit the overlayer directly (same reason as `expandGlobalAnnotation` — a synthetic `value` cannot
- * survive `resolveNavigation`). `overlayer.remove()` is a no-op for
- * unknown keys, so over-iterating up to `maxOccurrencesPerSection` is
- * cheap and avoids us having to track the exact occurrence count.
+ * survive `resolveNavigation`). Retain the legacy cleanup range only for
+ * layers whose expansion we did not observe.
  */
 export function removeGlobalAnnotationOverlays(
   view: FoliateView | null,
   note: BookNote,
-  maxOccurrencesPerSection = 256,
+  fallbackOccurrences = 256,
 ): void {
   if (!view) return;
   const sections = (view.renderer?.getContents?.() ?? []) as Array<{
@@ -356,8 +381,11 @@ export function removeGlobalAnnotationOverlays(
     if (typeof index !== 'number' || !overlayer) continue;
     // Drop the expansion memo so a later re-add re-fans-out even if the note's
     // content signature is unchanged (e.g. toggle global off then on again).
-    if (doc) expandedByDoc.get(doc)?.delete(note.id);
-    for (let i = 0; i < maxOccurrencesPerSection; i += 1) {
+    const memo = doc && expandedByDoc.get(doc);
+    const notes = memo?.index === index && memo.overlayer === overlayer ? memo.notes : undefined;
+    const count = notes?.get(note.id)?.occurrences ?? fallbackOccurrences;
+    notes?.delete(note.id);
+    for (let i = 0; i < count; i += 1) {
       const value = makeSyntheticValue(note, index, i);
       try {
         overlayer.remove(value);

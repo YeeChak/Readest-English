@@ -15,6 +15,7 @@ import { fetchWithAuth } from '@/app/opds/utils/opdsReq';
 import { resolveURL, looksLikeXMLContent, parseOPDSXML } from '@/app/opds/utils/opdsUtils';
 import { getOPDSCatalogAuth } from '@/app/opds/utils/opdsAuth';
 import { allowsSelfSignedCertAt } from '@/utils/tls';
+import { withCatalogRequest } from './requestSignal';
 import { pickAudioLinks } from './audiobook';
 import { getOPDSCoverHref } from './cover';
 import { classifyAcquisitionLink, pickPreferredLink } from './formats';
@@ -155,25 +156,30 @@ export function collectNewEntries(
 async function fetchFeed(
   url: string,
   catalog: OPDSCatalog,
+  signal?: AbortSignal,
+  discovery?: Set<string>,
 ): Promise<{ feed: OPDSFeed; baseURL: string } | null> {
-  const useProxy = isWebAppPlatform();
-  const { username, password, customHeaders } = getOPDSCatalogAuth(catalog, url);
-  const res = await fetchWithAuth(
-    url,
-    username,
-    password,
-    useProxy,
-    {},
-    customHeaders,
-    allowsSelfSignedCertAt(catalog, url),
-  );
-  if (!res.ok) {
-    console.error(`OPDS sync: failed to fetch ${url}: ${res.status} ${res.statusText}`);
-    return null;
-  }
-
-  const responseURL = res.url;
-  const text = await res.text();
+  const page = await withCatalogRequest(signal, async (requestSignal) => {
+    const { username, password, customHeaders } = getOPDSCatalogAuth(catalog, url);
+    const res = await fetchWithAuth(
+      url,
+      username,
+      password,
+      isWebAppPlatform(),
+      requestSignal ? { signal: requestSignal } : {},
+      customHeaders,
+      allowsSelfSignedCertAt(catalog, url),
+    );
+    requestSignal?.throwIfAborted();
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      console.error(`OPDS sync: failed to fetch ${url}: ${res.status} ${res.statusText}`);
+      return null;
+    }
+    return { responseURL: res.url, text: await res.text() };
+  });
+  if (!page) return null;
+  const { responseURL, text } = page;
 
   if (looksLikeXMLContent(text)) {
     const doc = parseOPDSXML(text);
@@ -192,7 +198,12 @@ async function fetchFeed(
       : null;
     if (link?.getAttribute('href')) {
       const resolvedURL = resolveURL(link.getAttribute('href')!, responseURL);
-      return fetchFeed(resolvedURL, catalog);
+      // Alternate links can lead back to the same HTML page, including after redirects.
+      const seen = discovery ?? new Set<string>();
+      seen.add(url);
+      seen.add(responseURL);
+      if (seen.has(resolvedURL) || seen.size >= MAX_FEEDS_PER_CRAWL) return null;
+      return fetchFeed(resolvedURL, catalog, signal, seen);
     }
   } else {
     try {
@@ -288,6 +299,7 @@ export function getSubsectionURLs(feed: OPDSFeed, baseURL: string): string[] {
 
 interface CrawlContext {
   catalog: OPDSCatalog;
+  signal?: AbortSignal;
   knownIds: Set<string>;
   /** Known entries to collect again; see updatedSinceDownload. */
   isUpdated?: (entryId: string, updated?: string) => boolean;
@@ -342,7 +354,7 @@ async function crawlFeeds(
   let fetches = 1; // the start feed was already fetched by the caller
   while (queue.length > 0 && fetches < MAX_FEEDS_PER_CRAWL) {
     const node = queue.shift()!;
-    const next = await fetchFeed(node.url, ctx.catalog);
+    const next = await fetchFeed(node.url, ctx.catalog, ctx.signal);
     fetches++;
     if (!next) continue;
     processFeed(next.feed, next.baseURL, node.depth, node.page);
@@ -398,15 +410,17 @@ function updatedSinceDownload(state: OPDSSubscriptionState) {
 export async function checkFeedForNewItems(
   catalog: OPDSCatalog,
   state: OPDSSubscriptionState,
+  signal?: AbortSignal,
 ): Promise<PendingItem[]> {
   const knownIds = new Set(state.knownEntryIds);
   const visited = new Set<string>([catalog.url]);
 
-  const root = await fetchFeed(catalog.url, catalog);
+  const root = await fetchFeed(catalog.url, catalog, signal);
   if (!root) return [];
 
   const ctx: CrawlContext = {
     catalog,
+    signal,
     knownIds,
     isUpdated: catalog.redownloadUpdated ? updatedSinceDownload(state) : undefined,
     collected: new Set(),
@@ -418,7 +432,7 @@ export async function checkFeedForNewItems(
   if (newestURL) {
     if (!visited.has(newestURL)) {
       visited.add(newestURL);
-      const newest = await fetchFeed(newestURL, catalog);
+      const newest = await fetchFeed(newestURL, catalog, signal);
       if (newest && feedHasContent(newest.feed)) return crawlFeeds(newest, ctx);
     }
     // Broken or empty "by newest" feed: fall back to the root feed's own

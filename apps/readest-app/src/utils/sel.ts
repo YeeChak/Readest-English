@@ -294,6 +294,7 @@ export const getPosition = (
   // A side already taken by another popup at the same spot (#6390): the
   // footnote popup a tap on a highlighted link opens along with the toolbar.
   avoidDir: Position['dir'] | null = null,
+  visibleOnly = false,
 ) => {
   const {
     range: target,
@@ -311,6 +312,17 @@ export const getPosition = (
     rects = [frameRect(frame, targetRect, sx, sy)];
   } else {
     rects = ranges.flatMap(getWebviewRects);
+  }
+  // A second column can move entirely off the page on rotation. Check actual
+  // lines before clamping the anchor, including clipped lines and middle pages.
+  if (
+    visibleOnly &&
+    !rects.some(
+      (r) =>
+        r.right > rect.left && r.left < rect.right && r.bottom > rect.top && r.top < rect.bottom,
+    )
+  ) {
+    return { point: { x: 0, y: 0 }, dir: 'down' } as Position;
   }
   const zero = { left: 0, right: 0, top: 0, bottom: 0 };
   const first = rects[0] ?? zero;

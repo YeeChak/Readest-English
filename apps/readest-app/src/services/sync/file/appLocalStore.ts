@@ -65,7 +65,7 @@ export const createAppLocalStore = ({
   settings: SystemSettings;
   envConfig: EnvConfigType;
 }): LocalStore => ({
-  loadConfig: (book) => appService.loadBookConfig(book, settings),
+  loadConfig: (book) => appService.loadStoredBookConfig(book, settings),
   saveBookConfig: (book, config) => appService.saveBookConfig(book, config, settings),
 
   loadBookFile: async (book) => {

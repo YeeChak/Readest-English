@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { MdClose, MdMenuBook, MdPauseCircleFilled, MdPlayCircleFilled } from 'react-icons/md';
 import { BookCoverImage } from '@/components/BookCoverImage';
-import { ttsSessionManager, TTSSession } from '@/services/tts';
+import { ttsSessionManager, type TTSSession } from '@/services/tts/TTSSessionManager';
 import { asAudiobookController } from '@/services/audiobook/AudiobookController';
 import { resumePlayback } from '@/services/playback/playbackSource';
 import { useEnv } from '@/context/EnvContext';

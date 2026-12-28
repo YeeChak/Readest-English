@@ -6,21 +6,29 @@ import type { BookDataDestination } from './types';
 export const createFileSyncDestination = (
   id: FileSyncBackendKind,
   provider: FileSyncProvider,
+  isCurrent: () => boolean = () => true,
 ): BookDataDestination => {
   const dirOf = (bookHash: string, kind: string) =>
     buildBookKindDirPath(provider.rootPath, bookHash, kind);
   const prepared = new Set<string>();
+  const checkWrite = () => {
+    if (!isCurrent()) throw new DOMException('Book data connection changed', 'AbortError');
+  };
 
   return {
     id,
+    isCurrent,
     async list(bookHash, kind) {
+      if (!isCurrent()) return null;
       try {
         const dir = dirOf(bookHash, kind);
         const entries = await provider.list(dir);
+        if (!isCurrent()) return null;
         // The folder exists: writing into it needs no preparing.
         prepared.add(dir);
         return new Set(entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name));
       } catch (err) {
+        if (!isCurrent()) return null;
         // A missing folder means nothing synced yet. Any other error throws, so
         // push skips this destination instead of uploading everything again.
         if (err instanceof FileSyncError && err.code === 'NOT_FOUND') return new Set();
@@ -29,15 +37,19 @@ export const createFileSyncDestination = (
     },
     async read(bookHash, kind, name) {
       try {
-        return await provider.readBinary(`${dirOf(bookHash, kind)}/${name}`);
+        if (!isCurrent()) return null;
+        const body = await provider.readBinary(`${dirOf(bookHash, kind)}/${name}`);
+        return isCurrent() ? body : null;
       } catch {
         return null;
       }
     },
     async write(bookHash, kind, name, body, contentType) {
+      checkWrite();
       const dir = dirOf(bookHash, kind);
       if (!prepared.has(dir)) {
         await provider.ensureDir([...ancestorsOf(dir), dir]);
+        checkWrite();
         prepared.add(dir);
       }
       const path = `${dir}/${name}`;

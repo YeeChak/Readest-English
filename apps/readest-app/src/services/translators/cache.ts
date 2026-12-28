@@ -1,8 +1,12 @@
-import { TranslationCache } from './types';
-
 const DB_NAME = 'TranslationCache';
 const DB_VERSION = 1;
 const STORE_NAME = 'translations';
+const PRUNE_INTERVAL = 60 * 60 * 1000;
+const DEFAULT_LIMITS = {
+  maxAge: 90 * 24 * 60 * 60 * 1000,
+  maxEntries: 100000,
+  maxSizeInBytes: 10 * 1024 * 1024,
+};
 
 interface CacheEntry {
   key: string;
@@ -14,32 +18,21 @@ interface CacheEntry {
   originalText: string;
 }
 
-const memoryCache: TranslationCache = {};
-const memoryTimestamps: Record<string, number> = {};
+type MemoryEntry = Pick<CacheEntry, 'provider' | 'timestamp' | 'translation'>;
+const memoryCache = new Map<string, MemoryEntry>();
+let clearGeneration = 0;
 
-const openDatabase = (): Promise<IDBDatabase> => {
-  return new Promise((resolve, reject) => {
-    if (!window.indexedDB) {
-      console.warn('IndexedDB not supported. Using in-memory cache only.');
-      reject(new Error('IndexedDB not supported'));
-      return;
-    }
-
+const openDatabase = (): Promise<IDBDatabase> =>
+  new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onerror = (event) => {
-      console.error('IndexedDB error:', event);
-      reject(new Error('Could not open IndexedDB'));
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+    request.onblocked = () => {
+      request.onsuccess = () => request.result.close();
+      reject(new Error('Translation cache blocked'));
     };
-
-    request.onsuccess = (event) => {
-      const db = (event.target as IDBOpenDBRequest).result;
-      resolve(db);
-    };
-
-    request.onupgradeneeded = (event) => {
-      const db = (event.target as IDBOpenDBRequest).result;
-
+    request.onupgradeneeded = () => {
+      const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         const store = db.createObjectStore(STORE_NAME, { keyPath: 'key' });
         store.createIndex('provider', 'provider', { unique: false });
@@ -47,101 +40,116 @@ const openDatabase = (): Promise<IDBDatabase> => {
       }
     };
   });
-};
 
-export const loadCacheFromDB = async (
-  options: {
-    maxAge?: number;
-    maxEntries?: number;
-    onlyLoadProviders?: string[];
-    onlyLoadLanguages?: { source?: string[]; target?: string[] };
-  } = {},
-): Promise<void> => {
+let idlePrune: AbortController | undefined;
+type Operation = (store: IDBObjectStore) => void;
+let pending:
+  | { mode: IDBTransactionMode; operations: Operation[]; done: Promise<boolean> }
+  | undefined;
+
+// Paragraphs arrive together. Share a transaction until the database opens,
+// but never merge across a read/write boundary or a maintenance operation.
+function withStore(mode: IDBTransactionMode, operation: Operation, batch = false) {
+  // A background readwrite transaction would otherwise block the next lookup.
+  if (batch) idlePrune?.abort();
+  if (batch && pending?.mode === mode) {
+    pending.operations.push(operation);
+    return pending.done;
+  }
+
+  const operations = [operation];
+  const done = runTransaction(mode, operations);
+  pending = batch ? { mode, operations, done } : undefined;
+  return done;
+}
+
+async function runTransaction(mode: IDBTransactionMode, operations: Operation[]) {
+  let db: IDBDatabase | undefined;
   try {
-    const db = await openDatabase();
-    const transaction = db.transaction(STORE_NAME, 'readonly');
-    const store = transaction.objectStore(STORE_NAME);
+    db = await openDatabase();
+    if (pending?.operations === operations) pending = undefined;
+    const tx = db.transaction(STORE_NAME, mode);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      const store = tx.objectStore(STORE_NAME);
+      for (const operation of operations) operation(store);
+    });
+    return true;
+  } catch {
+    // Private browsing or a failed write must not discard a translated answer.
+    return false;
+  } finally {
+    if (pending?.operations === operations) pending = undefined;
+    db?.close();
+  }
+}
 
-    let request: IDBRequest;
-    if (options.onlyLoadProviders && options.onlyLoadProviders.length > 0) {
-      const providerPromises = options.onlyLoadProviders.map((provider) => {
-        return new Promise<CacheEntry[]>((resolve) => {
-          const providerIndex = store.index('provider');
-          const request = providerIndex.getAll(provider);
-
-          request.onsuccess = () => {
-            resolve(request.result);
-          };
-
-          request.onerror = () => {
-            resolve([]);
-          };
-        });
-      });
-
-      const allEntries = (await Promise.all(providerPromises)).flat();
-      processLoadedEntries(allEntries, options);
-    } else {
-      request = store.getAll();
-
-      request.onsuccess = () => {
-        const entries = request.result as CacheEntry[];
-        processLoadedEntries(entries, options);
-      };
-
-      request.onerror = (event) => {
-        console.error('Error loading cache from IndexedDB:', event);
-      };
-    }
-
-    transaction.oncomplete = () => {
-      db.close();
+// A large getAll() stalls the main thread while the browser clones every
+// translation. Keep each request small and continue in the same transaction.
+const PAGE_SIZE = 512;
+function scanEntries(
+  store: IDBObjectStore,
+  visit: (entry: CacheEntry) => void,
+  finish?: () => void,
+  signal?: AbortSignal,
+) {
+  function read(range?: IDBKeyRange) {
+    const request = store.getAll(range, PAGE_SIZE);
+    request.onsuccess = () => {
+      if (signal?.aborted) return store.transaction.abort();
+      const page = request.result as CacheEntry[];
+      page.forEach(visit);
+      if (page.length === PAGE_SIZE) read(IDBKeyRange.lowerBound(page[PAGE_SIZE - 1]!.key, true));
+      else finish?.();
     };
-  } catch (error) {
-    console.error('Failed to load cache from IndexedDB:', error);
   }
-};
+  read();
+}
 
-const processLoadedEntries = (
-  entries: CacheEntry[],
-  options: {
-    maxAge?: number;
-    maxEntries?: number;
-    onlyLoadLanguages?: { source?: string[]; target?: string[] };
-  },
-): void => {
-  let filteredEntries = entries;
+interface PreloadOptions {
+  maxAge?: number;
+  maxEntries?: number;
+  onlyLoadProviders?: string[];
+  onlyLoadLanguages?: { source?: string[]; target?: string[] };
+}
 
-  if (options.maxAge) {
-    const cutoff = Date.now() - options.maxAge;
-    filteredEntries = filteredEntries.filter((entry) => entry.timestamp >= cutoff);
+function remember({ key, timestamp, provider, translation }: CacheEntry) {
+  const current = memoryCache.get(key);
+  if (!current || current.timestamp < timestamp) {
+    memoryCache.set(key, { provider, timestamp, translation });
   }
+}
 
-  if (options.onlyLoadLanguages) {
-    if (options.onlyLoadLanguages.source && options.onlyLoadLanguages.source.length > 0) {
-      filteredEntries = filteredEntries.filter((entry) =>
-        options.onlyLoadLanguages!.source!.includes(entry.sourceLang),
-      );
+export const loadCacheFromDB = async (options: PreloadOptions = {}): Promise<void> => {
+  const generation = clearGeneration;
+  const requests: IDBRequest<CacheEntry[]>[] = [];
+  const { onlyLoadProviders: providers, onlyLoadLanguages, maxEntries, maxAge } = options;
+  const loaded = await withStore('readonly', (store) => {
+    if (providers?.length) {
+      const index = store.index('provider');
+      for (const provider of new Set(providers)) requests.push(index.getAll(provider));
+    } else {
+      requests.push(store.getAll());
     }
-
-    if (options.onlyLoadLanguages.target && options.onlyLoadLanguages.target.length > 0) {
-      filteredEntries = filteredEntries.filter((entry) =>
-        options.onlyLoadLanguages!.target!.includes(entry.targetLang),
-      );
-    }
-  }
-
-  if (options.maxEntries && filteredEntries.length > options.maxEntries) {
-    filteredEntries.sort((a, b) => b.timestamp - a.timestamp);
-    filteredEntries = filteredEntries.slice(0, options.maxEntries);
-  }
-
-  filteredEntries.forEach((entry) => {
-    memoryCache[entry.key] = entry.translation;
-    memoryTimestamps[entry.key] = entry.timestamp;
   });
+  if (!loaded || generation !== clearGeneration) return;
 
-  // console.log(`Loaded ${filteredEntries.length} translations into memory cache`);
+  const cutoff = maxAge ? Date.now() - maxAge : 0;
+  const { source, target } = onlyLoadLanguages ?? {};
+  let entries = requests
+    .flatMap((request) => request.result)
+    .filter(
+      (entry) =>
+        entry.timestamp >= cutoff &&
+        (!source?.length || source.includes(entry.sourceLang)) &&
+        (!target?.length || target.includes(entry.targetLang)),
+    );
+  if (maxEntries && entries.length > maxEntries) {
+    entries.sort((a, b) => b.timestamp - a.timestamp);
+    entries = entries.slice(0, maxEntries);
+  }
+  entries.forEach(remember);
 };
 
 export const getCacheKey = (
@@ -153,6 +161,26 @@ export const getCacheKey = (
   return `${provider}:${sourceLang}:${targetLang}:${text}`;
 };
 
+let nextPrune = 0;
+let managedCaches = 0;
+
+// The default path stays completely idle until a translation uses the DB.
+// Explicit initCache callers manage their own limits and interval instead.
+function schedulePrune() {
+  if (managedCaches || idlePrune || Date.now() < nextPrune) return;
+  nextPrune = Date.now() + PRUNE_INTERVAL;
+  const run = async () => {
+    if (managedCaches || idlePrune) return;
+    idlePrune = new AbortController();
+    await pruneCache(DEFAULT_LIMITS, idlePrune.signal);
+    // Retry on the next active batch after a cooldown, never on an idle timer.
+    if (idlePrune.signal.aborted) nextPrune = Date.now() + 30_000;
+    idlePrune = undefined;
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 5000 });
+  else setTimeout(run, 1000);
+}
+
 export const getFromCache = async (
   text: string,
   sourceLang: string,
@@ -160,43 +188,35 @@ export const getFromCache = async (
   provider: string,
 ): Promise<string | null> => {
   if (!text?.trim()) return null;
-
   const key = getCacheKey(text, sourceLang, targetLang, provider);
-
-  if (memoryCache[key]) {
-    return memoryCache[key];
+  const cached = memoryCache.get(key);
+  if (cached) {
+    if (managedCaches || Date.now() - cached.timestamp <= DEFAULT_LIMITS.maxAge)
+      return cached.translation;
+    memoryCache.delete(key);
   }
 
-  try {
-    const db = await openDatabase();
-    const transaction = db.transaction(STORE_NAME, 'readonly');
-    const store = transaction.objectStore(STORE_NAME);
-    const request = store.get(key);
-
-    return new Promise((resolve) => {
-      request.onsuccess = () => {
-        const entry = request.result as CacheEntry;
-        if (entry) {
-          memoryCache[key] = entry.translation;
-          memoryTimestamps[key] = entry.timestamp;
-          resolve(entry.translation);
-        } else {
-          resolve(null);
-        }
-      };
-
-      request.onerror = () => {
-        resolve(null);
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
-    });
-  } catch (error) {
-    console.error('Error accessing IndexedDB:', error);
-    return null;
+  const generation = clearGeneration;
+  let request: IDBRequest<CacheEntry | undefined>;
+  const loaded = await withStore(
+    'readonly',
+    (store) => {
+      request = store.get(key);
+    },
+    true,
+  );
+  if (loaded) {
+    schedulePrune();
+    const entry = request!.result;
+    if (
+      generation === clearGeneration &&
+      entry &&
+      (managedCaches || Date.now() - entry.timestamp <= DEFAULT_LIMITS.maxAge)
+    ) {
+      remember(entry);
+    }
   }
+  return memoryCache.get(key)?.translation ?? null;
 };
 
 export const storeInCache = async (
@@ -207,44 +227,17 @@ export const storeInCache = async (
   provider: string,
 ): Promise<void> => {
   if (!text?.trim() || !translation) return;
-
   const key = getCacheKey(text, sourceLang, targetLang, provider);
-  const timestamp = Date.now();
-
-  memoryCache[key] = translation;
-  memoryTimestamps[key] = timestamp;
-
-  try {
-    const db = await openDatabase();
-    const transaction = db.transaction(STORE_NAME, 'readwrite');
-    const store = transaction.objectStore(STORE_NAME);
-
-    const entry: CacheEntry = {
-      key,
-      translation,
-      timestamp,
-      provider,
-      sourceLang,
-      targetLang,
-      originalText: text,
-    };
-
-    store.put(entry);
-
-    return new Promise((resolve, reject) => {
-      transaction.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-
-      transaction.onerror = (event) => {
-        console.error('Error storing in IndexedDB:', event);
-        reject(new Error('Failed to store in IndexedDB'));
-      };
-    });
-  } catch (error) {
-    console.error('Error accessing IndexedDB:', error);
-  }
+  const value = { provider, timestamp: Date.now(), translation };
+  memoryCache.set(key, value);
+  const stored = await withStore(
+    'readwrite',
+    (store) => {
+      store.put({ key, ...value, sourceLang, targetLang, originalText: text });
+    },
+    true,
+  );
+  if (stored) schedulePrune();
 };
 
 export interface CacheFilterOptions {
@@ -253,96 +246,50 @@ export interface CacheFilterOptions {
 }
 
 export const clearCache = async (filter?: CacheFilterOptions): Promise<number> => {
-  let deletedCount = 0;
-
-  if (!filter) {
-    const count = Object.keys(memoryCache).length;
-    Object.keys(memoryCache).forEach((key) => {
-      delete memoryCache[key];
-      delete memoryTimestamps[key];
-    });
-    deletedCount = count;
-  } else {
-    const keysToDelete: string[] = [];
-
-    Object.keys(memoryCache).forEach((key) => {
-      let shouldDelete = true;
-
-      if (filter.provider) {
-        const parts = key.split(':');
-        const provider = parts[0];
-
-        if (filter.provider && provider !== filter.provider) {
-          shouldDelete = false;
-        }
-      }
-
-      if (shouldDelete && filter.maxAge && memoryTimestamps[key]) {
-        const timestamp = memoryTimestamps[key];
-        if (Date.now() - timestamp < filter.maxAge) {
-          shouldDelete = false;
-        }
-      }
-
-      if (shouldDelete) {
-        keysToDelete.push(key);
-      }
-    });
-
-    keysToDelete.forEach((key) => {
-      delete memoryCache[key];
-      delete memoryTimestamps[key];
-    });
-
-    deletedCount = keysToDelete.length;
+  const cutoff = filter?.maxAge ? Date.now() - filter.maxAge : undefined;
+  const matches = (entry: MemoryEntry) =>
+    (!filter?.provider || entry.provider === filter.provider) &&
+    (cutoff === undefined || entry.timestamp <= cutoff);
+  const removed = new Set<string>();
+  clearGeneration++;
+  for (const [key, value] of memoryCache) {
+    if (matches(value)) {
+      removed.add(key);
+      memoryCache.delete(key);
+    }
   }
 
-  try {
-    const db = await openDatabase();
-    const transaction = db.transaction(STORE_NAME, 'readwrite');
-    const store = transaction.objectStore(STORE_NAME);
-
+  const deleted: string[] = [];
+  const committed = await withStore('readwrite', (store) => {
     if (!filter) {
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        for (const key of keys.result) deleted.push(String(key));
+      };
       store.clear();
     } else {
-      const request = store.getAll();
-
-      request.onsuccess = () => {
-        const entries = request.result as CacheEntry[];
-        const filteredEntries = entries.filter((entry) => {
-          if (filter.provider && entry.provider !== filter.provider) {
-            return false;
-          }
-
-          if (filter.maxAge && Date.now() - entry.timestamp >= filter.maxAge) {
-            return true;
-          }
-
-          return true;
-        });
-
-        filteredEntries.forEach((entry) => {
+      scanEntries(store, (entry) => {
+        if (matches(entry)) {
+          deleted.push(entry.key);
           store.delete(entry.key);
-        });
-      };
+        }
+      });
     }
-
-    return new Promise((resolve) => {
-      transaction.oncomplete = () => {
-        db.close();
-        resolve(deletedCount);
-      };
-
-      transaction.onerror = () => {
-        db.close();
-        resolve(deletedCount);
-      };
-    });
-  } catch (error) {
-    console.error('Error clearing IndexedDB cache:', error);
-    return deletedCount;
-  }
+  });
+  if (committed) for (const key of deleted) removed.add(key);
+  return removed.size;
 };
+
+// Measure the UTF-8 payload. IndexedDB's internal page/index overhead varies by engine.
+const encoder = new TextEncoder();
+let scratch: Uint8Array | undefined;
+function utf8Bytes(text: string) {
+  // Reuse the buffer for ordinary paragraphs without truncating long ones.
+  scratch ??= new Uint8Array(4096);
+  const { read, written } = encoder.encodeInto(text, scratch);
+  return read === text.length ? written : written + encoder.encode(text.slice(read)).length;
+}
+const entryBytes = (entry: CacheEntry) => utf8Bytes(JSON.stringify(entry));
 
 export const getCacheStats = async (
   includeDB: boolean = false,
@@ -354,187 +301,115 @@ export const getCacheStats = async (
   totalEntries?: number;
   totalSizeInBytes?: number;
 }> => {
-  const memoryCacheEntries = Object.keys(memoryCache).length;
-
   let memoryCacheSizeInBytes = 0;
-  for (const key in memoryCache) {
-    memoryCacheSizeInBytes += key.length;
-
-    const value = memoryCache[key] || '';
-    memoryCacheSizeInBytes += value.length;
+  for (const [key, value] of memoryCache) {
+    memoryCacheSizeInBytes += utf8Bytes(key) + utf8Bytes(value.translation);
   }
+  const memory = { memoryCacheEntries: memoryCache.size, memoryCacheSizeInBytes };
+  if (!includeDB) return memory;
 
-  if (!includeDB) {
-    return { memoryCacheEntries, memoryCacheSizeInBytes };
-  }
-
-  try {
-    const db = await openDatabase();
-    const transaction = db.transaction(STORE_NAME, 'readonly');
-    const store = transaction.objectStore(STORE_NAME);
-    const countRequest = store.count();
-
-    return new Promise((resolve) => {
-      countRequest.onsuccess = () => {
-        const dbCacheEntries = countRequest.result;
-
-        const getAllRequest = store.getAll();
-
-        getAllRequest.onsuccess = () => {
-          const entries = getAllRequest.result as CacheEntry[];
-
-          let dbCacheSizeInBytes = 0;
-          entries.forEach((entry) => {
-            const entryString = JSON.stringify(entry);
-            dbCacheSizeInBytes += entryString.length;
-          });
-
-          const totalEntries =
-            memoryCacheEntries + dbCacheEntries - Math.min(memoryCacheEntries, dbCacheEntries);
-
-          const totalSizeInBytes = memoryCacheSizeInBytes + dbCacheSizeInBytes;
-
-          resolve({
-            memoryCacheEntries,
-            memoryCacheSizeInBytes,
-            dbCacheEntries,
-            dbCacheSizeInBytes,
-            totalEntries,
-            totalSizeInBytes,
-          });
-        };
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
-
-      transaction.onerror = () => {
-        db.close();
-        resolve({
-          memoryCacheEntries,
-          memoryCacheSizeInBytes,
-        });
-      };
+  const keys = new Set(memoryCache.keys());
+  let dbCacheEntries = 0;
+  let dbCacheSizeInBytes = 0;
+  const loaded = await withStore('readonly', (store) => {
+    scanEntries(store, (entry) => {
+      dbCacheEntries++;
+      dbCacheSizeInBytes += entryBytes(entry);
+      keys.add(entry.key);
     });
-  } catch (error) {
-    console.error('Error getting IndexedDB stats:', error);
-    return { memoryCacheEntries, memoryCacheSizeInBytes };
-  }
+  });
+  if (!loaded) return memory;
+  return {
+    ...memory,
+    dbCacheEntries,
+    dbCacheSizeInBytes,
+    totalEntries: keys.size,
+    totalSizeInBytes: memoryCacheSizeInBytes + dbCacheSizeInBytes,
+  };
 };
 
+interface PruneLimits {
+  maxAge?: number;
+  maxEntries?: number;
+  maxSizeInBytes?: number;
+}
+
+type Eviction = Pick<CacheEntry, 'key' | 'timestamp'>;
+
+// Queue the next page from a request callback so a large eviction yields to
+// input without losing the transaction's snapshot.
+function deleteEntries(store: IDBObjectStore, entries: Eviction[], signal?: AbortSignal) {
+  let index = 0;
+  function removePage() {
+    if (signal?.aborted) return store.transaction.abort();
+    const end = Math.min(index + PAGE_SIZE, entries.length);
+    while (index < end) {
+      const request = store.delete(entries[index++]!.key);
+      if (index === end && index < entries.length) request.onsuccess = removePage;
+    }
+  }
+  removePage();
+}
+
 export const pruneCache = async (
-  options: { maxAge?: number; maxEntries?: number; maxSizeInBytes?: number; dryRun?: boolean } = {},
+  options: PruneLimits & { dryRun?: boolean } = {},
+  signal?: AbortSignal,
 ): Promise<number> => {
   const { maxAge, maxEntries, maxSizeInBytes, dryRun = false } = options;
+  if (signal?.aborted || (!maxAge && !maxEntries && !maxSizeInBytes)) return 0;
 
-  if (!maxAge && !maxEntries && !maxSizeInBytes) {
-    return 0;
-  }
+  const cutoff = maxAge ? Date.now() - maxAge : 0;
+  const removed: Eviction[] = [];
+  const remaining: (Eviction & { bytes: number })[] = [];
+  let total = 0;
+  const inspect = (entry: CacheEntry) => {
+    const { key, timestamp } = entry;
+    if (timestamp < cutoff) {
+      removed.push({ key, timestamp });
+    } else if (maxEntries || maxSizeInBytes) {
+      const bytes = maxSizeInBytes ? entryBytes(entry) : 0;
+      total += bytes;
+      remaining.push({ key, timestamp, bytes });
+    }
+  };
 
-  try {
-    const db = await openDatabase();
-    const transaction = db.transaction(STORE_NAME, dryRun ? 'readonly' : 'readwrite');
-    const store = transaction.objectStore(STORE_NAME);
-    const getAllRequest = store.getAll();
-
-    return new Promise((resolve) => {
-      getAllRequest.onsuccess = () => {
-        const entries = getAllRequest.result as CacheEntry[];
-        const entriesToPrune: CacheEntry[] = [];
-
-        if (maxAge) {
-          const cutoffTime = Date.now() - maxAge;
-          const agedEntries = entries.filter((entry) => entry.timestamp < cutoffTime);
-          entriesToPrune.push(...agedEntries);
-        }
-
-        if (maxEntries && entries.length > maxEntries) {
-          const sortedEntries = [...entries].sort((a, b) => a.timestamp - b.timestamp);
-          const excessEntries = sortedEntries.slice(0, entries.length - maxEntries);
-
-          const prunedKeys = new Set(entriesToPrune.map((e) => e.key));
-          excessEntries.forEach((entry) => {
-            if (!prunedKeys.has(entry.key)) {
-              entriesToPrune.push(entry);
-            }
-          });
-        }
-
-        if (maxSizeInBytes) {
-          let currentSize = 0;
-          entries.forEach((entry) => {
-            const entryString = JSON.stringify(entry);
-            currentSize += entryString.length;
-          });
-
-          if (currentSize > maxSizeInBytes) {
-            const remainingEntries = entries
-              .filter((entry) => !entriesToPrune.some((e) => e.key === entry.key))
-              .sort((a, b) => a.timestamp - b.timestamp);
-
-            let sizeToRemove = currentSize - maxSizeInBytes;
-            const prunedKeys = new Set(entriesToPrune.map((e) => e.key));
-
-            for (const entry of remainingEntries) {
-              if (sizeToRemove <= 0) break;
-
-              if (!prunedKeys.has(entry.key)) {
-                const entryString = JSON.stringify(entry);
-                const entrySize = entryString.length * 2;
-
-                entriesToPrune.push(entry);
-                prunedKeys.add(entry.key);
-                sizeToRemove -= entrySize;
-              }
-            }
+  const overLimit = (count: number) =>
+    count > (maxEntries || Infinity) || total > (maxSizeInBytes || Infinity);
+  const committed = await withStore(dryRun ? 'readonly' : 'readwrite', (store) => {
+    scanEntries(
+      store,
+      inspect,
+      () => {
+        if (overLimit(remaining.length)) {
+          remaining.sort((a, b) => a.timestamp - b.timestamp);
+          for (const [index, item] of remaining.entries()) {
+            if (!overLimit(remaining.length - index)) break;
+            removed.push(item);
+            total -= item.bytes;
           }
         }
-
-        const pruneCount = entriesToPrune.length;
-
-        if (!dryRun && pruneCount > 0) {
-          entriesToPrune.forEach((entry) => {
-            store.delete(entry.key);
-
-            delete memoryCache[entry.key];
-            delete memoryTimestamps[entry.key];
-          });
-        }
-
-        resolve(pruneCount);
-      };
-
-      getAllRequest.onerror = () => {
-        resolve(0);
-      };
-
-      transaction.oncomplete = () => {
-        db.close();
-      };
-    });
-  } catch (error) {
-    console.error('Error pruning cache:', error);
-    return 0;
+        if (!dryRun) deleteEntries(store, removed, signal);
+      },
+      signal,
+    );
+  });
+  if (!committed) return 0;
+  if (!dryRun) {
+    for (const entry of removed) {
+      const cached = memoryCache.get(entry.key);
+      if (cached && cached.timestamp <= entry.timestamp) memoryCache.delete(entry.key);
+    }
   }
+  return removed.length;
 };
 
 export const initCache = async (
   options: {
     preload?: boolean;
-    preloadOptions?: {
-      maxAge?: number;
-      maxEntries?: number;
-      onlyLoadProviders?: string[];
-      onlyLoadLanguages?: { source?: string[]; target?: string[] };
-    };
+    preloadOptions?: PreloadOptions;
     autoPrune?: boolean;
     pruneInterval?: number;
-    pruneOptions?: {
-      maxAge?: number;
-      maxEntries?: number;
-      maxSizeInBytes?: number;
-    };
+    pruneOptions?: PruneLimits;
   } = {},
 ): Promise<() => void> => {
   const {
@@ -544,45 +419,25 @@ export const initCache = async (
       maxEntries: 10000,
     },
     autoPrune = true,
-    pruneInterval = 60 * 60 * 1000,
-    pruneOptions = {
-      maxAge: 90 * 24 * 60 * 60 * 1000,
-      maxEntries: 100000,
-      maxSizeInBytes: 10 * 1024 * 1024,
-    },
+    pruneInterval = PRUNE_INTERVAL,
+    pruneOptions = DEFAULT_LIMITS,
   } = options;
 
-  if (preload) {
-    await loadCacheFromDB(preloadOptions);
-  }
+  idlePrune?.abort();
+  managedCaches++;
+  if (preload) await loadCacheFromDB(preloadOptions);
 
-  let intervalId: number | null = null;
-
+  let intervalId: number | undefined;
   if (autoPrune) {
     await pruneCache(pruneOptions);
-
-    intervalId = window.setInterval(async () => {
-      await pruneCache(pruneOptions);
-    }, pruneInterval);
+    intervalId = window.setInterval(() => void pruneCache(pruneOptions), pruneInterval);
   }
 
+  let disposed = false;
   return () => {
-    if (intervalId !== null) {
-      clearInterval(intervalId);
-    }
+    if (disposed) return;
+    disposed = true;
+    managedCaches--;
+    if (intervalId !== undefined) window.clearInterval(intervalId);
   };
 };
-
-let cleanupFunction: (() => void) | null = null;
-
-if (typeof window !== 'undefined') {
-  initCache().then((cleanup) => {
-    cleanupFunction = cleanup;
-  });
-
-  window.addEventListener('beforeunload', () => {
-    if (cleanupFunction) {
-      cleanupFunction();
-    }
-  });
-}

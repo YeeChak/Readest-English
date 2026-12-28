@@ -424,6 +424,28 @@ describe('Paginator multi-view architecture (browser)', () => {
       expect(contents.find((c) => c.index === firstLinear)).toBeDefined();
     });
 
+    it('measures each loaded section at most once per page key, even across a chapter', async () => {
+      const first = book.sections!.findIndex((s) => s.linear !== 'no');
+      await setupAt(first);
+      await waitForViews(paginator, 2);
+      const sections = paginator.getContents();
+      expect(sections.length).toBeGreaterThan(1);
+      const reads = sections.map(({ doc }) =>
+        vi.spyOn(doc.defaultView!.frameElement!.parentElement!, 'getBoundingClientRect'),
+      );
+      try {
+        for (const delta of [0, 1, -1, 100000]) {
+          for (const read of reads) read.mockClear();
+          const key = paginator.getPageTurnKey?.(delta);
+          if (delta === 0) expect(key).toBe(`${first}:0`);
+          if (delta < 0 || delta === 100000) expect(key).toBeNull();
+          for (const read of reads) expect(read.mock.calls.length).toBeLessThanOrEqual(1);
+        }
+      } finally {
+        for (const read of reads) read.mockRestore();
+      }
+    });
+
     it('should have a valid document in getContents entries', async () => {
       const firstLinear = book.sections!.findIndex((s) => s.linear !== 'no');
       await setupAt(firstLinear);

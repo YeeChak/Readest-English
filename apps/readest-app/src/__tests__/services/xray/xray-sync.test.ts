@@ -295,6 +295,67 @@ describe('syncXRay', () => {
     expect(await namesIn(a)).toEqual(['Boris']);
   });
 
+  it('does not turn an unreadable newer batch into a Clear on every device', async () => {
+    const first = cloud();
+    const other = { ...cloud(), id: 'other' };
+    const app = on(await device());
+    await save(app, 100, 'Anna');
+    const key = '2000-0-200-0-1c4aee1.json';
+    first.files.set(key, new TextEncoder().encode('{}').buffer);
+    expect(await syncXRay(app, BOOK, [first, other])).toBe(false);
+    expect(await namesIn(app)).toEqual(['Anna']);
+    expect(other.files.size).toBe(0);
+
+    // Only an actual Clear is authoritative while the later batch is broken.
+    first.files.set('1000.json', new TextEncoder().encode('{}').buffer);
+    expect(await syncXRay(app, BOOK, [first, other])).toBe(true);
+    expect(await getXRayGeneration(app, BOOK)).toBe(1000);
+    expect(await namesIn(app)).toEqual([]);
+    expect([...other.files.keys()]).toEqual(['1000.json']);
+  });
+
+  it('does not re-export a misfiled batch and can recover it from another destination', async () => {
+    const first = cloud();
+    const source = on(await device());
+    await save(source, 100, 'Anna');
+    await save(source, 200, 'Boris');
+    await syncXRay(source, BOOK, [first]);
+    const backup = cloud();
+    for (const [file, body] of first.files) backup.files.set(file, body);
+    const [head, tail] = [...first.files.keys()].sort();
+    first.files.set(head!, first.files.get(tail!)!);
+
+    const receiving = on(await device());
+    expect(await syncXRay(receiving, BOOK, [first])).toBe(false);
+    expect(await namesIn(receiving)).toEqual([]);
+    expect(first.files.size).toBe(2);
+    const other = { ...backup, id: 'other' };
+    expect(await syncXRay(receiving, BOOK, [first, other])).toBe(true);
+    expect(backup.reads).toEqual([head]);
+    expect(await namesIn(receiving)).toEqual(['Anna', 'Boris']);
+  });
+
+  it('does not replace local batches or copy them onward after a cancelled read', async () => {
+    const first = cloud();
+    const source = on(await device());
+    await save(source, 100, 'Anna');
+    await save(source, 200, 'Boris');
+    await syncXRay(source, BOOK, [first]);
+    const controller = new AbortController();
+    const read = first.read;
+    first.read = async (...args) => {
+      controller.abort();
+      return read(...args);
+    };
+    const receiving = on(await device());
+    await save(receiving, 100, 'Kazan');
+    const second = { ...cloud(), id: 'other' };
+    expect(await syncXRay(receiving, BOOK, [first, second], controller.signal)).toBe(false);
+    expect(first.reads).toHaveLength(1);
+    expect(await namesIn(receiving)).toEqual(['Kazan']);
+    expect(second.files.size).toBe(0);
+  });
+
   it('leaves the X-Ray as it is when a batch it needs cannot be read', async () => {
     const dest = cloud();
     const a = on(await device());
@@ -576,6 +637,28 @@ describe('the X-Ray of an open book', () => {
       await emit('book-xray-purged', HASH);
       await vi.waitFor(async () => expect(await rows(app)).toBe(0));
     });
+  });
+
+  it('stops a started upload when the module is switched off then back on', async () => {
+    const dest = cloud();
+    const write = dest.write;
+    dest.write = async (...args) => {
+      setFeatureEnabled('xray', false);
+      setFeatureEnabled('xray', true);
+      await write(...args);
+    };
+    h.destinations = [dest];
+    const app = on(await device());
+    const hash = BOOK.split('-')[0]!;
+    for (const position of [100, 200]) {
+      await saveXRayBatch(app, hash, { position, endCfi: page(1), data: data('Anna') });
+    }
+    await syncBookXRay(BOOK);
+    expect(dest.files.size).toBe(1);
+
+    dest.write = write;
+    await syncBookXRay(BOOK);
+    expect(dest.files.size).toBe(2);
   });
 
   it('asks no sync destination while X-Ray is off', async () => {

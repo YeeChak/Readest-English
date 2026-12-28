@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, test, expect } from 'vitest';
 import { walkTextNodes } from '@/utils/walk';
 
@@ -18,6 +18,51 @@ function el(tag: string, ...children: (HTMLElement | string)[]): HTMLElement {
 }
 
 describe('walkTextNodes', () => {
+  test('treats adjacent XHTML spans as one paragraph and skips non-prose nodes', () => {
+    const doc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><style>span{color:red}</style>' +
+        '<p><span>One </span><span>sentence.</span></p><script type="application/json">{}</script>' +
+        '<pre>Skip</pre><p><![CDATA[Two.]]></p></body></html>',
+      'application/xhtml+xml',
+    );
+    const result = walkTextNodes(doc.body, ['pre']);
+    expect(result).toEqual([...doc.querySelectorAll('p')]);
+    expect(result[0]?.textContent).toBe('One sentence.');
+  });
+
+  test('visits each shadow tree once when hosts have light children', () => {
+    const host = el('div', el('b', 'Light'));
+    const nested = el('div', el('b'));
+    const p = el('p', 'Chapter');
+    host.attachShadow({ mode: 'open' }).append(nested);
+    nested.attachShadow({ mode: 'open' }).append(p);
+    expect(walkTextNodes(el('div', host)).map((node) => node.textContent)).toEqual([
+      'Chapter',
+      'Light',
+    ]);
+  });
+
+  test('continues to accessible frames and later text after a blocked frame', () => {
+    const blocked = el('iframe');
+    Object.defineProperty(blocked, 'contentDocument', { value: null });
+    Object.defineProperty(blocked, 'contentWindow', {
+      value: {
+        get document() {
+          throw new DOMException('Blocked', 'SecurityError');
+        },
+      },
+    });
+    const frame = el('iframe');
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.append(el('p', 'In frame'));
+    Object.defineProperty(frame, 'contentDocument', { value: doc });
+    const after = el('p', 'After');
+    expect(walkTextNodes(el('div', blocked, frame, after))).toEqual([
+      doc.body.firstElementChild,
+      after,
+    ]);
+  });
+
   test('collects leaf elements with text', () => {
     const root = el('div', el('p', 'Hello'), el('p', 'World'));
     const result = walkTextNodes(root);

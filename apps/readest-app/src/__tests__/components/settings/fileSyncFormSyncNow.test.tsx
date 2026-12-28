@@ -86,6 +86,46 @@ afterEach(() => {
 });
 
 describe('FileSyncForm — Sync now health reporting', () => {
+  test('shows a recent failure above the previous sync time without exposing provider errors', () => {
+    useFileSyncStore.getState().setLastError('gdrive', 'private provider details');
+    render(
+      <FileSyncForm
+        kind='gdrive'
+        stored={{ ...stored, lastSyncedAt: Date.now() }}
+        persist={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText('Sync failed')).not.toBeNull();
+    expect(screen.queryByText('Last synced {{time}}')).not.toBeNull();
+    expect(screen.queryByText('Synced {{time}}')).toBeNull();
+    expect(screen.queryByText('private provider details')).toBeNull();
+  });
+
+  test('a retry shows its progress instead of the earlier failure', () => {
+    const sync = useFileSyncStore.getState();
+    sync.setLastError('webdav', 'offline');
+    sync.beginSync('webdav', 'Checking books');
+    renderForm();
+    expect(screen.queryByText('Checking books')).not.toBeNull();
+    expect(screen.queryByText('Sync failed')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Sync now' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  test('a different provider failing does not hide a successful sync', () => {
+    useFileSyncStore.getState().setLastError('gdrive', 'offline');
+    render(
+      <FileSyncForm
+        kind='webdav'
+        stored={{ ...stored, lastSyncedAt: Date.now() }}
+        persist={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText('Synced {{time}}')).not.toBeNull();
+    expect(screen.queryByText('Sync failed')).toBeNull();
+  });
+
   test('passes the selected direction and reports entity failure without stamping success', async () => {
     syncEntities.mockRejectedValueOnce(new Error('Local-first sync failed.'));
     const persist = vi.fn(async () => {});
@@ -114,6 +154,7 @@ describe('FileSyncForm — Sync now health reporting', () => {
       expect(useFileSyncStore.getState().lastErrorByKind.webdav).toBeNull();
     });
     expect(syncLibrary).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sync failed')).toBeNull();
     // Mutex released.
     expect(useFileSyncStore.getState().byKind.webdav?.isSyncing ?? false).toBe(false);
   });

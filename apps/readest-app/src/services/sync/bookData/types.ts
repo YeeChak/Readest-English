@@ -11,6 +11,8 @@ export type BookDataBody = ArrayBuffer | { localPath: string };
 export interface BookDataDestination {
   /** 'readest' or the file-sync backend kind, for logs. */
   readonly id: string;
+  /** A connection may be disabled or replaced while an operation is awaiting I/O. */
+  isCurrent?(): boolean;
   /**
    * File names in the book's kind folder; empty for a missing folder, throws on
    * other errors. Null when this destination does not hold the book itself, so

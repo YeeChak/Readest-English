@@ -12,6 +12,7 @@ import {
   normalizeCustomHeaders,
   serializeCustomHeaders,
 } from '@/utils/customHeaders';
+import { withCatalogRequest } from '@/services/opds/requestSignal';
 import { tlsFetch } from '@/utils/tls';
 
 const OPDS_PROXY_URL = `${getAPIBaseUrl()}/opds/proxy`;
@@ -270,7 +271,9 @@ export const probeAuth = async (
   useProxy = false,
   customHeaders: CustomHeaders = {},
   allowSelfSignedCert = false,
+  signal?: AbortSignal,
 ): Promise<string | null> => {
+  signal?.throwIfAborted();
   const {
     url: cleanUrl,
     username: urlUsername,
@@ -296,7 +299,15 @@ export const probeAuth = async (
 
   // Probe with HEAD request
   const fetch = isTauriAppPlatform() ? tauriFetch : window.fetch;
-  const res = await tlsFetch(fetch, fetchURL, { method: 'HEAD', headers }, allowSelfSignedCert);
+  const res = await withCatalogRequest(signal, (requestSignal) =>
+    tlsFetch(
+      fetch,
+      fetchURL,
+      { method: 'HEAD', headers, ...(requestSignal ? { signal: requestSignal } : {}) },
+      allowSelfSignedCert,
+    ),
+  );
+  void res.body?.cancel().catch(() => {});
 
   // Check if authentication is required
   if (res.status === 401 || res.status === 403) {
@@ -429,6 +440,8 @@ export const fetchWithAuth = async (
   // surface the WWW-Authenticate challenge and let the retry below negotiate
   // the scheme the server actually wants.
   if (res.status === 400 && preemptiveAuth) {
+    void res.body?.cancel().catch(() => {});
+    init.signal?.throwIfAborted();
     res = await tlsFetch(fetch, fetchURL, { ...init, headers: baseHeaders }, allowSelfSignedCert);
   }
 
@@ -454,6 +467,8 @@ export const fetchWithAuth = async (
       // Skip the retry when it would just repeat the preemptive Basic header
       // we already sent (the credentials are simply wrong in that case).
       if (authHeader && authHeader !== preemptiveAuth) {
+        void res.body?.cancel().catch(() => {});
+        init.signal?.throwIfAborted();
         res = await tlsFetch(
           fetch,
           fetchURL,

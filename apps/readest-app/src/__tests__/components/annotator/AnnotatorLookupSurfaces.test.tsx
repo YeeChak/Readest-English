@@ -1882,3 +1882,83 @@ describe('the toolbar while a finger moves the selection', () => {
     expect(h.handleSelectionHandleDrag.mock.calls).toEqual(calls);
   });
 });
+
+test.each([
+  'Translate',
+  'Speak',
+])('keeps %s usable when a selected column leaves the pane and returns', async (action) => {
+  h.viewSettings.annotationToolbarItems = ['translate', 'tts'];
+  const speak = vi.fn<(event: CustomEvent<{ range: Range; oneTime: boolean }>) => void>();
+  const cell =
+    document.querySelector<HTMLElement>('#gridcell-book-1') ?? document.createElement('div');
+  cell.id = 'gridcell-book-1';
+  document.body.append(cell);
+  let width = 1180;
+  const text = 'selected text';
+  cell.textContent = text;
+  const range = document.createRange();
+  range.selectNodeContents(cell);
+  let lines = [new DOMRect(785, 160, 180, 28)];
+  cell.getBoundingClientRect = () => new DOMRect(0, 0, width, 820);
+  Object.defineProperty(range, 'getClientRects', {
+    configurable: true,
+    value: () => lines,
+  });
+  const resize = () => {
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+  };
+  h.realPopupGeometry = true;
+  eventDispatcher.on('tts-speak', speak);
+  try {
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await act(async () => {
+      h.setSelection?.(() => ({
+        key: 'book-1',
+        text,
+        range,
+        index: 0,
+        page: 1,
+        cfi: 'epubcfi(/6/2!/4/2)',
+      }));
+    });
+    expect(screen.getByTestId('annotation-toolbar')).toBeTruthy();
+    width = 600;
+    resize();
+    expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+
+    // A cross-page selection can still have a visible middle or a clipped line.
+    lines = [new DOMRect(-300, 100, 100, 20), new DOMRect(580, 160, 180, 28), ...lines];
+    resize();
+    expect(screen.getByTestId('annotation-toolbar')).toBeTruthy();
+    lines = [lines[0]!, lines[2]!];
+    resize();
+    expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+    width = 1180;
+    resize();
+    expect(speak).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+    if (action === 'Translate') {
+      const popup = screen.getByTestId('translator-surface');
+      width = 600;
+      resize();
+      expect(screen.getByTestId('translator-surface')).toBe(popup);
+      expect(popup.dataset['text']).toBe('selected text');
+      expect(speak).not.toHaveBeenCalled();
+    } else {
+      resize();
+      expect(speak).toHaveBeenCalledOnce();
+      const spoken = speak.mock.calls[0]![0].detail;
+      expect(spoken.oneTime).toBe(true);
+      expect(spoken.range).not.toBe(range);
+      expect(spoken.range.toString()).toBe(text);
+      expect(h.deselect).toHaveBeenCalled();
+    }
+  } finally {
+    eventDispatcher.off('tts-speak', speak);
+    h.realPopupGeometry = false;
+    cell.remove();
+  }
+});

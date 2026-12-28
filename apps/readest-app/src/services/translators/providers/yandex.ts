@@ -3,6 +3,13 @@ import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { isTauriAppPlatform } from '@/services/environment';
 import { normalizeToShortLang } from '@/utils/lang';
 import { TranslationProvider } from '../types';
+import { waitForRetry } from '@/utils/concurrency';
+import {
+  createRequestLimiter,
+  translateChunks,
+  waitForSession,
+  withRequestSignal,
+} from './transport';
 import { splitTextIntoSentenceChunks } from '../utils';
 import { YANDEX_REQUEST_HEADERS, YANDEX_SESSION_URL, YANDEX_TRANSLATE_URL } from './yandexShared';
 import { initSimpleCC, runSimpleCC } from '@/utils/simplecc';
@@ -41,58 +48,11 @@ interface YandexSession {
   expiresAt: number;
 }
 
-interface RequestWaiter {
-  start: () => void;
-  abort: () => void;
-}
-
 let cachedSession: YandexSession | null = null;
 // Concurrent translate() calls must not race to create several sessions,
 // so the in-flight creation is shared between callers.
 let sessionPromise: Promise<string> | null = null;
-let activeRequests = 0;
-const requestQueue: RequestWaiter[] = [];
-
-function releaseRequestSlot() {
-  const waiter = requestQueue.shift();
-  if (waiter) {
-    // Transfer the occupied slot directly. Keeping activeRequests unchanged
-    // makes the handoff atomic with respect to fresh callers.
-    waiter.start();
-  } else {
-    activeRequests--;
-  }
-}
-
-async function withRequestLimit<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  signal?.throwIfAborted();
-  if (activeRequests < MAX_CONCURRENT_REQUESTS) {
-    activeRequests++;
-  } else {
-    await new Promise<void>((resolve, reject) => {
-      const waiter: RequestWaiter = {
-        start: () => {
-          signal?.removeEventListener('abort', waiter.abort);
-          resolve();
-        },
-        abort: () => {
-          const index = requestQueue.indexOf(waiter);
-          if (index >= 0) requestQueue.splice(index, 1);
-          reject(signal?.reason);
-        },
-      };
-      requestQueue.push(waiter);
-      signal?.addEventListener('abort', waiter.abort, { once: true });
-    });
-  }
-
-  try {
-    signal?.throwIfAborted();
-    return await task();
-  } finally {
-    releaseRequestSlot();
-  }
-}
+const withRequestLimit = createRequestLimiter(() => MAX_CONCURRENT_REQUESTS);
 
 const getRequestTarget = (endpoint: 'session' | 'translate', _token?: string | null) => {
   if (isTauriAppPlatform()) {
@@ -116,30 +76,6 @@ const getRequestTarget = (endpoint: 'session' | 'translate', _token?: string | n
 const withParams = (base: string, params: URLSearchParams) =>
   `${base}${base.includes('?') ? '&' : '?'}${params}`;
 
-async function withRequestSignal<T>(
-  direct: boolean,
-  signal: AbortSignal | undefined,
-  request: (signal?: AbortSignal) => Promise<T>,
-): Promise<T> {
-  if (!direct) return request(signal);
-  signal?.throwIfAborted();
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal?.reason);
-  signal?.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(
-    () => controller.abort(new DOMException('Translation request timed out', 'TimeoutError')),
-    TRANSPORT_TIMEOUT_MS,
-  );
-  try {
-    // Keep cancellation active through body consumption, then detach it so
-    // later timeouts/caller aborts cannot reach completed native resources.
-    return await request(controller.signal);
-  } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener('abort', abort);
-  }
-}
-
 const retryAfterMs = (response: Response) => {
   const header = response.headers.get('Retry-After');
   const seconds = header ? Number(header) : Number.NaN;
@@ -152,20 +88,6 @@ const retryAfterMs = (response: Response) => {
     ? Math.min(delayMs, MAX_RETRY_AFTER_MS)
     : DEFAULT_RETRY_AFTER_MS;
 };
-
-const wait = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    signal?.throwIfAborted();
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', abort, { once: true });
-  });
 
 // yu — random Yandex UID, yum — Metrika timestamp in microseconds
 const genYandexUID = () => BigInt(Math.floor(Math.random() * 1e19)).toString();
@@ -180,18 +102,23 @@ const baseParams = () => ({
 async function createSession(token?: string | null): Promise<string> {
   const { fetchImpl, url, headers, direct } = getRequestTarget('session', token);
   const params = new URLSearchParams(baseParams());
-  const data = await withRequestSignal(direct, undefined, async (signal) => {
-    const response = await withRequestLimit(
-      () => fetchImpl(withParams(url, params), { method: 'POST', headers, signal }),
-      signal,
-    );
-    if (!response.ok) {
-      // Drain the native response before releasing its cancellation deadline.
-      await response.text().catch(() => {});
-      throw new Error(`yandex session request failed with status ${response.status}`);
-    }
-    return response.json();
-  });
+  const data = await withRequestSignal(
+    direct,
+    undefined,
+    async (signal) => {
+      const response = await withRequestLimit(
+        () => fetchImpl(withParams(url, params), { method: 'POST', headers, signal }),
+        signal,
+      );
+      if (!response.ok) {
+        // Drain the native response before releasing its cancellation deadline.
+        await response.text().catch(() => {});
+        throw new Error(`yandex session request failed with status ${response.status}`);
+      }
+      return response.json();
+    },
+    TRANSPORT_TIMEOUT_MS,
+  );
   const session = data?.session;
   if (
     typeof session?.id !== 'string' ||
@@ -218,15 +145,7 @@ async function getSession(token?: string | null, signal?: AbortSignal): Promise<
   sessionPromise ??= createSession(token).finally(() => {
     sessionPromise = null;
   });
-  if (!signal) return sessionPromise;
-
-  return new Promise<string>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    sessionPromise!.then(resolve, reject).finally(() => {
-      signal.removeEventListener('abort', abort);
-    });
-  });
+  return waitForSession(sessionPromise, signal);
 }
 
 async function translateChunk(
@@ -257,24 +176,30 @@ async function translateChunk(
   ]);
 
   const { fetchImpl, url, headers, direct } = getRequestTarget('translate', token);
-  const { response, data } = await withRequestSignal(direct, signal, async (transportSignal) => {
-    const response = await withRequestLimit(
-      () =>
-        fetchImpl(withParams(url, params), {
-          method: 'POST',
-          headers,
-          body: body.toString(),
-          signal: transportSignal,
-        }),
-      transportSignal,
-    );
-    const data = await response.json().catch(() => null);
-    return { response, data };
-  });
+  const { response, data } = await withRequestSignal(
+    direct,
+    signal,
+    async (transportSignal) => {
+      const response = await withRequestLimit(
+        () =>
+          fetchImpl(withParams(url, params), {
+            method: 'POST',
+            headers,
+            body: body.toString(),
+            signal: transportSignal,
+          }),
+        transportSignal,
+      );
+      const data = await response.json().catch(() => null);
+      return { response, data };
+    },
+    TRANSPORT_TIMEOUT_MS,
+  );
+  signal?.throwIfAborted();
   if (response.status === 429 && rateLimitRetries > 0) {
     // The request slot and transport deadline are already released here, so waiting
     // neither blocks other chunks nor counts against the request timeout.
-    await wait(retryAfterMs(response), signal);
+    await waitForRetry(retryAfterMs(response), signal);
     return translateChunk(
       text,
       sourceLang,
@@ -318,6 +243,7 @@ export const yandexProvider: TranslationProvider = {
     _useCache?: boolean,
     signal?: AbortSignal,
   ): Promise<string[]> => {
+    signal?.throwIfAborted();
     if (!texts.length) return [];
 
     const normalizeLang = (lang: string) => {
@@ -338,31 +264,9 @@ export const yandexProvider: TranslationProvider = {
       );
     }
 
-    const results = new Array<string>(texts.length);
-    const jobs = chunkedTexts.flatMap((chunks, textIndex) =>
-      chunks.map((chunk, chunkIndex) => ({ chunk, chunkIndex, textIndex })),
+    const results = await translateChunks(chunkedTexts, MAX_CONCURRENT_REQUESTS, (chunk) =>
+      translateChunk(chunk, source_lang, target_lang, token, signal),
     );
-    const translatedChunks = chunkedTexts.map((chunks) => new Array<string>(chunks.length));
-    let nextJob = 0;
-    const worker = async () => {
-      while (nextJob < jobs.length) {
-        signal?.throwIfAborted();
-        const job = jobs[nextJob++]!;
-        translatedChunks[job.textIndex]![job.chunkIndex] = await translateChunk(
-          job.chunk,
-          source_lang,
-          target_lang,
-          token,
-          signal,
-        );
-      }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(MAX_CONCURRENT_REQUESTS, jobs.length) }, () => worker()),
-    );
-    translatedChunks.forEach((chunks, index) => {
-      results[index] = chunks.join('');
-    });
 
     // Yandex only speaks `zh`, and it is Simplified: `normalizeLang` above
     // collapses every zh variant onto it, so a zh-TW/zh-HK/zh-MO reader was

@@ -227,6 +227,8 @@ export interface AppService {
   exportBook(book: Book): Promise<boolean>;
   isBookAvailable(book: Book): Promise<boolean>;
   getBookFileSize(book: Book): Promise<number | null>;
+  /** A missing file returns null. A failed read must not look like a new local edit. */
+  loadStoredBookConfig(book: Book, settings: SystemSettings): Promise<BookConfig | null>;
   loadBookConfig(book: Book, settings: SystemSettings): Promise<BookConfig>;
   fetchBookDetails(book: Book): Promise<BookMetadata>;
   saveBookConfig(book: Book, config: BookConfig, settings?: SystemSettings): Promise<void>;

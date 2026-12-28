@@ -25,7 +25,7 @@ const CLIENT_ID = 'cid.apps.googleusercontent.com';
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
 describe('buildGoogleDriveProvider', () => {

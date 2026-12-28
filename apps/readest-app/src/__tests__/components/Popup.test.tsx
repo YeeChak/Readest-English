@@ -64,17 +64,20 @@ describe('Popup capture state', () => {
         </Popup>,
       );
       rerender(
-        <Popup {...props} trianglePosition={undefined}>
+        <Popup {...props} trianglePosition={undefined} minHeight={265}>
           Detached
         </Popup>,
       );
+      const panel = container.querySelector<HTMLElement>('.popup-container')!;
+      expect(panel.style.minHeight).toBe('265px');
       rerender(
         <Popup {...props} height={180}>
           Tools
         </Popup>,
       );
       expect(observe).not.toHaveBeenCalled();
-      expect(container.querySelector<HTMLElement>('.popup-container')!.style.top).toBe('220px');
+      expect(panel.style.minHeight).toBe('');
+      expect(panel.style.top).toBe('220px');
       rerender(<Popup {...props}>Translation</Popup>);
       expect(observe).toHaveBeenCalledOnce();
     } finally {

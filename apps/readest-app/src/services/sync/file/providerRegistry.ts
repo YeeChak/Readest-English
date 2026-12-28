@@ -42,33 +42,52 @@ export interface FileSyncBackendsSettings {
  *
  * The cache is keyed by backend kind because several backends now sync in the
  * same pass (#5062) — a single shared slot would have them evict each other on
- * every alternation. The value's `key` mirrors the connection-relevant settings,
+ * every alternation. Each slot matches the connection-relevant settings,
  * so a config edit rebuilds that backend only; stale cached ids self-heal through
  * the provider's 404 eviction. Drive / OneDrive connect and disconnect must call
  * {@link resetFileSyncProviderCache} — their token source changes identity
  * without any key input changing. Other windows call it when they adopt the
  * provider switch (`useSettingsSync`).
  */
-const providerCache = new Map<
-  FileSyncBackendKind,
-  { key: string; provider: FileSyncProvider; logged: FileSyncProvider }
->();
+interface ProviderEntry {
+  provider: FileSyncProvider;
+  logged: FileSyncProvider;
+}
 
-const providerCacheKey = (
+interface ProviderSlot {
+  matches(settings: FileSyncBackendsSettings): boolean;
+  ready: Promise<ProviderEntry | null>;
+  entry?: ProviderEntry;
+}
+
+const providerCache = new Map<FileSyncBackendKind, ProviderSlot>();
+
+// Snapshot the connection fields separately. Joining them with a delimiter can
+// match different credentials and rebuilds a string on every peek.
+const matchConnection = (
   kind: FileSyncBackendKind,
   settings: FileSyncBackendsSettings,
-): string => {
+): ProviderSlot['matches'] => {
   if (kind === 'webdav') {
-    const w = settings.webdav;
-    return `webdav:${w?.enabled}:${w?.serverUrl}:${w?.username}:${w?.password}:${w?.rootPath}`;
+    const { enabled, serverUrl, username, password, rootPath } = { ...settings.webdav };
+    return ({ webdav: w }) =>
+      w?.enabled === enabled &&
+      w?.serverUrl === serverUrl &&
+      w?.username === username &&
+      w?.password === password &&
+      w?.rootPath === rootPath;
   }
   if (kind === 's3') {
-    const c = settings.s3;
-    return `s3:${c?.enabled}:${c?.endpoint}:${c?.region}:${c?.bucket}:${c?.accessKeyId}:${c?.secretAccessKey}`;
+    const { enabled, endpoint, region, bucket, accessKeyId, secretAccessKey } = { ...settings.s3 };
+    return ({ s3: s }) =>
+      s?.enabled === enabled &&
+      s?.endpoint === endpoint &&
+      s?.region === region &&
+      s?.bucket === bucket &&
+      s?.accessKeyId === accessKeyId &&
+      s?.secretAccessKey === secretAccessKey;
   }
-  if (kind === 'onedrive') return 'onedrive';
-  if (kind === 'icloud') return 'icloud';
-  return 'gdrive';
+  return () => true;
 };
 
 export const resetFileSyncProviderCache = (): void => {
@@ -80,8 +99,8 @@ export const peekFileSyncProvider = (
   kind: FileSyncBackendKind,
   settings: FileSyncBackendsSettings,
 ) => {
-  const entry = providerCache.get(kind);
-  return entry?.key === providerCacheKey(kind, settings) ? entry.logged : undefined;
+  const slot = providerCache.get(kind);
+  return slot?.matches(settings) ? slot.entry?.logged : undefined;
 };
 
 /**
@@ -94,8 +113,9 @@ export const createFileSyncProvider = async (
   settings: FileSyncBackendsSettings,
   parentTransferId?: string,
 ): Promise<FileSyncProvider | null> => {
-  const cached = await getFileSyncProvider(kind, settings);
-  if (!cached) return null;
+  const slot = getProviderSlot(kind, settings);
+  const cached = await slot.ready;
+  if (!cached || providerCache.get(kind) !== slot || !slot.matches(settings)) return null;
   return parentTransferId
     ? withTransferLog(cached.provider, kind, parentTransferId)
     : cached.logged;
@@ -109,42 +129,58 @@ export const checkFileSyncBackend = async (
   kind: FileSyncBackendKind,
   settings: FileSyncBackendsSettings,
 ): Promise<boolean> => {
-  const cached = await getFileSyncProvider(kind, settings);
-  if (!cached) return false;
+  const slot = getProviderSlot(kind, settings);
+  const isCurrent = () => providerCache.get(kind) === slot && slot.matches(settings);
+  const cached = await slot.ready;
+  if (!cached || !isCurrent()) return false;
   const { provider } = cached;
   const index = await provider.head(`${buildBasePath(provider.rootPath)}/${SYNC_LIBRARY_FILE}`);
+  if (!isCurrent()) return false;
   // WebDAV answers 404 for a missing index and a missing root alike.
   if (!index && kind === 'webdav' && settings.webdav) {
     const { serverUrl, username, password, rootPath } = settings.webdav;
     const root = await checkWebDAVConnection({ serverUrl, username, password }, rootPath);
+    if (!isCurrent()) return false;
     if (root.code === 'ROOT_NOT_FOUND') throw new Error('Root directory not found');
   }
   return true;
 };
 
-const getFileSyncProvider = async (
+const buildProvider = async (
   kind: FileSyncBackendKind,
   settings: FileSyncBackendsSettings,
-): Promise<{ key: string; provider: FileSyncProvider; logged: FileSyncProvider } | null> => {
-  const key = providerCacheKey(kind, settings);
+): Promise<FileSyncProvider | null> => {
+  switch (kind) {
+    case 'webdav':
+      return settings.webdav ? createWebDAVProvider(settings.webdav) : null;
+    case 's3':
+      return settings.s3 ? createS3Provider(settings.s3) : null;
+    case 'onedrive':
+      return buildOneDriveProvider();
+    case 'icloud':
+      return buildICloudProvider();
+    case 'gdrive':
+      return buildGoogleDriveProvider();
+  }
+};
+
+// Install a slot before the keychain answers. Concurrent callers share it;
+// a reset detaches it without letting a late answer replace the new account.
+const getProviderSlot = (kind: FileSyncBackendKind, settings: FileSyncBackendsSettings) => {
   const cached = providerCache.get(kind);
-  if (cached?.key === key) return cached;
-  const provider =
-    kind === 'webdav'
-      ? settings.webdav
-        ? createWebDAVProvider(settings.webdav)
-        : null
-      : kind === 's3'
-        ? settings.s3
-          ? createS3Provider(settings.s3)
-          : null
-        : kind === 'onedrive'
-          ? await buildOneDriveProvider()
-          : kind === 'icloud'
-            ? await buildICloudProvider()
-            : await buildGoogleDriveProvider();
-  if (!provider) return null;
-  const entry = { key, provider, logged: withTransferLog(provider, kind) };
-  providerCache.set(kind, entry);
-  return entry;
+  if (cached?.matches(settings)) return cached;
+  const slot: ProviderSlot = {
+    matches: matchConnection(kind, settings),
+    ready: buildProvider(kind, settings)
+      .then((provider) => {
+        if (!provider || providerCache.get(kind) !== slot) return null;
+        slot.entry = { provider, logged: withTransferLog(provider, kind) };
+        return slot.entry;
+      })
+      .finally(() => {
+        if (!slot.entry && providerCache.get(kind) === slot) providerCache.delete(kind);
+      }),
+  };
+  providerCache.set(kind, slot);
+  return slot;
 };

@@ -1,11 +1,5 @@
 import { useState, useCallback, useEffect, useMemo } from 'react';
-import {
-  ErrorCodes,
-  getTranslator,
-  getTranslators,
-  isTranslatorAvailable,
-  TranslatorName,
-} from '@/services/translators';
+import { ErrorCodes, getTranslators, isTranslatorAvailable } from '@/services/translators';
 import {
   getCacheKey,
   getFromCache,
@@ -30,6 +24,7 @@ import { isCustomTranslatorName } from '@/services/translators/custom';
 import { useTranslation } from './useTranslation';
 
 export function useTranslator({
+  enabled = true,
   provider = 'deepl',
   sourceLang = 'AUTO',
   targetLang = 'EN',
@@ -43,22 +38,34 @@ export function useTranslator({
   const _ = useTranslation();
   const { envConfig } = useEnv();
   const [loading, setLoading] = useState(false);
-  const [selectedProvider, setSelectedProvider] = useState(provider);
-  const [translator, setTransltor] = useState(() => getTranslator(provider));
-  const customTranslators = useCustomTranslatorStore((s) => s.translators);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const translators = useMemo(() => getTranslators(), [customTranslators]);
+  // A custom provider may still be loading. Never route its first paragraph
+  // through the built-in fallback while its settings are being hydrated.
+  const customTranslators = useCustomTranslatorStore((s) =>
+    enabled && (s.loaded || !isCustomTranslatorName(provider)) ? s.translators : undefined,
+  );
+  const ready = customTranslators !== undefined;
+  const translators = useMemo(
+    () => (customTranslators ? getTranslators() : []),
+    [customTranslators],
+  );
+  const translator = useMemo(
+    () =>
+      translators.find((t) => t.name === provider && isTranslatorAvailable(t)) ??
+      translators.find(isTranslatorAvailable),
+    [translators, provider],
+  );
+  const selectedProvider = translator?.name ?? provider;
 
   useEffect(() => {
-    ensureCustomTranslatorsLoaded(envConfig);
-  }, [envConfig]);
+    if (enabled) ensureCustomTranslatorsLoaded(envConfig);
+  }, [enabled, envConfig]);
 
   useEffect(() => {
     setLoading(false);
-  }, [provider, sourceLang, targetLang]);
+  }, [enabled, provider, sourceLang, targetLang]);
 
   useEffect(() => {
-    if (!bookHash) return;
+    if (!ready || !bookHash) return;
     holdBookTranslations(bookHash);
     const flushWhenHidden = () => {
       if (document.visibilityState === 'hidden') void flushBookTranslations(bookHash);
@@ -68,46 +75,38 @@ export function useTranslator({
       document.removeEventListener('visibilitychange', flushWhenHidden);
       void releaseBookTranslations(bookHash);
     };
-  }, [bookHash]);
-
-  useEffect(() => {
-    const availableTranslators = translators.filter((t) => isTranslatorAvailable(t));
-    const selectedTranslator =
-      availableTranslators.find((t) => t.name === provider) || availableTranslators[0]!;
-    const selectedProviderName = selectedTranslator.name as TranslatorName;
-    setTransltor(selectedTranslator);
-    setSelectedProvider(selectedProviderName);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider, translators]);
+  }, [ready, bookHash]);
 
   const translate = useCallback(
     async (
       input: string[],
-      options?: { source?: string; target?: string; useCache?: boolean },
+      options?: { source?: string; target?: string; useCache?: boolean; signal?: AbortSignal },
     ): Promise<string[]> => {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      if (!ready) return input;
       const sourceLanguage = options?.source || sourceLang;
       const targetLanguage = options?.target || targetLang || getLocale();
       const useCache = options?.useCache ?? false;
       const context = { promptId, bookTitle, bookAuthor };
-      const activeTranslator = translators.find((t) => t.name === selectedProvider);
       const cacheProvider =
-        activeTranslator?.getCacheKey?.(sourceLanguage, targetLanguage, context) ??
-        selectedProvider;
+        translator?.getCacheKey?.(sourceLanguage, targetLanguage, context) ?? selectedProvider;
       const textsToTranslate = enablePreprocessing ? preprocess(input) : input;
 
       if (textsToTranslate.length === 0 || textsToTranslate.every((t) => !t?.trim())) {
         return textsToTranslate;
       }
 
-      const textsNeedingTranslation: string[] = [];
-      const indicesNeedingTranslation: number[] = [];
-      const book = bookHash
-        ? openBookTranslations(await envConfig.getAppService(), bookHash)
-        : undefined;
+      const results = [...textsToTranslate];
+      const app = bookHash ? await envConfig.getAppService() : undefined;
+      signal?.throwIfAborted();
+      const book = bookHash && app ? openBookTranslations(app, bookHash) : undefined;
       const keyOf = (text: string) =>
         getCacheKey(text, sourceLanguage, targetLanguage, cacheProvider);
 
-      await Promise.all(
+      // Cache reads run in parallel, but providers need the original reading
+      // order. Keep each hit in its slot even if the cache is cleared later.
+      const misses = await Promise.all(
         textsToTranslate.map(async (text, index) => {
           if (!text?.trim()) return;
 
@@ -117,91 +116,61 @@ export function useTranslator({
             targetLanguage,
             cacheProvider,
           );
+          signal?.throwIfAborted();
           if (cachedTranslation) {
+            results[index] = cachedTranslation;
             book?.add(keyOf(text), cachedTranslation);
             return;
           }
           // Translated on another device: kept in the cache like any other.
           const synced = await book?.get(keyOf(text));
+          signal?.throwIfAborted();
           if (synced) {
+            results[index] = synced;
             await storeInCache(text, synced, sourceLanguage, targetLanguage, cacheProvider);
             return;
           }
 
-          textsNeedingTranslation.push(text);
-          indicesNeedingTranslation.push(index);
+          return index;
         }),
       );
 
-      if (textsNeedingTranslation.length === 0) {
-        const results = await Promise.all(
-          textsToTranslate.map((text) =>
-            getFromCache(text, sourceLanguage, targetLanguage, cacheProvider).then(
-              (cached) => cached || text,
-            ),
-          ),
-        );
-
+      signal?.throwIfAborted();
+      const indices = misses.filter((index) => index !== undefined);
+      if (indices.length === 0) {
         return enablePolishing ? polish(results, targetLanguage) : results;
       }
 
       setLoading(true);
 
       try {
-        if (!activeTranslator) {
+        if (!translator) {
           throw new Error(`No translator found for provider: ${selectedProvider}`);
         }
-        const translatedTexts = await activeTranslator.translate(
-          textsNeedingTranslation,
+        const translatedTexts = await translator.translate(
+          indices.map((index) => textsToTranslate[index]!),
           sourceLanguage,
           targetLanguage,
           undefined,
           useCache,
-          undefined,
+          signal,
           context,
         );
+        signal?.throwIfAborted();
 
         await Promise.all(
-          textsNeedingTranslation.map(async (text, index) => {
-            book?.add(keyOf(text), translatedTexts[index] || '');
-            return storeInCache(
-              text,
-              translatedTexts[index] || '',
-              sourceLanguage,
-              targetLanguage,
-              cacheProvider,
-            );
+          indices.map((originalIndex, index) => {
+            const text = textsToTranslate[originalIndex]!;
+            const translated = translatedTexts[index] || '';
+            results[originalIndex] = translated;
+            book?.add(keyOf(text), translated);
+            return storeInCache(text, translated, sourceLanguage, targetLanguage, cacheProvider);
           }),
         );
 
-        const results = [...textsToTranslate];
-        indicesNeedingTranslation.forEach((originalIndex, translationIndex) => {
-          results[originalIndex] = translatedTexts[translationIndex] || '';
-        });
-
-        await Promise.all(
-          results.map(async (_, index) => {
-            if (!indicesNeedingTranslation.includes(index)) {
-              const originalText = textsToTranslate[index];
-              if (!originalText?.trim()) return;
-
-              const cachedTranslation = await getFromCache(
-                originalText,
-                sourceLanguage,
-                targetLanguage,
-                cacheProvider,
-              );
-
-              if (cachedTranslation) {
-                results[index] = cachedTranslation;
-              }
-            }
-          }),
-        );
-
-        setLoading(false);
         return enablePolishing ? polish(results, targetLanguage) : results;
       } catch (err) {
+        signal?.throwIfAborted();
         if (
           err instanceof Error &&
           err.message === ErrorCodes.UNAUTHORIZED &&
@@ -209,20 +178,24 @@ export function useTranslator({
         ) {
           eventDispatcher.dispatch('toast', {
             timeout: 5000,
-            message: _('Check the API key for {{name}}', { name: activeTranslator?.label }),
+            message: _('Check the API key for {{name}}', { name: translator?.label }),
             type: 'error',
           });
         }
-        setLoading(false);
         throw err instanceof Error ? err : new Error(String(err));
+      } finally {
+        setLoading(false);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      ready,
       selectedProvider,
       sourceLang,
       targetLang,
-      translators,
+      translator,
+      enablePreprocessing,
+      enablePolishing,
       promptId,
       bookTitle,
       bookAuthor,
@@ -235,6 +208,7 @@ export function useTranslator({
     translate,
     translator,
     translators,
+    ready,
     loading,
   };
 }

@@ -1,4 +1,4 @@
-# Readest 英语学习版
+# Readest English
 
 基于 [Readest v0.12.26](https://github.com/readest/readest/tree/v0.12.26) 独立维护的英语精读工具。打开本地书籍就能阅读，查词、翻译和句法分析都可以从选中文字的菜单进入。
 

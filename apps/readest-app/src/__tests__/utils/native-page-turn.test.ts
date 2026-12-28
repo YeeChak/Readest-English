@@ -60,7 +60,7 @@ const fixture = (columns?: number, flip?: () => boolean, canPipelineCapture = tr
       capture,
       navigate,
     },
-    { renderer, enabled: () => true, call },
+    { renderer, enabled: () => true, canWarmAfterSettle: () => previewAllowed, call },
   );
   const block = () => {
     allowed = false;
@@ -72,6 +72,386 @@ const fixture = (columns?: number, flip?: () => boolean, canPipelineCapture = tr
 };
 
 describe('Android native page-turn pipeline', () => {
+  const contact = { screenX: 117, screenY: 214, rtl: false };
+  it.each([
+    'start',
+    'animate',
+    'finish',
+  ])('keeps turning when the normal %s reply trails the completed Android operation by five seconds', async (op) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const base = f.call.getMockImplementation()!;
+    let delayed: NativePaperCommand | undefined;
+    const channel = Object.assign(new EventTarget(), {
+      postMessage: vi.fn((ticket: string) => {
+        const command = delayed!;
+        const match = [
+          command.owner,
+          command.generation,
+          command.turnId,
+          command.op,
+          command.requestId,
+        ].join('/');
+        if (ticket !== match) return;
+        channel.dispatchEvent(
+          new MessageEvent('message', {
+            data: JSON.stringify({ ticket, result: { touchTracked: true, deferNavigation: true } }),
+          }),
+        );
+      }),
+    });
+    vi.stubGlobal('readestPaperStatus', channel);
+    f.call.mockImplementation(async (args) => {
+      const result = { ...(await base(args)), deferNavigation: true };
+      if (args.op === op && !delayed) {
+        delayed = args;
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+      return result;
+    });
+    try {
+      await f.controller.prepareCapture('curl');
+      const first = f.controller.turn(true, false);
+      await vi.advanceTimersByTimeAsync(350);
+      const second = f.controller.turn(false, false);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(f.navigate.mock.calls, 'a completed turn must not block the next press').toEqual([
+        [true],
+        [false],
+      ]);
+      expect(channel.postMessage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5000);
+      await Promise.all([first, second]);
+      expect(f.call.mock.calls.filter(([a]) => a.op === op)).toHaveLength(2);
+      expect(f.navigate).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      f.controller.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores stale and malformed receipts and honours the real Android cancellation', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const base = f.call.getMockImplementation()!;
+    const channel = Object.assign(new EventTarget(), {
+      postMessage: vi.fn((ticket: string) => {
+        for (const data of [
+          '{',
+          JSON.stringify({ ticket: ticket + '1', result: {} }),
+          JSON.stringify({ ticket, result: null }),
+        ]) {
+          channel.dispatchEvent(new MessageEvent('message', { data }));
+        }
+      }),
+    });
+    vi.stubGlobal('readestPaperStatus', channel);
+    const removed = vi.spyOn(channel, 'removeEventListener');
+    f.call.mockImplementation(async (args) => {
+      if (args.op !== 'animate') return { ...(await base(args)), deferNavigation: true };
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return { cancelled: true };
+    });
+    try {
+      const done = f.controller.turn(true, false);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(channel.postMessage).toHaveBeenCalledOnce();
+      expect(f.navigate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(300);
+      await done;
+      expect(f.navigate).not.toHaveBeenCalled();
+      expect(removed).toHaveBeenCalled();
+    } finally {
+      f.controller.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the ordinary reply if the status channel detaches during a long operation', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const base = f.call.getMockImplementation()!;
+    const channel = Object.assign(new EventTarget(), {
+      postMessage: vi.fn(() => {
+        throw new Error('detached');
+      }),
+      removeEventListener: vi.fn(() => {
+        throw new Error('already detached');
+      }),
+    });
+    vi.stubGlobal('readestPaperStatus', channel);
+    f.call.mockImplementation(async (command) => {
+      if (command.op === 'start') await new Promise((resolve) => setTimeout(resolve, 150));
+      return base(command);
+    });
+    try {
+      const result = f.controller.turn(true, false).catch(() => false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(channel.postMessage).toHaveBeenCalledOnce();
+      expect(await result).toBe(true);
+      expect(f.navigate).toHaveBeenCalledOnce();
+    } finally {
+      f.controller.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the outstanding receipt listener when the book closes during a stalled start', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const base = f.call.getMockImplementation()!;
+    const channel = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+    vi.stubGlobal('readestPaperStatus', channel);
+    const removed = vi.spyOn(channel, 'removeEventListener');
+    f.call.mockImplementation(async (command) => {
+      if (command.op === 'start') return new Promise<NativePaperResult>(() => {});
+      return base(command);
+    });
+    try {
+      const turn = f.controller.turn(true, false).catch(() => false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(channel.postMessage).toHaveBeenCalledOnce();
+      f.controller.dispose();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(removed).toHaveBeenCalledOnce();
+      expect(await turn).toBe(false);
+      expect(f.navigate).not.toHaveBeenCalled();
+    } finally {
+      f.controller.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets the paginator refill only after the last idle preview has restored the live page', async () => {
+    const f = fixture();
+    const refill = vi.fn(() => {
+      expect(f.renderer.getPageTurnKey?.()).toBe('1');
+      expect(f.events.at(-1)).toBe('idle');
+    });
+    f.renderer.resumePaperPreload = refill;
+    try {
+      await f.controller.prepareCapture();
+      expect(refill).toHaveBeenCalledOnce();
+      // Already resident. A later scroll can still have queued a new top-up.
+      await f.controller.prepareCapture();
+      expect(refill).toHaveBeenCalledTimes(2);
+      f.controller.retainPreparedCapture();
+      await f.controller.prepareCapture();
+      expect(refill).toHaveBeenCalledTimes(2);
+      f.controller.releasePreparedCapture();
+      f.controller.invalidateNativePages();
+      const warming = f.controller.prepareCapture();
+      f.controller.invalidatePreparedCapture();
+      await warming;
+      expect(refill).toHaveBeenCalledTimes(2);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('protects both resident and still-copying pages when checking an appended document', async () => {
+    const f = fixture(2);
+    const chapter = document.implementation.createHTMLDocument();
+    try {
+      expect(f.controller.isBeyondCapturedPages(chapter)).toBe(false);
+      const check = vi.fn((_doc: Document | null, keys: readonly string[]) => !keys.includes('2'));
+      f.renderer.isBeyondPageTurns = check;
+      f.call.mockImplementation(async (args) => {
+        if (args.op === 'capture' && args.key === '2') {
+          expect(f.controller.isBeyondCapturedPages(chapter)).toBe(false);
+          expect(check).toHaveBeenLastCalledWith(chapter, ['1', '2']);
+        }
+        return { ready: true };
+      });
+      await f.controller.prepareCapture('curl');
+      expect(check).toHaveBeenCalledOnce();
+      expect(f.controller.isBeyondCapturedPages(chapter)).toBe(false);
+      expect(check).toHaveBeenLastCalledWith(chapter, ['1', '2', '0']);
+      f.controller.invalidateNativePages();
+      expect(f.controller.isBeyondCapturedPages(chapter)).toBe(true);
+      expect(check).toHaveBeenLastCalledWith(chapter, []);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('offers only resident neighbours for this touch without starting or navigating', async () => {
+    const f = fixture(2);
+    try {
+      await f.controller.prepareCapture('curl');
+      f.controller.retainPreparedCapture();
+      f.events.length = 0;
+      await f.controller.prepareCapture('curl', contact);
+      expect(f.events).toEqual(['prime']);
+      expect(f.call).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          op: 'prime',
+          key: '1',
+          previous: '0',
+          next: '2',
+          columns: 2,
+          rtl: false,
+          screenX: 117,
+          screenY: 214,
+          turnId: 1,
+        }),
+      );
+      expect(f.navigate).not.toHaveBeenCalled();
+      await f.controller.beginDrag(true, false);
+      expect(f.call).toHaveBeenCalledWith(
+        expect.objectContaining({ op: 'start', turnId: 1, destination: '2' }),
+      );
+      await f.controller.endDrag(false);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('offers just the current native contact and never starts a warm-up from it', async () => {
+    const f = fixture();
+    const postMessage = vi.fn<(data: string) => void>();
+    vi.stubGlobal('readestPaperPreview', { postMessage });
+    try {
+      f.controller.offerCachedSwipe(contact, 4);
+      expect(f.events).toEqual([]);
+      expect(postMessage).not.toHaveBeenCalled();
+      await f.controller.prepareCapture('curl');
+      f.events.length = 0;
+      f.controller.offerCachedSwipe(contact, 12);
+      expect(postMessage).toHaveBeenCalledOnce();
+      expect(JSON.parse(postMessage.mock.calls[0]![0])).toMatchObject({
+        key: '1',
+        previous: '0',
+        next: '2',
+        downTime: 12,
+        ...contact,
+      });
+      const keys = vi.spyOn(f.renderer, 'getPageTurnKey');
+      f.controller.retainPreparedCapture();
+      f.controller.offerCachedSwipe(contact, 13);
+      f.controller.releasePreparedCapture();
+      f.blockPreview();
+      f.controller.offerCachedSwipe(contact, 14);
+      expect(keys).not.toHaveBeenCalled();
+      expect(postMessage).toHaveBeenCalledOnce();
+      expect(f.events).toEqual([]);
+      expect(f.navigate).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      f.controller.dispose();
+    }
+  });
+
+  it('leaves a detached channel to the ordinary touchstart path', async () => {
+    const f = fixture();
+    try {
+      await f.controller.prepareCapture('curl');
+      f.events.length = 0;
+      const keys = vi.spyOn(f.renderer, 'getPageTurnKey');
+      f.controller.offerCachedSwipe(contact, 12);
+      expect(keys).not.toHaveBeenCalled();
+      expect(f.events).toEqual([]);
+      f.controller.retainPreparedCapture();
+      await f.controller.prepareCapture('curl', contact);
+      expect(f.events).toEqual(['prime']);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('sends only hints through the fast channel and falls back when it detaches', async () => {
+    const f = fixture(1);
+    const postMessage = vi.fn<(data: string) => void>();
+    vi.stubGlobal('readestPaperPreview', { postMessage });
+    try {
+      await f.controller.prepareCapture('curl');
+      expect(postMessage).not.toHaveBeenCalled();
+      f.events.length = 0;
+      postMessage.mockImplementationOnce(() => {
+        throw new Error('WebView detached during DOWN');
+      });
+      f.controller.offerCachedSwipe(contact, 12);
+      expect(postMessage).toHaveBeenCalledOnce();
+      expect(f.events).toEqual([]);
+      postMessage.mockClear();
+      f.controller.retainPreparedCapture();
+      await f.controller.prepareCapture('curl', contact);
+      expect(f.events).toEqual([]);
+      expect(postMessage).toHaveBeenCalledOnce();
+      const hint = JSON.parse(postMessage.mock.calls[0]![0]);
+      expect(hint).not.toHaveProperty('op');
+      expect(hint).toMatchObject({
+        ...contact,
+        key: '1',
+        next: '2',
+        previous: '0',
+        columns: 1,
+        width: 360,
+        height: 780,
+        owner: expect.any(Number),
+        generation: expect.any(Number),
+      });
+      postMessage.mockImplementationOnce(() => {
+        throw new Error('WebView detached');
+      });
+      await f.controller.prepareCapture('curl', contact);
+      expect(f.call).toHaveBeenLastCalledWith({ ...hint, op: 'prime' });
+      await f.controller.beginDrag(true, false);
+      expect(f.events).toContain('start');
+      expect(postMessage).toHaveBeenCalledTimes(2);
+      await f.controller.endDrag(false);
+    } finally {
+      vi.unstubAllGlobals();
+      f.controller.dispose();
+    }
+  });
+
+  it('never primes a cold, blocked, invalidated or unretained page', async () => {
+    const f = fixture();
+    try {
+      await f.controller.prepareCapture('curl', contact);
+      f.controller.retainPreparedCapture();
+      f.blockPreview();
+      await f.controller.prepareCapture('curl', contact);
+      f.controller.invalidateNativePages();
+      await f.controller.prepareCapture('curl', contact);
+      f.block();
+      await f.controller.prepareCapture('curl', contact);
+      expect(f.events).not.toContain('prime');
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('honours boundaries, RTL and failed optional previews without breaking a normal turn', async () => {
+    const f = fixture();
+    try {
+      await f.controller.prepareCapture('curl');
+      f.controller.retainPreparedCapture();
+      Object.defineProperty(f.renderer, 'atStart', { value: true });
+      f.call.mockRejectedValueOnce(new Error('unavailable'));
+      await f.controller.prepareCapture('curl', { ...contact, rtl: true });
+      expect(f.call).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          op: 'prime',
+          next: '2',
+          previous: undefined,
+          rtl: true,
+        }),
+      );
+      expect(await f.controller.beginDrag(true, true)).toBe(true);
+      await f.controller.endDrag(true);
+      expect(f.navigate).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
   it.each([
     'boundary',
     'throw',
@@ -708,6 +1088,72 @@ describe('Android native page-turn pipeline', () => {
     }
   });
 
+  it.each([
+    true,
+    false,
+  ])('shares the live DOWN capture with the first drag, forward=%s', async (forward) => {
+    const f = fixture();
+    let release!: (result: NativePaperResult) => void;
+    f.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    try {
+      f.controller.retainPreparedCapture();
+      const preparing = f.controller.prepareCapture('curl', contact);
+      await vi.waitFor(() => expect(f.call).toHaveBeenCalledOnce());
+      const drag = f.controller.beginDrag(forward, false);
+      release({ ready: true });
+      expect(await preparing).toBe(true);
+      expect(await drag).toBe(true);
+      const calls = f.call.mock.calls.map(([args]) => args);
+      expect(calls.filter((args) => args.op === 'capture').map((args) => args.key)).toEqual([
+        '1',
+        forward ? '2' : '0',
+      ]);
+      expect(calls.some((args) => args.op === 'abortCapture')).toBe(false);
+      expect(calls.filter((args) => args.op === 'cover')).toHaveLength(1);
+      await f.controller.endDrag(false);
+      expect(f.navigate).not.toHaveBeenCalled();
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('retires a stale current copy before a new drag can reuse its pixels', async () => {
+    const f = fixture();
+    let release!: (result: NativePaperResult) => void;
+    f.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    try {
+      const preparing = f.controller.prepareCapture();
+      await vi.waitFor(() => expect(f.call).toHaveBeenCalledOnce());
+      expect(f.controller.retiringPreparation).toBeNull();
+      f.controller.invalidateNativePages();
+      const retiring = f.controller.retiringPreparation;
+      expect(retiring).toBe(preparing);
+      const drag = f.controller.beginDrag(true, false);
+      release({ ready: true });
+      expect(await retiring).toBe(false);
+      expect(await drag).toBe(true);
+      expect(f.controller.retiringPreparation).toBeNull();
+      const copies = f.call.mock.calls.filter(
+        ([args]) => args.op === 'capture' && args.key === '1',
+      );
+      expect(copies.map(([args]) => args.generation)).toEqual([0, 1]);
+      expect(f.events).toContain('abortCapture');
+      await f.controller.endDrag(false);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
   it('reuses an in-flight matching warm-up capture and hands off the cover without idle/recapture', async () => {
     const f = fixture();
     let releaseSecondCapture!: (result: NativePaperResult) => void;
@@ -1254,17 +1700,214 @@ describe('Android native page-turn pipeline', () => {
     }
   });
 
-  const deferredFixture = () => {
-    const f = fixture(2, undefined, false);
+  const deferredFixture = ({ touchTracked = true, canPipelineCapture = false } = {}) => {
+    const f = fixture(2, undefined, canPipelineCapture);
     const base = f.call.getMockImplementation()!;
     f.call.mockImplementation(async (args) => {
       const result = await base(args);
-      return args.op === 'start' ? { ...result, deferNavigation: true } : result;
+      return args.op === 'start' ? { ...result, touchTracked, deferNavigation: true } : result;
     });
     return f;
   };
 
-  it('keeps the WebView frozen through a deferred settle and finishes only after navigation', async () => {
+  it.each([
+    true,
+    false,
+  ])('leaves static pages visible until the sheet settles (commit %s)', async (commit) => {
+    const f = deferredFixture();
+    const settles = holdSettles(f);
+    try {
+      expect(await f.controller.prepareCapture('curl')).toBe(true);
+      f.events.length = 0;
+      expect(await f.controller.beginDrag(true, false)).toBe(true);
+      f.controller.moveDrag(0.4, 0.6);
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      const turn = f.controller.endDrag(commit);
+      await vi.waitFor(() => expect(settles).toHaveLength(1));
+      expect(f.events).toEqual(['start', 'animate']);
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+      settles[0]!({});
+      await turn;
+      expect(f.navigate.mock.calls).toEqual(commit ? [[true]] : []);
+      expect(f.events.at(-1)).toBe('finish');
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it.each([
+    { kind: 'moving page', options: {} },
+    { kind: 'web drag', options: { touchTracked: false } },
+    { kind: 'pipelined capture', options: { canPipelineCapture: true } },
+  ])('still freezes a resident deferred $kind', async ({ kind, options }) => {
+    const f = deferredFixture(options);
+    try {
+      await f.controller.prepareCapture('curl');
+      if (kind === 'moving page') f.blockPreview();
+      await f.controller.beginDrag(false, false);
+      expect(document.body.dataset['nativeTurnFrozen']).toBe('true');
+      await f.controller.endDrag(false);
+      expect(document.body.dataset['nativeTurnFrozen']).toBeUndefined();
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('captures the next page under the settled sheet, never under a moving curl', async () => {
+    const f = deferredFixture();
+    const settles = holdSettles(f);
+    try {
+      await f.controller.prepareCapture();
+      f.events.length = 0;
+      await f.controller.beginDrag(true, false);
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settles).toHaveLength(1));
+      expect(f.events).toEqual(['start', 'animate']);
+      settles[0]!({});
+      await turn;
+      expect(settleCapture(f)?.key).toBe('3');
+      expect(f.events).toEqual(['start', 'animate', 'navigate', 'capture', 'finish']);
+      expect(f.renderer.getPageTurnKey?.()).toBe('2');
+      f.events.length = 0;
+      await f.controller.beginDrag(true, false);
+      expect(f.events).toEqual(['start']);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it.each([
+    'touch',
+    'blocked',
+    'invalidated',
+    'different-page',
+  ])('skips an unsafe after-settle preview on %s', async (reason) => {
+    const f = deferredFixture();
+    const settles = holdSettles(f);
+    try {
+      await f.controller.prepareCapture();
+      await f.controller.beginDrag(true, false);
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settles).toHaveLength(1));
+      if (reason === 'touch') f.controller.retainPreparedCapture();
+      if (reason === 'blocked') f.blockPreview();
+      if (reason === 'invalidated') f.controller.invalidateNativePages();
+      if (reason === 'different-page') f.renderer.getPageTurnKey = () => 'other';
+      settles[0]!({});
+      await turn;
+      expect(settleCapture(f)).toBeUndefined();
+      expect(f.navigate).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it.each([
+    'uploaded',
+    'pending',
+    'invalidated',
+    'failed',
+    'evicted',
+    'blocked',
+    'no-ack',
+  ])('reuses only a confirmed same-turn upload when a new contact interrupts the reply (%s)', async (state) => {
+    const f = deferredFixture();
+    const base = f.call.getMockImplementation()!;
+    let release!: () => void;
+    f.call.mockImplementation(async (args) => {
+      if (args.op === 'capture' && args.allowActive) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { ready: state !== 'failed', keys: state === 'evicted' ? ['2'] : ['2', '3'] };
+      }
+      if (args.op === 'abortCapture') {
+        release();
+        await Promise.resolve();
+        if (state === 'blocked') f.blockPreview();
+        if (state === 'no-ack') throw new Error('lost reply');
+        return { retained: state !== 'pending' };
+      }
+      return base(args);
+    });
+    try {
+      await f.controller.prepareCapture();
+      await f.controller.beginDrag(true, false);
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settleCapture(f)?.key).toBe('3'));
+      f.controller.retainPreparedCapture();
+      expect(f.renderer.getPageTurnKey?.()).toBe('2');
+      if (state === 'invalidated') f.controller.invalidateNativePages();
+      await turn;
+      const abort = f.call.mock.calls.find(([a]) => a.op === 'abortCapture')?.[0];
+      expect(abort).toMatchObject({ key: '3', turnId: 1, requestId: settleCapture(f)?.requestId });
+      f.controller.releasePreparedCapture();
+      f.events.length = 0;
+      expect(await f.controller.beginDrag(true, false)).toBe(true);
+      if (state === 'uploaded') expect(f.events).toEqual(['start']);
+      else expect(f.events).toContain('capture');
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('resumes prefetch behind the settled sheet after a missing neighbour was recaptured', async () => {
+    const f = deferredFixture();
+    try {
+      await f.controller.prepareCapture();
+      await f.controller.beginDrag(true, false);
+      f.controller.retainPreparedCapture();
+      await f.controller.endDrag(true);
+      f.controller.releasePreparedCapture();
+      expect(settleCapture(f)).toBeUndefined();
+      f.events.length = 0;
+      await f.controller.beginDrag(true, false);
+      expect(f.events).toContain('cover');
+      expect(document.body.dataset['nativeTurnFrozen']).toBe('true');
+      await f.controller.endDrag(true);
+      expect(settleCapture(f)?.key).toBe('4');
+      expect(f.events.slice(-3)).toEqual(['navigate', 'capture', 'finish']);
+      f.events.length = 0;
+      await f.controller.beginDrag(true, false);
+      expect(f.events).toEqual(['start']);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('restores the committed page immediately when a touch interrupts a settled copy', async () => {
+    const f = deferredFixture();
+    const base = f.call.getMockImplementation()!;
+    let release!: () => void;
+    f.call.mockImplementation(async (args) => {
+      if (args.op === 'capture' && args.allowActive)
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      if (args.op === 'abortCapture') release();
+      return base(args);
+    });
+    try {
+      await f.controller.prepareCapture();
+      await f.controller.beginDrag(true, false);
+      const turn = f.controller.endDrag(true);
+      await vi.waitFor(() => expect(settleCapture(f)?.key).toBe('3'));
+      f.controller.retainPreparedCapture();
+      expect(f.renderer.getPageTurnKey?.()).toBe('2');
+      await turn;
+      expect(f.events).toContain('abortCapture');
+      expect(f.events.at(-1)).toBe('finish');
+      f.controller.releasePreparedCapture();
+      f.events.length = 0;
+      await f.controller.beginDrag(true, false);
+      expect(f.events).toContain('capture');
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  it('keeps the WebView frozen through a cold deferred settle and finishes only after navigation', async () => {
     const f = deferredFixture();
     const settles = holdSettles(f);
     let release!: () => void;

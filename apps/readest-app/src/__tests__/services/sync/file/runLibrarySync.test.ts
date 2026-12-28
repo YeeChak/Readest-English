@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, test, expect, beforeEach, vi } from 'vitest';
+import { describe, test, expect, afterEach, beforeEach, vi } from 'vitest';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useFileSyncStore } from '@/store/fileSyncStore';
@@ -407,6 +407,12 @@ describe('getReadyFileSyncBackends', () => {
     vi.mocked(hasValidWebDriveToken).mockReturnValue(true);
   });
 
+  afterEach(() => {
+    vi.mocked(isWebAppPlatform).mockReset();
+    vi.mocked(hasValidWebDriveToken).mockReset();
+    vi.mocked(hasValidWebOneDriveToken).mockReset();
+  });
+
   test('includes gdrive when the web token is valid', () => {
     expect(getReadyFileSyncBackends(settings)).toEqual(['webdav', 'gdrive']);
   });
@@ -449,6 +455,42 @@ describe('runFileLibrarySyncPass data flow', () => {
   };
 
   beforeEach(() => localStorage.clear());
+
+  test('the runner respects a notes-only destination and labels its transfers accordingly', async () => {
+    enableWebdav();
+    const { settings, setSettings } = useSettingsStore.getState();
+    setSettings({
+      ...settings,
+      webdav: { ...settings.webdav!, syncProgress: false, syncNotes: true },
+    });
+    syncLibrary.mockResolvedValueOnce(syncResult({ configsUploaded: 2, configsDownloaded: 3 }));
+    await runFileLibrarySyncPass(envConfig, translationFn);
+    const { FileSyncEngine } = await import('@/services/sync/file/engine');
+    expect(vi.mocked(FileSyncEngine).mock.calls.at(-1)?.[2]).toEqual({
+      syncProgress: false,
+      syncNotes: true,
+    });
+    const { totals } = readFlowState();
+    expect(totals['webdav:push:notes']?.count).toBe(2);
+    expect(totals['webdav:pull:notes']?.count).toBe(3);
+    expect(totals['webdav:push:progress']).toBeUndefined();
+  });
+
+  test('disabled groups are not recorded as successful zero-count transfers', async () => {
+    enableWebdav();
+    const { settings, setSettings } = useSettingsStore.getState();
+    setSettings({
+      ...settings,
+      webdav: { ...settings.webdav!, syncProgress: false, syncNotes: false },
+    });
+    await runFileLibrarySyncPass(envConfig, translationFn);
+    const { totals } = readFlowState();
+    expect(
+      Object.keys(totals)
+        .filter((key) => key.startsWith('webdav:'))
+        .sort(),
+    ).toEqual(['webdav:pull:books', 'webdav:push:books']);
+  });
 
   test('reports what the pass moved each way', async () => {
     enableWebdav();

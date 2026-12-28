@@ -10,10 +10,12 @@ pnpm dev-web               # Web-only dev server (no Rust compilation needed)
 pnpm tauri dev             # Desktop dev with Tauri (compiles Rust backend); on Linux this is the CEF runtime (needs Rust >= 1.95)
 
 # Building
-pnpm build                 # Build Next.js for Tauri
+pnpm build                 # App Router export for Tauri, with entry-point checks
 pnpm build-web             # Build Next.js for web deployment
 
 # Testing (see [docs/testing.md](docs/testing.md) for full details)
+pnpm -w test:changed       # Affected unit tests. Optional Git base, e.g. HEAD~1
+pnpm -w test:full          # Full, non-interactive unit suite
 pnpm test                  # Unit tests (vitest + jsdom)
 pnpm test --run src/__tests__/utils/misc.test.ts  # Run only these files (no `--`: it would run more than them)
 pnpm test --watch          # Watch mode

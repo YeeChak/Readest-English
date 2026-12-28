@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('@/services/sync/providers/oauth/nativeAuth', () => ({
   authWithSafari: vi.fn(async ({ authUrl }: { authUrl: string; callbackScheme?: string }) => {
@@ -16,6 +16,10 @@ import { runIosOAuth } from '@/services/sync/providers/oauth/oauthIos';
 import { authWithSafari } from '@/services/sync/providers/oauth/nativeAuth';
 import type { FetchFn } from '@/services/sync/providers/oauth/tokenEndpoint';
 import type { OAuthClientConfig } from '@/services/sync/providers/oauth/oauthFlow';
+
+beforeEach(() => {
+  vi.mocked(authWithSafari).mockClear();
+});
 
 const CLIENT_ID = 'cid.apps.googleusercontent.com';
 

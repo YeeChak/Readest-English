@@ -57,6 +57,7 @@ import { interceptKeys } from '@/utils/bridge';
 import { eventDispatcher } from '@/utils/event';
 import { useDeviceControlStore } from '@/store/deviceStore';
 import { usePagination } from '@/app/reader/hooks/usePagination';
+import { subscribeReaderOverlays } from '@/app/reader/utils/readerOverlay';
 import type { FoliateView } from '@/types/view';
 
 const BOOK_KEY = 'book-1';
@@ -200,6 +201,50 @@ describe('usePagination volume keys with reader controls (#7246)', () => {
       expect(useDeviceControlStore.getState().volumeKeysIntercepted).toBe(true);
     } finally {
       menu.remove();
+    }
+  });
+
+  test('ignores page counters but notices a nested toast arriving and leaving', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const changed = vi.fn();
+    const unsubscribe = subscribeReaderOverlays(changed);
+    try {
+      host.textContent = '1';
+      await Promise.resolve();
+      host.innerHTML = '<span>2 <b>/ 30</b></span>';
+      await Promise.resolve();
+      expect(changed).not.toHaveBeenCalled();
+      host.innerHTML = '<div><span data-capture-invalidating-overlay="true">Saved</span></div>';
+      await Promise.resolve();
+      expect(changed).toHaveBeenCalledOnce();
+      host.remove();
+      await Promise.resolve();
+      expect(changed).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      host.remove();
+    }
+  });
+
+  test('updates the hardware keys as a mounted reading surface becomes a modal', async () => {
+    const panel = document.createElement('div');
+    panel.setAttribute('role', 'dialog');
+    document.body.append(panel);
+    try {
+      setup();
+      const intercepted = () => useDeviceControlStore.getState().volumeKeysIntercepted;
+      expect(intercepted()).toBe(true);
+      await act(async () => panel.setAttribute('aria-modal', 'true'));
+      expect(intercepted()).toBe(false);
+      await act(async () => panel.setAttribute('data-reading-surface', 'paragraph'));
+      expect(intercepted()).toBe(true);
+      await act(async () => panel.removeAttribute('data-reading-surface'));
+      expect(intercepted()).toBe(false);
+      await act(async () => panel.removeAttribute('aria-modal'));
+      expect(intercepted()).toBe(true);
+    } finally {
+      panel.remove();
     }
   });
 

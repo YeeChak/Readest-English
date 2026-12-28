@@ -1,7 +1,38 @@
-import { describe, expect, it } from 'vitest';
-import { splitTextIntoSentenceChunks } from '@/services/translators/utils';
+import { describe, expect, it, vi } from 'vitest';
+import { splitTextIntoChunks, splitTextIntoSentenceChunks } from '@/services/translators/utils';
 
 describe('splitTextIntoSentenceChunks', () => {
+  it.each([
+    ['word', 'abcdef \u0301more text', 10, 250],
+    ['clause', 'abcdef, \u0301more text than this', 18, 12],
+    ['sentence', 'Start. 🏿Alpha', 9, 250],
+  ] as const)('keeps a grapheme spanning a preferred %s break intact', (_, text, limit, sentence) => {
+    const chunks = splitTextIntoSentenceChunks(text, limit, sentence);
+    expect(chunks.join('')).toBe(text);
+    const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text);
+    let offset = 0;
+    for (const chunk of chunks) {
+      expect(graphemes.containing(offset)?.index).toBe(offset);
+      expect(chunk.length).toBeLessThanOrEqual(limit);
+      offset += chunk.length;
+    }
+  });
+
+  it('rejects a single cluster larger than the request limit', () => {
+    expect(() => splitTextIntoChunks('test👨‍👩‍👧‍👧', 5)).toThrow('cannot fit a grapheme');
+  });
+
+  it('skips segmentation if neither provider limit can be reached', () => {
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+    try {
+      expect(splitTextIntoSentenceChunks('', 600, 250)).toEqual([]);
+      expect(splitTextIntoSentenceChunks('One. Two.', 600, 250)).toEqual(['One. Two.']);
+      expect(segment).not.toHaveBeenCalled();
+    } finally {
+      segment.mockRestore();
+    }
+  });
+
   // The paragraph from #8462 at Yandex's limits: 600-character requests,
   // sentences over 250 split at clauses.
   it('never cuts a sentence at the initials of A. D. or B. C.', () => {

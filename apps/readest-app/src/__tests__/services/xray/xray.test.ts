@@ -108,7 +108,7 @@ const entity = (name: string, quote: string, passage = 0, aliases: string[] = []
 const reply = (...entities: object[]) => JSON.stringify({ entities });
 
 let db: NodeDatabaseService;
-beforeEach(async () => {
+beforeEach(async ({ task }) => {
   db = (await NodeDatabaseService.open(':memory:')) as NodeDatabaseService;
   await migrate(db, getMigrations('xray'));
   h.appService = { openDatabase: async () => db };
@@ -118,7 +118,17 @@ beforeEach(async () => {
   h.generateChatText.mockReset();
   useCustomTranslatorStore.setState({
     loaded: true,
-    translators: [{ id: 'llm', type: 'openai-compatible', name: 'LLM', addedAt: 1, updatedAt: 1 }],
+    // A broken reply lowers the model's batch limit for the rest of the session.
+    translators: [
+      {
+        id: 'llm',
+        model: task.id,
+        type: 'openai-compatible',
+        name: 'LLM',
+        addedAt: 1,
+        updatedAt: 1,
+      },
+    ],
   });
   useXRayStore.setState({ updates: {}, revision: 0 });
   __resetXRayStoreForTests();

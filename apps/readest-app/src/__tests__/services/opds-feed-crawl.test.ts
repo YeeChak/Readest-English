@@ -100,6 +100,58 @@ beforeEach(() => {
 });
 
 describe('checkFeedForNewItems directory crawl (#4272)', () => {
+  it('passes an abort signal to feed fetches and drops replies after opt-out', async () => {
+    const controller = new AbortController();
+    vi.mocked(fetchWithAuth).mockImplementationOnce(
+      async (url) =>
+        ({
+          ok: true,
+          url,
+          text: async () => {
+            controller.abort();
+            return feedXML('root', dirEntry('Ramona', RAMONA_URL));
+          },
+        }) as Response,
+    );
+    await expect(
+      checkFeedForNewItems(makeCatalog(), emptyState(), controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(vi.mocked(fetchWithAuth).mock.calls[0]?.[4]?.signal?.aborted).toBe(true);
+    expect(fetchWithAuth).toHaveBeenCalledOnce();
+  });
+
+  it('does not send native abort callbacks for pages already consumed', async () => {
+    const stop = new AbortController();
+    const canceled: string[] = [];
+    vi.mocked(fetchWithAuth).mockImplementation(async (url, _username, _password, _proxy, init) => {
+      init?.signal?.addEventListener('abort', () => canceled.push(url));
+      if (url !== BASE) stop.abort();
+      return {
+        ok: true,
+        url,
+        text: async () => feedXML('root', dirEntry('Ramona', RAMONA_URL)),
+      } as Response;
+    });
+    await expect(
+      checkFeedForNewItems(makeCatalog(), emptyState(), stop.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(canceled).toEqual([RAMONA_URL]);
+  });
+
+  it('stops HTML auto-discovery from fetching its own URL repeatedly', async () => {
+    const html =
+      '<html><head><link rel="alternate" type="application/atom+xml;profile=opds-catalog" href="' +
+      BASE +
+      '"></head></html>';
+    vi.mocked(fetchWithAuth).mockResolvedValueOnce({
+      ok: true,
+      url: BASE,
+      text: async () => html,
+    } as Response);
+    expect(await checkFeedForNewItems(makeCatalog(), emptyState())).toEqual([]);
+    expect(fetchWithAuth).toHaveBeenCalledOnce();
+  });
+
   it('collects books from subdirectories of a directory-style catalog', async () => {
     feeds[BASE] = feedXML(
       'Kids',

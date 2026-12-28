@@ -4,6 +4,7 @@ import { CapturedPageTurn, type CapturedTurnHost, type CapturedTurnStyle } from 
 export interface NativePaperCommand {
   op:
     | 'capture'
+    | 'prime'
     | 'abortCapture'
     | 'cover'
     | 'idle'
@@ -22,6 +23,10 @@ export interface NativePaperCommand {
   turnId?: number;
   released?: boolean;
   destination?: string;
+  next?: string;
+  previous?: string;
+  screenX?: number;
+  screenY?: number;
   x?: number;
   y?: number;
   width?: number;
@@ -39,6 +44,8 @@ export interface NativePaperCommand {
 }
 export interface NativePaperResult {
   ready?: boolean;
+  /** An interrupted, already uploaded preview is still resident on Android. */
+  retained?: boolean;
   touchTracked?: boolean;
   cancelled?: boolean;
   coverHeld?: boolean;
@@ -47,6 +54,10 @@ export interface NativePaperResult {
   keys?: string[];
 }
 type Rect = { x: number; y: number; width: number; height: number };
+type SwipeContact = { screenX: number; screenY: number; rtl: boolean };
+type SwipeSource =
+  | { key: string; rect: Rect }
+  | { downTime: number; acceptsContact?: () => boolean };
 type Session = { id: number; released: boolean; progress: number; grabY: number };
 type Scene = {
   session: Session;
@@ -57,6 +68,8 @@ type Scene = {
   /** Native can take a capture while this scene settles. */
   canPipelineCapture: boolean;
   deferNavigation?: boolean;
+  /** A native drag settling onto a known, static sheet. */
+  staticDestination?: string;
 };
 // The native scene outlives a page reload. Start each page load at its own
 // owner, or a reloaded reader inherits the old page's generation and every
@@ -70,11 +83,13 @@ export class NativePageTurn extends CapturedPageTurn {
   #owner = ++nextOwner;
   #generation = 0;
   #keys = new Set<string>();
+  #copying = new Map<number, string>();
   #dead = false;
   #session: Session | null = null;
   #scene: Scene | null = null;
   #queue: Promise<unknown> = Promise.resolve();
   #warming: Promise<boolean> | null = null;
+  #warmingCurrentKey: string | null = null;
   #warmingKey: string | null = null;
   #warmingDelta: number | null = null;
   #warmingStopAfterKey: string | null = null;
@@ -92,12 +107,14 @@ export class NativePageTurn extends CapturedPageTurn {
   #touchRetained = false;
   #coverHeld = false;
   #lastForward = true;
+  #stopStatus?: () => void;
 
   constructor(
     private host: CapturedTurnHost,
     private native: {
       renderer: Renderer;
       enabled: () => boolean;
+      canWarmAfterSettle?: () => boolean;
       call: (command: NativePaperCommand) => Promise<NativePaperResult>;
     },
   ) {
@@ -113,9 +130,72 @@ export class NativePageTurn extends CapturedPageTurn {
   canQueueNativeTurn(style: CapturedTurnStyle | null) {
     return style !== null && this.#eligible(style);
   }
-  /** Tag each bridge command with the reader owner and current pixel generation. */
+  // Only one start, settle or handoff can run on #queue at a time. A late
+  // bridge callback must not hold all subsequent gestures behind that step.
   #call(args: Omit<NativePaperCommand, 'owner' | 'generation'>) {
-    return this.native.call({ ...args, owner: this.#owner, generation: this.#generation });
+    const command = { ...args, owner: this.#owner, generation: this.#generation };
+    const { op } = command;
+    if (this.#dead || (op !== 'start' && op !== 'animate' && op !== 'finish')) {
+      return this.native.call(command);
+    }
+    const status = (
+      window as Window & {
+        readestPaperStatus?: EventTarget & { postMessage: (key: string) => void };
+      }
+    ).readestPaperStatus;
+    if (!status?.addEventListener || !status.removeEventListener) return this.native.call(command);
+
+    command.requestId = ++this.#request;
+    const reply = this.native.call(command);
+    // This is a read-only query, never a retry or a synthetic success. Android
+    // may have already drawn the frame and retired its native request timer.
+    const delay = op === 'animate' ? 240 : op === 'finish' ? 120 : 80;
+    let cleanup: () => void;
+    const receipt = new Promise<NativePaperResult>((resolve) => {
+      let listener: EventListener | undefined;
+      const timer = setTimeout(() => {
+        const ticket = [
+          command.owner,
+          command.generation,
+          command.turnId,
+          op,
+          command.requestId,
+        ].join('/');
+        listener = (event) => {
+          try {
+            const message = JSON.parse((event as MessageEvent<string>).data);
+            const result = message?.result;
+            if (
+              message?.ticket === ticket &&
+              result &&
+              typeof result === 'object' &&
+              !Array.isArray(result) &&
+              Object.values(result).every((v) => typeof v === 'boolean')
+            )
+              resolve(result);
+          } catch {
+            // A malformed or unrelated response cannot release the queue.
+          }
+        };
+        try {
+          status.addEventListener('message', listener);
+          status.postMessage(ticket);
+        } catch {
+          // Detached WebView. The original command still owns completion.
+        }
+      }, delay);
+      cleanup = () => {
+        clearTimeout(timer);
+        this.#stopStatus = undefined;
+        try {
+          if (listener) status.removeEventListener('message', listener);
+        } catch {
+          // A torn-down WebView cannot invalidate an already received reply.
+        }
+      };
+      this.#stopStatus = () => resolve({ ready: false, cancelled: true });
+    });
+    return Promise.race([reply, receipt]).finally(() => cleanup());
   }
   /** Read the current content bounds, rejecting empty capture regions. */
   #rect(): Rect | null {
@@ -184,8 +264,22 @@ export class NativePageTurn extends CapturedPageTurn {
     if (!this.#allowed() || signal?.aborted) return false;
     const generation = this.#generation;
     const requestId = ++this.#request;
+    this.#copying.set(requestId, key);
+    const scene = allowActive && this.#scene?.staticDestination ? this.#scene : null;
+    let retained: Promise<boolean> | undefined;
     const cancel = () => {
-      const ack = this.#call({ op: 'abortCapture', requestId }).catch(() => {});
+      // Input restores the live page synchronously. An upload can already
+      // have finished on Android while its reply is still crossing the bridge.
+      const interrupted = scene && this.#scene === scene && this.#touchRetained;
+      const ack = this.#call({
+        op: 'abortCapture',
+        requestId,
+        ...(interrupted ? { key, turnId: scene.session.id } : {}),
+      }).then(
+        (reply) => reply.retained === true,
+        () => false,
+      );
+      if (interrupted) retained = ack;
       this.#cancellations.add(ack);
       void ack.finally(() => this.#cancellations.delete(ack));
     };
@@ -206,34 +300,133 @@ export class NativePageTurn extends CapturedPageTurn {
       signal?.removeEventListener('abort', cancel);
       // Even if this capture was aborted mid-flight, an upload that already completed on
       // native may have evicted an older texture, so drop what native no longer holds.
-      // Native's list never adds a page back: one retaken as stale (`refreshCurrentPage`)
-      // stays out, and the aborted upload is dropped by its own `abortCapture`.
+      // The list alone never adds a page back. In particular it cannot restore
+      // a stale current page that refreshCurrentPage already discarded.
       if (generation === this.#generation && result.keys && !this.#invalidationHeld) {
         const resident = new Set(result.keys);
         for (const page of this.#keys) if (!resident.has(page)) this.#keys.delete(page);
       }
-      if (
-        generation !== this.#generation ||
-        signal?.aborted ||
-        !this.#allowed() ||
-        result.ready === false
-      )
+      if (signal?.aborted) {
+        // The abort acknowledgement and the original upload must both agree.
+        // Recheck the scene after the await, before adding any resident key.
+        if (!retained || result.ready !== true || !result.keys?.includes(key)) return false;
+        if (
+          !(await retained) ||
+          this.#scene !== scene ||
+          this.#invalidationHeld ||
+          this.host.isPreviewAllowed?.() === false
+        )
+          return false;
+      }
+      if (generation !== this.#generation || !this.#allowed() || result.ready === false)
         return false;
       this.#keys.add(key);
       while (this.#keys.size > 5) this.#keys.delete(this.#keys.values().next().value!);
       return true;
     } finally {
+      this.#copying.delete(requestId);
       signal?.removeEventListener('abort', cancel);
       await restore?.();
     }
+  }
+
+  /** The paginator checks shared spreads at an appended document or a trimmed end. */
+  isBeyondCapturedPages(doc: Document | null): boolean {
+    return (
+      this.native.renderer.isBeyondPageTurns?.(doc, [...this.#keys, ...this.#copying.values()]) ===
+      true
+    );
   }
 
   override get active() {
     return !!this.#scene || super.active;
   }
 
+  /** The Android DOWN notification can beat the iframe touchstart. It may
+   * offer existing textures only, without retaining a touch or moving the book. */
+  offerCachedSwipe(contact: SwipeContact, downTime: number, acceptsContact?: () => boolean) {
+    if (
+      nativeOwner !== this ||
+      this.#touchRetained ||
+      this.#scene ||
+      this.#session ||
+      this.#warming ||
+      this.#restoring ||
+      this.#keys.size < 2 ||
+      !this.#eligible('curl')
+    )
+      return;
+    this.#primeSwipe(contact, { downTime, acceptsContact });
+  }
+
+  /** Allow one Android contact to show an already cached curl before the
+   * move crosses the bridge. This never captures, queues or commits a turn. */
+  #primeSwipe(contact: SwipeContact, source: SwipeSource) {
+    const renderer = this.native.renderer;
+    if (
+      !renderer.previewPage ||
+      this.#invalidationHeld ||
+      this.#coverHeld ||
+      this.#keys.size < 2 ||
+      this.host.isPreviewAllowed?.() === false
+    )
+      return;
+    const columns = this.host.getColumnCount?.() ?? 1;
+    if (columns === 1 && this.host.isPageFlip?.()) return;
+    const channel = (
+      window as Window & { readestPaperPreview?: { postMessage: (message: string) => void } }
+    ).readestPaperPreview;
+    // A native DOWN has no queued fallback. Don't hit-test the WebView or
+    // ask the paginator for geometry until a hint can actually be delivered.
+    const early = 'downTime' in source;
+    if (early && (!channel || !this.#allowed() || source.acceptsContact?.() === false)) return;
+    const key = early ? this.#key() : source.key;
+    if (!key || !this.#keys.has(key)) return;
+    const resident = (delta: number) => {
+      const page = this.#key(delta);
+      return page && page !== key && this.#keys.has(page) ? page : undefined;
+    };
+    const previous = renderer.atStart ? undefined : resident(-1);
+    const next = renderer.atEnd ? undefined : resident(1);
+    if (!previous && !next) return;
+    const rect = early ? this.#rect() : source.rect;
+    if (!rect) return;
+    const offer = {
+      turnId: this.#turn + 1,
+      key,
+      previous,
+      next,
+      columns,
+      ...rect,
+      ...contact,
+    };
+    // The WebView can deliver this one-way hint directly to its UI thread.
+    // Capture, drag ownership and navigation still require the normal bridge.
+    if (channel) {
+      const downTime = early ? source.downTime : undefined;
+      try {
+        channel.postMessage(
+          JSON.stringify({ ...offer, owner: this.#owner, generation: this.#generation, downTime }),
+        );
+        return;
+      } catch {
+        // The WebView may be detaching. The ordinary bridge is still safe.
+      }
+    }
+    // Only the ordinary DOM contact may fall back to a queued bridge command.
+    if (!early) void this.#call({ op: 'prime', ...offer }).catch(() => {});
+  }
+
+  /** A cancelled preview can still be restoring the live page under its cover. */
+  get retiringPreparation() {
+    return this.#abort?.signal.aborted ? this.#warming : null;
+  }
+
   /** Warm the current and adjacent native sheets under a cover without committing navigation. */
-  override prepareCapture(style: CapturedTurnStyle = 'curl'): Promise<boolean> {
+  override prepareCapture(
+    style: CapturedTurnStyle = 'curl',
+    contact?: SwipeContact,
+  ): Promise<boolean> {
     if (!this.#eligible(style)) return super.prepareCapture(style);
     this.#claim();
     if (this.#dead || this.#scene || this.#session) return Promise.resolve(false);
@@ -248,12 +441,24 @@ export class NativePageTurn extends CapturedPageTurn {
       const adjacent = this.#key(delta);
       return !!adjacent && !this.#keys.has(adjacent);
     });
-    if (this.#keys.has(key) && !missingAdjacent) return Promise.resolve(true);
+    if (this.#keys.has(key) && !missingAdjacent) {
+      if (currentOnly && contact) this.#primeSwipe(contact, { key, rect });
+      if (!currentOnly) this.native.renderer.resumePaperPreload?.();
+      return Promise.resolve(true);
+    }
     const abort = new AbortController();
     this.#abort = abort;
     const run = (async () => {
-      if (!(await this.#capture(key, rect, abort.signal))) return false;
-      if (abort.signal.aborted || this.#touchRetained) return !abort.signal.aborted;
+      // The first drag can arrive between DOWN and the current PixelCopy completing.
+      // Let it await this copy, then choose its own neighbour, even on a reverse drag.
+      this.#warmingCurrentKey = key;
+      try {
+        if (!(await this.#capture(key, rect, abort.signal))) return false;
+      } finally {
+        this.#warmingCurrentKey = null;
+      }
+      if (abort.signal.aborted || this.#touchRetained || this.#warmingHandoffToTurnId !== null)
+        return !abort.signal.aborted;
       const toWarm = deltas.filter((delta) => {
         const adjacent = this.#key(delta);
         return !!adjacent && !this.#keys.has(adjacent);
@@ -300,6 +505,15 @@ export class NativePageTurn extends CapturedPageTurn {
           await this.#call({ op: 'idle' });
         }
       }
+      // Release the paginator's queued section only after lowering the
+      // cover. A gesture taking over the preview still has priority.
+      if (
+        !abort.signal.aborted &&
+        !this.#touchRetained &&
+        this.#warmingHandoffToTurnId === null &&
+        this.#allowed()
+      )
+        this.native.renderer.resumePaperPreload?.();
       return !abort.signal.aborted;
     })()
       .catch(() => {
@@ -325,7 +539,7 @@ export class NativePageTurn extends CapturedPageTurn {
    * current page leaves the viewport alone, so it keeps running. */
   override retainPreparedCapture() {
     this.#touchRetained = true;
-    if (this.#warmingKey) this.#stopWarm();
+    if (this.#warmingKey || this.#scene?.staticDestination) this.#stopWarm();
     super.retainPreparedCapture();
   }
   /** Release touch retention so subsequent idle warm-ups can preview neighbours again. */
@@ -392,6 +606,7 @@ export class NativePageTurn extends CapturedPageTurn {
     this.#lastForward = forward;
     // The turn takes over the touch, so warm-ups after it preview neighbours again.
     this.#touchRetained = false;
+    if (this.#scene?.staticDestination) this.#stopWarm();
     if (this.#scene && !this.#session)
       void this.#call({ op: 'complete', turnId: this.#scene.session.id }).catch(() => {});
     if (this.#session) void this.endDrag(false).catch(() => {});
@@ -402,7 +617,7 @@ export class NativePageTurn extends CapturedPageTurn {
       this.#warmingHandoffToTurnId = session.id;
       if (this.#warmingKey && this.#warmingDelta === wantedDelta) {
         this.#warmingStopAfterKey = this.#warmingKey;
-      } else {
+      } else if (!this.#warmingCurrentKey || this.#warmingCurrentKey !== this.#key()) {
         this.#stopWarm();
       }
     }
@@ -425,7 +640,8 @@ export class NativePageTurn extends CapturedPageTurn {
       try {
         await this.host.onBeforeCapture?.('curl');
         let destination = this.#key(forward ? 1 : -1);
-        const resident = !!destination && this.#keys.has(key) && this.#keys.has(destination);
+        const currentResident = this.#keys.has(key);
+        const resident = !!destination && currentResident && this.#keys.has(destination);
         if (!(await this.#capture(key, rect))) return false;
         if (!resident) {
           if (!this.#coverHeld) {
@@ -475,14 +691,25 @@ export class NativePageTurn extends CapturedPageTurn {
         if (result.ready === false) throw new Error('Native paper scene was not started');
         if (this.#dead || this.#scene !== scene || !this.#allowed()) return false;
         this.#coverHeld = false;
-        // A released Android RuntimeShader turn holds an opaque sheet and
-        // defers navigation until settle. Hiding the static WebView here would
-        // invalidate its tiles twice. Live drags and pipelined turns still freeze.
-        if (!session.released || !result.deferNavigation) this.#freezeWebView();
-        scene.started = true;
         scene.touchTracked = result.touchTracked === true;
         scene.canPipelineCapture = result.canPipelineCapture === true;
         scene.deferNavigation = result.deferNavigation === true;
+        // The opaque Android sheet tracks the drag without moving the resident
+        // WebView. Hiding its tiles here would force a repaint on the same
+        // RenderThread as the first curl frames. Cold or moving pages still freeze.
+        // A missed neighbour still needs the WebView frozen while moving.
+        // Once it settles, restart prefetch under that same sheet instead of
+        // first lowering the cover and then raising it to copy the next page.
+        const canWarm =
+          scene.deferNavigation &&
+          (resident || (currentResident && !session.released && !scene.navigated)) &&
+          scene.touchTracked &&
+          !scene.canPipelineCapture &&
+          this.host.isPreviewAllowed?.() !== false;
+        if (canWarm) scene.staticDestination = destination;
+        const staticDrag = canWarm && resident;
+        if (!scene.deferNavigation || (!session.released && !staticDrag)) this.#freezeWebView();
+        scene.started = true;
         if (
           !scene.touchTracked &&
           !session.released &&
@@ -606,7 +833,29 @@ export class NativePageTurn extends CapturedPageTurn {
         // The final reading position is settled. A later presentation error
         // must not undo a committed turn or repeat an already completed rollback.
         scene.navigated = false;
-        if (confirmed) this.#lastForward = scene.forward;
+        if (confirmed) {
+          this.#lastForward = scene.forward;
+          // The final native frame is already opaque. Prepare one more sheet
+          // behind it instead of lowering and re-raising the very same cover.
+          // No WebView layout or PixelCopy competes with a moving curl.
+          if (
+            scene.staticDestination &&
+            this.#turn === session.id &&
+            !this.#touchRetained &&
+            !this.#invalidationHeld &&
+            this.native.canWarmAfterSettle?.() &&
+            this.#key() === scene.staticDestination &&
+            this.#keys.has(scene.staticDestination)
+          ) {
+            const abort = new AbortController();
+            this.#abort = abort;
+            try {
+              await this.#captureAhead(scene.forward, abort.signal);
+            } finally {
+              if (this.#abort === abort) this.#abort = null;
+            }
+          }
+        }
         if (!confirmed) await this.host.onCancelled?.('curl');
         // When another turn is already queued behind this one, keep the native
         // cover up instead of dropping it and re-covering for the next page.
@@ -645,21 +894,27 @@ export class NativePageTurn extends CapturedPageTurn {
       this.#thawWebView();
       await this.#navigate(scene.forward);
       scene.navigated = true;
-      if (
-        !scene.canPipelineCapture ||
-        !this.native.renderer.previewPage ||
-        this.host.isPreviewAllowed?.() === false
-      )
-        return;
-      const rect = this.#rect();
-      const next = this.#key(scene.forward ? 1 : -1);
-      if (signal.aborted || !rect || !next || this.#keys.has(next) || !this.#allowed()) return;
-      await this.native.renderer
-        .previewPage(scene.forward, () => this.#capture(next, rect, signal, true), signal)
-        .catch(() => {});
+      if (scene.canPipelineCapture) await this.#captureAhead(scene.forward, signal);
     } finally {
       if (this.#lookaheadAbort === abort) this.#lookaheadAbort = null;
     }
+  }
+
+  /** Optional work under a native cover. Never navigate to fill a missing page. */
+  async #captureAhead(forward: boolean, signal: AbortSignal) {
+    if (
+      signal.aborted ||
+      !this.native.renderer.previewPage ||
+      this.host.isPreviewAllowed?.() === false
+    )
+      return;
+    const next = this.#key(forward ? 1 : -1);
+    if (!next || this.#keys.has(next) || !this.#allowed()) return;
+    const rect = this.#rect();
+    if (!rect) return;
+    await this.native.renderer
+      .previewPage(forward, () => this.#capture(next, rect, signal, true), signal)
+      .catch(() => {});
   }
 
   /** Roll back a failed cold turn and release its cover without reusing stale texture keys. */
@@ -700,6 +955,7 @@ export class NativePageTurn extends CapturedPageTurn {
   override dispose() {
     if (this.#dead) return;
     this.#dead = true;
+    this.#stopStatus?.();
     if (nativeOwner === this) nativeOwner = null;
     this.#abort?.abort();
     this.#lookaheadAbort?.abort();

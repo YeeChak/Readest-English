@@ -1,140 +1,184 @@
+import { useCallback, useEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useFeatureEnabled, isFeatureEnabled } from '@/services/features/registry';
-import { useCallback, useEffect, useMemo } from 'react';
 import { useSettingsStore } from '@/store/settingsStore';
-import { useBookDataStore, useBookConfig } from '@/store/bookDataStore';
+import { useBookDataStore } from '@/store/bookDataStore';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import { eventDispatcher } from '@/utils/event';
 import { debounce } from '@/utils/debounce';
 import { getPublicCoverUrl } from '@/utils/cover';
 import { recordFlow } from '@/services/sync/dataFlow/log';
+import type { BookNote } from '@/types/book';
 
 const READWISE_SYNC_DEBOUNCE_MS = 5000;
+// Split views of the same book share a cursor and must not post the same batch.
+const uploads = new Map<string, Promise<void>>();
 
-const recordPush = (bookTitle: string, count: number, error?: string) =>
-  recordFlow({ connector: 'readwise', direction: 'push', kind: 'notes', bookTitle, count, error });
+const editedAt = (note: BookNote) => Math.max(note.updatedAt ?? 0, note.deletedAt ?? 0);
 
 export const useReadwiseSync = (bookKey: string) => {
   const enabled = useFeatureEnabled('readwise');
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
-  const getConfig = useBookDataStore((s) => s.getConfig);
-  const getBookData = useBookDataStore((s) => s.getBookData);
-
-  // Read settings from store at call time to avoid stale closures
-  const updateLastSyncedAt = useCallback(
-    async (timestamp: number) => {
-      const { settings, setSettings, saveSettings } = useSettingsStore.getState();
-      const newSettings = {
-        ...settings,
-        readwise: { ...settings.readwise, lastSyncedAt: timestamp },
-      };
-      setSettings(newSettings);
-      await saveSettings(envConfig, newSettings);
-    },
-    [envConfig],
+  const manual = useRef<(() => Promise<void>) | null>(null);
+  const pushAllHighlights = useCallback(async () => {
+    await manual.current?.();
+  }, []);
+  const connection = useSettingsStore(
+    useShallow(({ settings: { readwise } }) =>
+      enabled && readwise?.enabled && readwise.accessToken
+        ? {
+            accessToken: readwise.accessToken,
+            baseUrl: readwise.baseUrl,
+            cover: readwise.includeCoverImage ?? true,
+          }
+        : null,
+    ),
   );
 
-  // useMemo (not useCallback) so the debounce timer isn't reset on every render
-  const debouncedPush = useMemo(
-    () =>
-      debounce(async () => {
-        const { settings } = useSettingsStore.getState();
-        if (
-          !isFeatureEnabled('readwise') ||
-          !settings.readwise?.enabled ||
-          !settings.readwise?.accessToken
-        )
-          return;
-        const { ReadwiseClient } = await import('@/services/readwise');
-        const client = new ReadwiseClient(settings.readwise);
-        const book = getBookData(bookKey)?.book;
-        const config = getConfig(bookKey);
-        if (!book || !config?.booknotes) return;
+  useEffect(() => {
+    if (!connection) return;
+    let disposed = false;
+    let uploading: AbortController | undefined;
+    const current = () => {
+      const { readwise } = useSettingsStore.getState().settings;
+      return (
+        !disposed &&
+        isFeatureEnabled('readwise') &&
+        readwise?.enabled &&
+        readwise.accessToken === connection.accessToken &&
+        readwise.baseUrl === connection.baseUrl &&
+        (readwise.includeCoverImage ?? true) === connection.cover
+      );
+    };
 
-        const lastSyncedAt = settings.readwise.lastSyncedAt ?? 0;
-        const newNotes = config.booknotes.filter(
-          (n) => n.updatedAt > lastSyncedAt || (n.deletedAt ?? 0) > lastSyncedAt,
-        );
-        if (newNotes.length === 0) return;
+    const push = async (all: boolean) => {
+      if (!current()) return;
+      const { getBookData, getConfig } = useBookDataStore.getState();
+      const book = getBookData(bookKey)?.book;
+      const notes = getConfig(bookKey)?.booknotes;
+      if (!book || !notes) return;
 
-        const coverImageUrl =
-          (settings.readwise.includeCoverImage ?? true)
-            ? await getPublicCoverUrl(book, appService)
-            : undefined;
-        const result = await client.pushHighlights(newNotes, book, coverImageUrl);
-        recordPush(book.title, result.sent ?? 0, result.success ? undefined : result.message);
-        if (result.success) {
-          await updateLastSyncedAt(Date.now());
+      const { readwise } = useSettingsStore.getState().settings;
+      const cursors = readwise.noteCursors;
+      const baseline = cursors?.baseline ?? readwise.lastSyncedAt ?? 0;
+      const cutoff = cursors?.byBook[book.hash] ?? baseline;
+      const batch = all ? notes : notes.filter((note) => editedAt(note) > cutoff);
+      if (!all && batch.length === 0) return;
+      // An edit made during the import or POST belongs to the next batch.
+      const through = batch.reduce((time, note) => Math.max(time, editedAt(note)), cutoff);
+      const { ReadwiseClient } = await import('@/services/readwise');
+      if (!current()) return;
+      const cover = connection.cover ? await getPublicCoverUrl(book, appService) : undefined;
+      if (!current()) return;
+      // Tauri attaches abort handlers for the request and response. Retire
+      // each signal with its own POST instead of accumulating them until close.
+      uploading = new AbortController();
+      const result = await new ReadwiseClient(readwise).pushHighlights(
+        batch,
+        book,
+        cover,
+        uploading.signal,
+      );
+      uploading = undefined;
+      if (!current()) return;
+
+      recordFlow({
+        connector: 'readwise',
+        direction: 'push',
+        kind: 'notes',
+        bookTitle: book.title,
+        count: result.sent ?? 0,
+        error: result.success ? undefined : result.message,
+      });
+      if (!result.success) {
+        if (all) {
+          const message = result.isNetworkError
+            ? _('Readwise sync failed: no internet connection')
+            : _('Readwise sync failed: {{error}}', { error: result.message });
+          eventDispatcher.dispatch('toast', { message, type: 'error' });
         } else if (!result.isNetworkError) {
           console.error('Readwise sync failed:', result.message);
         }
-      }, READWISE_SYNC_DEBOUNCE_MS),
-    [bookKey, getBookData, getConfig, updateLastSyncedAt, appService],
-  );
+        return;
+      }
 
-  // Manual "Push All": sends every annotation/excerpt/bookmark regardless of sync timestamp
-  const pushAllHighlights = useCallback(async () => {
-    const { settings } = useSettingsStore.getState();
-    if (
-      !isFeatureEnabled('readwise') ||
-      !settings.readwise?.enabled ||
-      !settings.readwise?.accessToken
-    )
-      return;
-    const { ReadwiseClient } = await import('@/services/readwise');
-    const client = new ReadwiseClient(settings.readwise);
-    const book = getBookData(bookKey)?.book;
-    const config = getConfig(bookKey);
-    if (!book || !config?.booknotes) return;
-
-    const coverImageUrl =
-      (settings.readwise.includeCoverImage ?? true)
-        ? await getPublicCoverUrl(book, appService)
-        : undefined;
-    const result = await client.pushHighlights(config.booknotes, book, coverImageUrl);
-    recordPush(book.title, result.sent ?? 0, result.success ? undefined : result.message);
-    if (result.success) {
-      await updateLastSyncedAt(Date.now());
-      eventDispatcher.dispatch('toast', {
-        message: _('Highlights synced to Readwise'),
-        type: 'success',
-      });
-    } else {
-      const message = result.isNetworkError
-        ? _('Readwise sync failed: no internet connection')
-        : _('Readwise sync failed: {{error}}', { error: result.message });
-      eventDispatcher.dispatch('toast', { message, type: 'error' });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookKey, getBookData, getConfig, updateLastSyncedAt, appService]);
-
-  // Cancel any pending debounced sync on unmount to avoid background network requests
-  useEffect(() => {
-    return () => {
-      debouncedPush.cancel();
+      const { settings, setSettings, saveSettings } = useSettingsStore.getState();
+      const latest = settings.readwise.noteCursors;
+      const next = {
+        ...settings,
+        readwise: {
+          ...settings.readwise,
+          lastSyncedAt: Date.now(),
+          noteCursors: {
+            baseline: latest?.baseline ?? baseline,
+            byBook: {
+              ...latest?.byBook,
+              [book.hash]: Math.max(through, latest?.byBook[book.hash] ?? 0),
+            },
+          },
+        },
+      };
+      setSettings(next);
+      await saveSettings(envConfig, next);
+      if (all && current()) {
+        eventDispatcher.dispatch('toast', {
+          message: _('Highlights synced to Readwise'),
+          type: 'success',
+        });
+      }
     };
-  }, [debouncedPush, enabled]);
 
-  // Listen for manual push-all events dispatched from BookMenu / BooknoteView
-  useEffect(() => {
-    if (!enabled) return;
-    const handlePushAll = async (e: CustomEvent) => {
+    // Read the live notes and cursor only after the previous upload settles.
+    const bookId = bookKey.split('-')[0]!;
+    const enqueue = (all: boolean) => {
+      const task: Promise<void> = (uploads.get(bookId) ?? Promise.resolve())
+        .then(() => push(all))
+        .catch((error) => {
+          uploading = undefined;
+          if (!current()) return;
+          const reason = error instanceof Error ? error.name : 'Error';
+          if (all)
+            eventDispatcher.dispatch('toast', {
+              message: _('Readwise sync failed: {{error}}', { error: reason }),
+              type: 'error',
+            });
+          else console.error('Readwise sync failed:', reason);
+        })
+        .finally(() => {
+          if (uploads.get(bookId) === task) uploads.delete(bookId);
+        });
+      uploads.set(bookId, task);
+      return task;
+    };
+    manual.current = () => enqueue(true);
+    const handlePushAll = (e: CustomEvent) => {
       if (e.detail.bookKey !== bookKey) return;
-      await pushAllHighlights();
+      return enqueue(true);
     };
     eventDispatcher.on('readwise-push-all', handlePushAll);
-    return () => {
-      eventDispatcher.off('readwise-push-all', handlePushAll);
-    };
-  }, [enabled, bookKey, pushAllHighlights]);
 
-  // Auto-sync whenever booknotes change; debouncedPush reads enabled state internally
-  const config = useBookConfig(bookKey);
-  useEffect(() => {
-    if (enabled) debouncedPush();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, debouncedPush, config?.booknotes]);
+    const schedule = debounce(() => enqueue(false), READWISE_SYNC_DEBOUNCE_MS);
+    let previous: BookNote[] | undefined;
+    const watchNotes = () => {
+      const notes = useBookDataStore.getState().getConfig(bookKey)?.booknotes;
+      if (notes === previous) return;
+      previous = notes;
+      if (notes?.length) schedule();
+      else schedule.cancel();
+    };
+    watchNotes();
+    const unsubscribe = useBookDataStore.subscribe(watchNotes);
+    return () => {
+      manual.current = null;
+      unsubscribe();
+      schedule.cancel();
+      eventDispatcher.off('readwise-push-all', handlePushAll);
+      disposed = true;
+      uploading?.abort();
+    };
+  }, [connection, bookKey, appService, envConfig, _]);
 
   return { pushAllHighlights };
 };

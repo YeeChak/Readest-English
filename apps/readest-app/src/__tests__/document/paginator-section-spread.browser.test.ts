@@ -210,6 +210,31 @@ describe('paginator starts sections and page breaks on a new spread (browser)', 
     expect(pageOf(el, 'b-0')).toBe(1);
   });
 
+  it('reports the visible chapter after a shared spread shrinks back to one column', async () => {
+    const el = await openAt(
+      { sections: [makeSection(fill('a', 1)), makeSection(fill('b', 2))] },
+      1,
+    );
+    expect(pageOf(el, 'b-0')).toBe(1);
+
+    // Keep the anchor on b. Widening puts a on the left, then narrowing
+    // removes a from the viewport without a page turn.
+    let visible = '';
+    el.addEventListener('relocate', (event) => {
+      const { index, range } = (event as CustomEvent<{ index: number; range: Range }>).detail;
+      visible = `${index}:${range.toString().trim()}`;
+    });
+    for (const [width, expected] of [
+      [390, '1:b page 0'],
+      [1000, '0:a page 0'],
+      [390, '1:b page 0'],
+    ] as const) {
+      visible = '';
+      el.style.width = `${width}px`;
+      await expect.poll(() => visible, { timeout: 3000 }).toBe(expected);
+    }
+  });
+
   it('starts a page-spread-left section on a left page', async () => {
     const book = {
       sections: [makeSection(fill('a', 1)), makeSection(fill('b', 2), { pageSpread: 'left' })],

@@ -29,6 +29,17 @@ export const useXRayNames = (
   // The names underlined, null when none are, and what they were marked for.
   const names = useRef<string[] | null>(null);
   const marked = useRef<{ view?: FoliateView; key: string }>({ key: '' });
+  // Disabling the module unmounts its reader effects. Remove live underlines
+  // only when leaving the view, never on a normal position update.
+  useEffect(
+    () => () => {
+      if (!view || !names.current) return;
+      names.current = null;
+      marked.current = { key: '' };
+      for (const { doc } of view.renderer.getContents()) if (doc) markXRayNames(doc, []);
+    },
+    [view],
+  );
   useEffect(() => {
     // Off, the page is left alone unless names were underlined to clear.
     if (!view) return;

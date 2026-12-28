@@ -3,9 +3,17 @@ import { describe, expect, test, vi } from 'vitest';
 
 import type { Book, BookConfig } from '@/types/book';
 import { FileSyncEngine } from '@/services/sync/file/engine';
-import { FileSyncError, type FileSyncProvider } from '@/services/sync/file/provider';
+import {
+  FileSyncError,
+  type FileSyncProvider,
+  SyncConflictError,
+} from '@/services/sync/file/provider';
 import type { LocalStore } from '@/services/sync/file/localStore';
-import type { RemoteBookConfig, RemoteLibraryIndex } from '@/services/sync/file/wire';
+import {
+  buildRemotePayload,
+  type RemoteBookConfig,
+  type RemoteLibraryIndex,
+} from '@/services/sync/file/wire';
 
 /**
  * Coverage for the engine paths the behavior-preservation gate
@@ -61,6 +69,223 @@ const fakeStore = (opts: Partial<LocalStore> = {}): LocalStore => ({
   updateBookMetadata: opts.updateBookMetadata ?? (async () => {}),
   deleteBookLocally: opts.deleteBookLocally ?? (async () => {}),
   markBooksUploaded: opts.markBooksUploaded ?? (async () => {}),
+});
+
+describe('per-backend reading data', () => {
+  const book = makeBook('a', { progress: [21, 90] });
+  const local: BookConfig = {
+    updatedAt: 100,
+    progress: [21, 90],
+    location: 'local-position',
+    xpointer: 'local-pointer',
+    booknotes: [
+      {
+        id: 'mine',
+        type: 'annotation',
+        cfi: 'my-cfi',
+        note: 'private',
+        updatedAt: 10,
+        createdAt: 5,
+      },
+    ],
+  };
+  const peer = buildRemotePayload(
+    book,
+    {
+      updatedAt: 20,
+      location: 'peer-position',
+      progress: [2, 90],
+      booknotes: [{ ...local.booknotes![0]!, id: 'peer', note: 'peer', deletedAt: 30 }],
+    },
+    'peer',
+  );
+
+  test.each([
+    true,
+    false,
+  ])('a fresh remote only receives enabled fields (conditional writes %s)', async (cas) => {
+    const writes: RemoteBookConfig[] = [];
+    const provider = fakeProvider({
+      writeText: async (_, body) => {
+        writes.push(JSON.parse(body));
+      },
+    });
+    if (cas)
+      provider.put = async (_, body) => {
+        writes.push(JSON.parse(String(body)));
+        return { size: 1 };
+      };
+    await new FileSyncEngine(provider, fakeStore(), { syncProgress: false }).pushBookConfig(
+      book,
+      local,
+      'd',
+    );
+    await new FileSyncEngine(provider, fakeStore(), { syncNotes: false }).pushBookConfig(
+      book,
+      local,
+      'd',
+    );
+    expect(writes.map(({ config, booknotes }) => ({ config, booknotes }))).toEqual([
+      { config: { updatedAt: 0 }, booknotes: local.booknotes },
+      { config: buildRemotePayload(book, local, 'd').config, booknotes: [] },
+    ]);
+  });
+
+  test.each([
+    true,
+    false,
+  ])('send-only publishes local progress and respects the notes switch with conditional writes (notes %s)', async (syncNotes) => {
+    const sent: RemoteBookConfig[] = [];
+    const newer = { ...peer, config: { ...peer.config, updatedAt: 300 } };
+    const provider = fakeProvider({
+      head: async () => ({ etag: 'live' }),
+      readText: async (path) =>
+        path.endsWith('library.json') ? JSON.stringify(makeIndex([book])) : JSON.stringify(newer),
+    });
+    provider.put = async (_, body, options) => {
+      expect(options?.ifMatch).toBe('live');
+      sent.push(JSON.parse(String(body)));
+      return { etag: 'saved' };
+    };
+    const saveBookConfig = vi.fn();
+    const engine = new FileSyncEngine(
+      provider,
+      fakeStore({ loadConfig: async () => local, saveBookConfig }),
+      { syncNotes },
+    );
+    const result = await engine.syncLibrary([book], {
+      strategy: 'send',
+      deviceId: 'd',
+      syncBooks: false,
+      fullSync: true,
+    });
+    expect(result.failures).toBe(0);
+    expect(saveBookConfig).not.toHaveBeenCalled();
+    expect(sent[0]?.config.location).toBe(local.location);
+    expect(sent[0]?.booknotes).toEqual(syncNotes ? local.booknotes : peer.booknotes);
+  });
+
+  test('a notes-only pull and push keep independent reading positions and clocks', async () => {
+    const captured: Captured = { writes: [] };
+    const provider = fakeProvider({ readText: async () => JSON.stringify(peer), captured });
+    const engine = new FileSyncEngine(provider, fakeStore(), { syncProgress: false });
+    const pull = await engine.pullBookConfig(book, { ...local, updatedAt: 1 });
+    expect(pull.mergedConfig).toMatchObject({
+      location: local.location,
+      progress: local.progress,
+      updatedAt: 1,
+    });
+    expect(pull.mergedNotes).toHaveLength(2);
+    await engine.pushBookConfig(book, local, 'd');
+    const sent = JSON.parse(captured.writes[0]!.body);
+    expect(sent.config).toEqual(peer.config);
+    expect(sent.booknotes).toHaveLength(2);
+  });
+
+  test('unknown reader state cannot overwrite an unreadable peer and re-merges after recovery', async () => {
+    const captured: Captured = { writes: [] };
+    const readText = vi
+      .fn()
+      .mockResolvedValueOnce('invalid')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(JSON.stringify(peer));
+    const engine = new FileSyncEngine(fakeProvider({ captured, readText }), fakeStore());
+    await expect(engine.readBookConfig(book)).rejects.toThrow('Invalid remote book config');
+    await expect(
+      engine.pushBookConfig(book, local, 'd', { mergeBeforeWrite: true }),
+    ).rejects.toThrow('offline');
+    expect(captured.writes).toEqual([]);
+    await engine.pushBookConfig(book, local, 'd', { mergeBeforeWrite: true });
+    const sent: RemoteBookConfig = JSON.parse(captured.writes[0]!.body);
+    expect(sent.booknotes).toEqual([...local.booknotes!, ...peer.booknotes]);
+  });
+
+  test('progress only leaves both note sets intact and re-reads them on conflict', async () => {
+    const provider = fakeProvider({
+      readText: vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify(peer))
+        .mockResolvedValueOnce(JSON.stringify(peer))
+        .mockResolvedValueOnce(JSON.stringify({ ...peer, booknotes: [] }))
+        .mockResolvedValue(null),
+    });
+    const sent: RemoteBookConfig[] = [];
+    provider.put = async (path, body) => {
+      sent.push(JSON.parse(String(body)));
+      if (sent.length < 3) throw new SyncConflictError(path, '*');
+      return { size: 1 };
+    };
+    const engine = new FileSyncEngine(provider, fakeStore(), { syncNotes: false });
+    expect((await engine.pullBookConfig(book, local)).mergedConfig?.booknotes).toBe(
+      local.booknotes,
+    );
+    await engine.pushBookConfig(book, local, 'd');
+    expect(sent.map((row) => row.booknotes)).toEqual([peer.booknotes, [], []]);
+    expect(sent.every((row) => row.config.location === local.location)).toBe(true);
+  });
+
+  test('legacy writes preserve a changed remote on parent retry and reject invalid remote data', async () => {
+    const readText = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify(peer))
+      .mockResolvedValueOnce(
+        JSON.stringify({ ...peer, config: { updatedAt: 31, location: 'moved' } }),
+      )
+      .mockResolvedValueOnce(JSON.stringify({ ...peer, bookHash: 'other' }))
+      .mockResolvedValueOnce(JSON.stringify({ ...peer, booknotes: 'corrupt' }));
+    const writeText = vi.fn().mockRejectedValueOnce(new FileSyncError('parent', 'UNKNOWN', 409));
+    const engine = new FileSyncEngine(fakeProvider({ readText, writeText }), fakeStore(), {
+      syncProgress: false,
+    });
+    await engine.pushBookConfig(book, local, 'd');
+    expect(JSON.parse(writeText.mock.calls[1]![1]).config).toEqual({
+      updatedAt: 31,
+      location: 'moved',
+    });
+    await expect(engine.pushBookConfig(book, local, 'd')).rejects.toThrow();
+    await expect(engine.pushBookConfig(book, local, 'd')).rejects.toThrow();
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
+  test('with both groups disabled the library still syncs covers, titles and files without config I/O', async () => {
+    const captured: Captured = { writes: [] };
+    const remote = makeBook('a', { title: 'peer title', progress: [2, 90], updatedAt: 30 });
+    const readText = vi.fn(async (path: string) =>
+      path.endsWith('library.json')
+        ? JSON.stringify({ schemaVersion: 1, books: [remote], updatedAt: 30 })
+        : null,
+    );
+    const provider = fakeProvider({ readText, captured });
+    const loadConfig = vi.fn(async () => local);
+    const updateBookMetadata = vi.fn();
+    const store = fakeStore({
+      loadConfig,
+      updateBookMetadata,
+      loadBookCover: async () => ({ bytes: new ArrayBuffer(8), size: 8 }),
+      loadBookFile: async () => ({ bytes: new ArrayBuffer(12), size: 12 }),
+    });
+    const engine = new FileSyncEngine(provider, store, { syncNotes: false, syncProgress: false });
+    const res = await engine.syncLibrary([book, makeBook('new', { progress: [45, 80] })], {
+      deviceId: 'd',
+      fullSync: true,
+      syncBooks: true,
+    });
+    expect(res).toMatchObject({
+      configsUploaded: 0,
+      configsDownloaded: 0,
+      failures: 0,
+      coversUploaded: 2,
+      filesUploaded: 2,
+    });
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(readText.mock.calls.every(([path]) => path.endsWith('library.json'))).toBe(true);
+    expect(updateBookMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'peer title', progress: book.progress }),
+    );
+    expect(captured.writes).toHaveLength(1);
+    const index: RemoteLibraryIndex = JSON.parse(captured.writes[0]!.body);
+    expect(index.books.map((b) => b.progress)).toEqual([remote.progress, undefined]);
+  });
 });
 
 describe('FileSyncEngine.pushBookFile — streaming upload', () => {
@@ -386,6 +611,205 @@ const makeEnvelope = (over: Partial<RemoteBookConfig> = {}): RemoteBookConfig =>
 
 const configWrites = (captured: Captured) =>
   captured.writes.filter((w) => w.path.endsWith('config.json'));
+
+describe('full library config reconciliation', () => {
+  const full = { syncBooks: false, fullSync: true, deviceId: 'local' };
+  const book = makeBook('h1');
+  const remote = makeEnvelope({ config: { updatedAt: 50, location: 'peer' } });
+  const local = { updatedAt: 1, location: 'here' };
+
+  test.each([
+    'receive',
+    'silent',
+  ] as const)('restores an absent config without publishing an empty replacement (%s)', async (strategy) => {
+    const captured: Captured = { writes: [] };
+    const saveBookConfig = vi.fn();
+    const readText = vi.fn(async (path: string) =>
+      path.endsWith('library.json') ? JSON.stringify(makeIndex([book])) : JSON.stringify(remote),
+    );
+    const engine = new FileSyncEngine(
+      fakeProvider({ readText, captured }),
+      fakeStore({ saveBookConfig }),
+    );
+    const result = await engine.syncLibrary([book], { ...full, strategy });
+    expect(saveBookConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ hash: 'h1' }),
+      expect.objectContaining({ location: 'peer' }),
+    );
+    expect(result).toMatchObject({
+      configsUploaded: 0,
+      configsDownloaded: 1,
+      failures: 0,
+      booksSynced: 1,
+    });
+    expect(configWrites(captured)).toEqual([]);
+    expect(readText.mock.calls.filter(([p]) => p.endsWith('/config.json'))).toHaveLength(1);
+  });
+
+  test('receive repairs tied rows and directory-only peers once, skipping local-only and deleted rows', async () => {
+    const captured: Captured = { writes: [] };
+    const deleted = makeBook('deleted', { deletedAt: 15 });
+    const index = makeIndex([book, deleted]);
+    const saveBookConfig = vi.fn();
+    const readText = vi.fn(async (path: string) =>
+      path.endsWith('library.json')
+        ? JSON.stringify(index)
+        : JSON.stringify({ ...remote, bookHash: path.split('/').at(-2) }),
+    );
+    const provider = fakeProvider({
+      readText,
+      captured,
+      list: async () => [{ name: 'legacy', isDirectory: true, path: '/Readest/books/legacy' }],
+    });
+    const engine = new FileSyncEngine(
+      provider,
+      fakeStore({ loadConfig: async () => local, saveBookConfig }),
+    );
+    const onProgress = vi.fn();
+    const result = await engine.syncLibrary(
+      [book, makeBook('legacy'), makeBook('local'), deleted],
+      { ...full, strategy: 'receive', syncBooks: true, onProgress },
+    );
+    expect(result).toMatchObject({ configsDownloaded: 2, configsUploaded: 0, failures: 0 });
+    expect(saveBookConfig.mock.calls.map(([b]) => b.hash).sort()).toEqual(['h1', 'legacy']);
+    expect(onProgress.mock.calls.map(([info]) => info.action)).toEqual([
+      'downloading',
+      'downloading',
+    ]);
+    expect(captured.writes).toEqual([]);
+  });
+
+  test.each([
+    'failed',
+    'malformed',
+    'wrong book',
+  ])('never publishes over a %s remote config read', async (fault) => {
+    const captured: Captured = { writes: [] };
+    const provider = fakeProvider({
+      captured,
+      readText: async (path) => {
+        if (path.endsWith('library.json')) return JSON.stringify(makeIndex([book]));
+        if (fault === 'failed') throw new FileSyncError('offline', 'NETWORK', 503);
+        return fault === 'malformed'
+          ? 'not-json'
+          : JSON.stringify({ ...remote, bookHash: 'other' });
+      },
+    });
+    const engine = new FileSyncEngine(provider, fakeStore({ loadConfig: async () => local }));
+    const result = await engine.syncLibrary([{ ...book, updatedAt: 30 }], {
+      ...full,
+      fullSync: false,
+    });
+    expect(result.failures).toBe(1);
+    expect(configWrites(captured)).toEqual([]);
+    const index = JSON.parse(captured.writes.find((w) => w.path.endsWith('library.json'))!.body);
+    expect(index.books[0].updatedAt).toBe(book.updatedAt);
+  });
+
+  test.each([
+    { strategy: 'receive', fullSync: false, fault: 'read' },
+    { strategy: 'receive', fullSync: true, fault: 'save' },
+    { strategy: 'silent', fullSync: false, fault: 'save' },
+    { strategy: 'silent', fullSync: true, fault: 'read' },
+  ] as const)('retries a failed $fault on the next incremental run ($strategy, full=$fullSync)', async ({
+    strategy,
+    fullSync,
+    fault,
+  }) => {
+    const peer = { ...book, updatedAt: 20, title: 'Peer' };
+    let row = book;
+    let index = makeIndex([peer]);
+    const readConfig = vi.fn(async () => JSON.stringify(remote));
+    const saveBookConfig = vi.fn(async (_book: Book, _config: BookConfig) => {});
+    if (fault === 'read') readConfig.mockRejectedValueOnce(new Error('offline'));
+    else saveBookConfig.mockRejectedValueOnce(new Error('out of space'));
+    const store = fakeStore({
+      loadConfig: async () => local,
+      saveBookConfig,
+      updateBookMetadata: async (merged) => {
+        row = merged;
+      },
+    });
+    const provider = fakeProvider({
+      readText: async (path) =>
+        path.endsWith('library.json') ? JSON.stringify(index) : readConfig(),
+      writeText: async (path, body) => {
+        if (path.endsWith('library.json')) index = JSON.parse(body);
+      },
+    });
+    const run = (fullSync = false) =>
+      new FileSyncEngine(provider, store).syncLibrary([row], { ...full, fullSync, strategy });
+    const first = await run(fullSync);
+    expect(first).toMatchObject({
+      failures: 1,
+      metadataUpdated: 0,
+      failedBooks: [{ hash: book.hash }],
+    });
+    expect(row.updatedAt).toBe(book.updatedAt);
+    expect(index.books[0]?.updatedAt).toBe(peer.updatedAt);
+    expect(await run()).toMatchObject({ failures: 0, configsDownloaded: 1, metadataUpdated: 1 });
+    expect(row.title).toBe('Peer');
+    expect(saveBookConfig.mock.calls.at(-1)?.[1].location).toBe('peer');
+    await run();
+    expect(readConfig).toHaveBeenCalledTimes(2);
+  });
+
+  test('simultaneous local progress and remote title changes share the config read', async () => {
+    const peer = { ...book, title: 'Peer', metadataUpdatedAt: 20 };
+    const readText = vi.fn(async (path: string) =>
+      path.endsWith('library.json') ? JSON.stringify(makeIndex([peer])) : JSON.stringify(remote),
+    );
+    const store = fakeStore({
+      loadConfig: async () => local,
+      updateBookMetadata: vi.fn(),
+      saveBookConfig: vi.fn(),
+    });
+    const result = await new FileSyncEngine(fakeProvider({ readText }), store).syncLibrary(
+      [{ ...book, updatedAt: 10 }],
+      { ...full, fullSync: false },
+    );
+    expect(result).toMatchObject({
+      metadataUpdated: 1,
+      configsUploaded: 1,
+      configsDownloaded: 1,
+      failures: 0,
+    });
+    expect(readText.mock.calls.filter(([path]) => path.endsWith('config.json'))).toHaveLength(1);
+    expect(store.saveBookConfig).toHaveBeenCalledOnce();
+    expect(store.updateBookMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Peer', updatedAt: 10 }),
+    );
+  });
+
+  test('uses one config read per conditional attempt and retains the winner locally after a race', async () => {
+    let attempt = 0;
+    const readText = vi.fn(async (path: string) =>
+      path.endsWith('library.json')
+        ? JSON.stringify(makeIndex([book]))
+        : JSON.stringify(
+            attempt === 0
+              ? remote
+              : { ...remote, config: { ...remote.config, updatedAt: 90, location: 'last' } },
+          ),
+    );
+    const provider = fakeProvider({ readText, head: async () => ({ etag: String(attempt) }) });
+    provider.put = async (path, body, opts) => {
+      expect(opts?.ifMatch).toBe(String(attempt));
+      if (++attempt === 1) throw new SyncConflictError(path, '0', '1');
+      expect(JSON.parse(String(body)).config.location).toBe('last');
+      return { etag: '2' };
+    };
+    const saveBookConfig = vi.fn();
+    const engine = new FileSyncEngine(
+      provider,
+      fakeStore({ loadConfig: async () => local, saveBookConfig }),
+    );
+    const result = await engine.syncLibrary([book], full);
+    expect(readText.mock.calls.filter(([path]) => path.endsWith('config.json'))).toHaveLength(2);
+    expect(saveBookConfig.mock.calls.at(-1)?.[1].location).toBe('last');
+    expect(result).toMatchObject({ configsDownloaded: 1, configsUploaded: 1, failures: 0 });
+  });
+});
 
 describe('FileSyncEngine.syncLibrary — incremental diff (default)', () => {
   test('skips a book whose updatedAt matches the remote index', async () => {

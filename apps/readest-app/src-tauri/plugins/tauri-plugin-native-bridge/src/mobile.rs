@@ -563,9 +563,12 @@ impl<R: Runtime> NativeBridge<R> {
             .map_err(|e| crate::Error::NativeBridgeError(format!("invalid base64 PNG: {e}")))
     }
 
-    pub fn paper_curl(&self, payload: serde_json::Value) -> crate::Result<serde_json::Value> {
+    // Captures and animation fences can span many frames. Waiting on a
+    // blocking receiver here would pin a runtime worker for each pending reply.
+    pub async fn paper_curl(&self, payload: serde_json::Value) -> crate::Result<serde_json::Value> {
         self.0
-            .run_mobile_plugin("paper_curl", payload)
+            .run_mobile_plugin_async("paper_curl", payload)
+            .await
             .map_err(Into::into)
     }
 
