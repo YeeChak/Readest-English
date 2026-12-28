@@ -1,0 +1,2 @@
+# git apply needs LF even on Windows, including blank context lines.
+foliate-js-reading.patch text eol=lf
