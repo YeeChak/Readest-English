@@ -114,13 +114,15 @@ rustup target add x86_64-unknown-linux-gnu
 APPIMAGE_EXTRACT_AND_RUN=1 readest_app exec tauri build --target x86_64-unknown-linux-gnu --bundles appimage --config '{"bundle":{"createUpdaterArtifacts":false}}'
 ```
 
-输出在 `target/x86_64-unknown-linux-gnu/release/bundle/appimage/`。这里和专用 CI 直接调用 npm CLI，选用 WebKitGTK / wry。上游 `pnpm tauri build` 的 Linux 包装脚本使用 CEF 和独立锁文件，维护该渠道时参考[上游发布流程](../.github/workflows/release.yml)。
+输出在 `target/x86_64-unknown-linux-gnu/release/bundle/appimage/`。这里和专用 CI 直接调用 npm CLI，选用 WebKitGTK / wry。上游 `pnpm tauri build` 的 Linux 包装脚本使用 CEF 和独立锁文件，维护该渠道时参考[上游发布流程](https://github.com/readest/readest/blob/v0.12.26/.github/workflows/release.yml)。
 
 ## 4. 移动端
 
 ### Android ARM64 APK
 
-Windows 已有本地签名环境时，日常验证可用 `./scripts/build-android-fast.ps1 -OutputDirectory target/reader-qa-local`，把测试包与 `target/android-release` 分开。改动前端后必须重新嵌入 Rust 库。只有前端和 Rust 均未改动时才使用 `-SkipRust`。公开发布用 `-Profile release`。
+Windows 已有本地签名环境时，日常验证可用 `./scripts/build-android-fast.ps1 -OutputDirectory target/reader-qa-local`，把测试包与 `target/android-release` 分开。改动前端后必须重新嵌入 Rust 库。只有前端和 Rust 均未改动时才使用 `-SkipRust`。公开发布用 `-Profile release`。切换版本后，核对 `apps/readest-app/src-tauri/gen/android/app/tauri.properties` 的版本名与应用版本一致、版本码高于上一版。签名后用 `aapt2 dump badging` 复核安装包中的实际版本。
+
+默认的 `android-fast` 配置只为应用生成 APK 需要的 `libreadestlib.so`。同目录里旧的 `.a` 和 `.rlib` 文件不会随这条命令更新。如需这些库，请用常规 Cargo 构建。发布配置仍按清单生成全部库。
 
 安装 JDK 17、Android SDK Command-line Tools，设置 `JAVA_HOME`、`ANDROID_HOME` 并将 `sdkmanager` 加入 PATH。接受 SDK 协议。在全新构建副本中生成缺失的 Gradle 文件，保留仓库定制的 Manifest、Kotlin 和签名配置。
 
@@ -243,7 +245,7 @@ docker run --rm -p 127.0.0.1:3000:3000 readest-english:local
 
 ## 8. CI、许可与上游维护
 
-发布修改版前，将该构建对应的完整源码放在用户可直接获取的位置。构建时设置 `NEXT_PUBLIC_SOURCE_URL`，Docker 用 `--build-arg NEXT_PUBLIC_SOURCE_URL="$SOURCE_URL"`，并在“关于”页核对链接。未配置时只显示上游仓库。构建后仅修改容器环境变量无法更新已打包的链接。
+发布修改版前，将完整源码放在用户可以获取的位置。静态构建前设置 `NEXT_PUBLIC_SOURCE_URL` 指向对应源码标签，例如 `https://github.com/YeeChak/Readest-English/tree/v0.12.28`。Docker 构建时传入 `--build-arg NEXT_PUBLIC_SOURCE_URL="$SOURCE_URL"`。未设置时，「关于」页默认打开 Readest English 仓库。打包后修改环境变量不会改变已嵌入的链接。
 
 [专用工作流](../.github/workflows/english-edition-ci.yml) 对 PR、main 和功能分支执行质量检查、双平台 Rust 验证与 Web 构建。手动触发或推送 `v*` 标签还会构建桌面和 Android，并上传 Actions artifacts。没有发布 Release、自动签名或部署到公网。
 

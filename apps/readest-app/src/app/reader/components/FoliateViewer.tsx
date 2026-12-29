@@ -68,7 +68,7 @@ import {
 import { applyScrollableStyle, applyTableTouchScroll } from '@/utils/scrollable';
 import { bindInlineEventHandlers } from '@/utils/inlineEventHandlers';
 import { classifyAndTagStandaloneDiagrams } from '@/utils/imageClassifier';
-import { mountAdditionalFonts, mountCustomFont } from '@/styles/fonts';
+import { activateSectionFonts, mountAdditionalFonts, mountCustomFont } from '@/styles/fonts';
 import { mountDarkMonochromeFilter, mountWhiteTransparencyFilter } from '@/utils/imageBackground';
 import { layoutWarichu, relayoutWarichu } from '@/utils/warichu';
 import { refreshSectionGlosses, whenSelectionClears } from '@/app/reader/utils/wordlensSection';
@@ -707,7 +707,7 @@ const FoliateViewer: React.FC<{
       if (!bookData?.isFixedLayout) {
         const view = viewRef.current;
         if (view) applyViewportUnits(detail.doc, view.clientWidth, view.clientHeight, newVertical);
-        mountAdditionalFonts(detail.doc, isCJKLang(bookData.book?.primaryLanguage));
+        mountAdditionalFonts(detail.doc, isCJKLang(bookData.book?.primaryLanguage), viewSettings);
       }
 
       getLoadedFonts().forEach((font) => {
@@ -1463,6 +1463,25 @@ const FoliateViewer: React.FC<{
     viewSettings?.enableAnnotationQuickActions,
     viewSettings?.annotationQuickAction,
     footnotePopupShown,
+  ]);
+
+  // Settings can change while the current section and its neighbours stay mounted.
+  useEffect(() => {
+    const settings = getViewSettings(bookKey);
+    if (!settings) return;
+    viewRef.current?.renderer
+      ?.getContents()
+      .forEach(({ doc }) => activateSectionFonts(doc, settings));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    viewSettings?.translationEnabled,
+    viewSettings?.wordLensEnabled,
+    viewSettings?.allowScript,
+    viewSettings?.userStylesheet,
+    viewSettings?.defaultCJKFont,
+    viewSettings?.serifFont,
+    viewSettings?.sansSerifFont,
+    viewSettings?.monospaceFont,
   ]);
 
   useEffect(() => {

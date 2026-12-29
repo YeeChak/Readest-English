@@ -23,9 +23,10 @@ if (!files.size) {
   const selection = full ? ['src/__tests__/'] : testsOnly
     ? changed.map(file => file.slice(app.length + 1))
     : ['--changed', base];
+  // Run the app's test script directly. npm_execpath can be a standalone pnpm.exe.
   const result = spawnSync(process.execPath, [
-    process.env['npm_execpath'], '-C', app, 'test', 'run', '--passWithNoTests', ...selection, ...args,
-  ], { stdio: 'inherit' });
+    '--run', 'test', '--', 'run', '--passWithNoTests', ...selection, ...args,
+  ], { cwd: app, stdio: 'inherit' });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
 }

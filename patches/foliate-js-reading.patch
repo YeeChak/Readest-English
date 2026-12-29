@@ -176,7 +176,7 @@ index 750b266561eb44448717469e2705d9d1cd36f023..d2fb32465f2f59a47a6aaaefaf79eba1
              const el = createSVGElement('rect')
              el.setAttribute('x', left - padding)
 diff --git a/paginator.js b/paginator.js
-index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75394e7df6 100644
+index 5cc5d3197600f6c2289c9306d713699ca8040179..cb45a77e795ae1acc52a683cc47c243cbe040559 100644
 --- a/paginator.js
 +++ b/paginator.js
 @@ -1,4 +1,5 @@
@@ -185,7 +185,15 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
 
  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-@@ -1974,16 +1975,40 @@ class View {
+@@ -10,6 +11,7 @@ const CHUNK_SIZE = 256 * 1024
+ // `foliate-spacer` elements, so the book's type selectors don't match them.
+ const SPREAD_SPACER = 'data-foliate-spread-spacer'
+ const SECTION_SWIPE_DISTANCE = 48
++const PAPER_PRELOAD_IDLE_MS = 600
+ // Finger travel past a single-section boundary before the next chapter loads.
+ const SECTION_PULL_SLOP = 8
+
+@@ -1974,16 +1976,40 @@ class View {
      #loupeEl = null
      #loupeScaler = null
      #loupeCursor = null
@@ -229,7 +237,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
 
          // Cursor in document coordinates (accounts for scroll).
          const scrollX = doc.scrollingElement?.scrollLeft ?? 0
-@@ -1996,7 +2021,7 @@ class View {
+@@ -1996,7 +2022,7 @@ class View {
 
          // Capsule dimensions: elongated along the reading direction.
          // For horizontal text the capsule is wider; for vertical it is taller.
@@ -238,7 +246,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          const longSide  = Math.round(radius * 3.6)
          const loupeW = isVertical ? shortSide : longSide
          const loupeH = isVertical ? longSide  : shortSide
-@@ -2008,8 +2033,14 @@ class View {
+@@ -2008,8 +2034,14 @@ class View {
          const GAP = gap
          let loupeLeft = isVertical ? vpX - loupeW - GAP : vpX - halfW
          let loupeTop  = isVertical ? vpY - halfH        : vpY - loupeH - GAP
@@ -255,7 +263,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
 
          // CSS-transform math: map document point (docX, docY) to loupe centre.
          //   visual_pos = offset + coord × MAGNIFICATION = halfW (or halfH)
-@@ -2020,6 +2051,8 @@ class View {
+@@ -2020,6 +2052,8 @@ class View {
          // Build the loupe DOM once per drag; moves only reposition it.
          if (!this.#loupeEl || !this.#loupeEl.isConnected) {
              this.#loupeEl = doc.createElement('div')
@@ -264,7 +272,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
 
              // Clone the live body once — inside the iframe the epub's CSS
              // variables, @font-face fonts, and styles apply automatically.
-@@ -2034,9 +2067,9 @@ class View {
+@@ -2034,9 +2068,9 @@ class View {
              // page size (width for horizontal, height for vertical).  Override
              // with the full scroll dimension so all columns are rendered.
              if (this.#pagesDown)
@@ -276,7 +284,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              htmlWrapper.appendChild(bodyClone)
 
              this.#loupeScaler = doc.createElement('div')
-@@ -2061,9 +2094,9 @@ class View {
+@@ -2061,9 +2095,9 @@ class View {
                  height: ${loupeH}px;
                  border-radius: ${borderRadius}px;
                  overflow: hidden;
@@ -289,7 +297,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
                  z-index: 9999;
                  pointer-events: none;
                  user-select: none;
-@@ -2081,17 +2114,17 @@ class View {
+@@ -2081,17 +2115,17 @@ class View {
          }
 
          // Update only the dynamic position values (fast path on every move).
@@ -311,7 +319,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              const dx = frameRect.left - overlayerRect.left
              const dy = frameRect.top - overlayerRect.top
 
-@@ -2177,6 +2210,43 @@ export const getColumnGapHostTracks = ({ columnGap, marginLeft, marginRight, hos
+@@ -2177,6 +2211,43 @@ export const getColumnGapHostTracks = ({ columnGap, marginLeft, marginRight, hos
      }
  }
 
@@ -355,7 +363,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
  // NOTE: everything here assumes the so-called "negative scroll type" for RTL
  export class Paginator extends HTMLElement {
      static observedAttributes = [
-@@ -2196,6 +2266,7 @@ export class Paginator extends HTMLElement {
+@@ -2196,6 +2267,7 @@ export class Paginator extends HTMLElement {
      #outerContent
      #outerObserver = new ResizeObserver(() => this.#clipOuter())
      #views = new Map() // Map<sectionIndex, View>
@@ -363,7 +371,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
      #viewSizes = new Map() // last measured size of each view, for its growth
      #anchorOnFrameResize = null // { anchor } to restore once the primary's iframe takes a resize
      #primaryIndex = -1
-@@ -2218,6 +2289,7 @@ export class Paginator extends HTMLElement {
+@@ -2218,6 +2290,7 @@ export class Paginator extends HTMLElement {
      #marginBottom = 0
      #marginRight = 0
      #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
@@ -371,7 +379,19 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
      #anchoredAt = null
      #locked = false // while true, prevent any further navigation
      #turns = null // the turn holding the lock, and the turn kept to follow it
-@@ -2554,25 +2626,9 @@ export class Paginator extends HTMLElement {
+@@ -2393,6 +2466,11 @@ export class Paginator extends HTMLElement {
+         #container.vertical {
+             flex-direction: column;
+         }
++        /* Present an already laid out spread under the opaque Android curl.
++           Never move the scroll origin or promote a permanent GPU layer. */
++        #container > * {
++            translate: var(--_paper-preview-offset, none);
++        }
+         /* Pads the views out to whole pages; see #padLastPage(). */
+         :host(:not([flow="scrolled"])) #container::after {
+             content: '';
+@@ -2554,25 +2632,9 @@ export class Paginator extends HTMLElement {
              // top-up just moves off the active drag instead of being skipped.
              if (!this.noPreload && !this.noContinuousScroll && !this.#filling
                  && !this.#stabilizing && !this.#touchScrolled) {
@@ -400,7 +420,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              }
              // Preload backward when fewer than minPages behind, mirroring the
              // forward buffer so scrolling up never dead-ends at the top with the
-@@ -2659,6 +2715,7 @@ export class Paginator extends HTMLElement {
+@@ -2659,6 +2721,7 @@ export class Paginator extends HTMLElement {
              doc.addEventListener('keydown', () => isKeyboardSelecting = true)
              doc.addEventListener('keyup', () => isKeyboardSelecting = false)
              doc.addEventListener('selectionchange', () => {
@@ -408,7 +428,36 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
                  if (this.scrolled) return
                  const range = this.#lastVisibleRange
                  if (!range) return
-@@ -3067,6 +3124,7 @@ export class Paginator extends HTMLElement {
+@@ -2706,8 +2769,11 @@ export class Paginator extends HTMLElement {
+     get #primaryView() {
+         return this.#views.get(this.#primaryIndex)
+     }
++    // The order changes only when a view is attached, replaced or removed.
++    // Keep the entries, never a measured width or an iframe document.
++    #viewOrder = null
+     get #sortedViews() {
+-        return [...this.#views.entries()].sort(([a], [b]) => a - b)
++        return this.#viewOrder ??= [...this.#views].sort(([a], [b]) => a - b)
+     }
+     get primaryIndex() {
+         return this.#spineOf(this.#primaryIndex)
+@@ -2914,6 +2980,7 @@ export class Paginator extends HTMLElement {
+             existing.destroy()
+             this.#container.removeChild(existing.element)
+             this.#views.delete(index)
++            this.#viewOrder = null
+         }
+         // Any other view in front of those #preloadPrev loaded would leave
+         // their blank pages between them
+@@ -2971,6 +3038,7 @@ export class Paginator extends HTMLElement {
+             },
+         })
+         this.#views.set(index, view)
++        this.#viewOrder = null
+         const sorted = this.#sortedViews
+         const myPos = sorted.findIndex(([i]) => i === index)
+         const nextEntry = sorted[myPos + 1]
+@@ -3067,6 +3135,7 @@ export class Paginator extends HTMLElement {
      #destroyView(index) {
          const view = this.#views.get(index)
          if (!view) return
@@ -416,7 +465,15 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          // Dropping a view before the primary moves the text in view by its
          // size, and scroll anchoring doesn't follow a vertical strip. Shift by
          // that size rather than re-anchor: #anchor lags a scroll in progress.
-@@ -3349,6 +3407,7 @@ export class Paginator extends HTMLElement {
+@@ -3079,6 +3148,7 @@ export class Paginator extends HTMLElement {
+         view.destroy()
+         this.#container.removeChild(view.element)
+         this.#views.delete(index)
++        this.#viewOrder = null
+         this.#viewSizes.delete(index)
+         this.#viewColumns.delete(index)
+         this.#endColumns.delete(index)
+@@ -3349,6 +3419,7 @@ export class Paginator extends HTMLElement {
              this.#header.replaceChildren()
              this.#footer.replaceChildren()
 
@@ -424,7 +481,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              this.columnCount = 1
              this.#replaceBackground()
 
-@@ -3367,6 +3426,9 @@ export class Paginator extends HTMLElement {
+@@ -3367,6 +3438,9 @@ export class Paginator extends HTMLElement {
 
          // set background to `doc` background
          // this is needed because the iframe does not fill the whole element
@@ -434,7 +491,38 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          this.columnCount = divisor
          this.#replaceBackground()
 
-@@ -4195,6 +4257,7 @@ export class Paginator extends HTMLElement {
+@@ -3520,7 +3594,8 @@ export class Paginator extends HTMLElement {
+         return this.#renderedStart + this.size
+     }
+     get #renderedPage() {
+-        return Math.floor(((this.#renderedStart + this.#renderedEnd) / 2) / this.size)
++        const start = this.#renderedStart, size = this.size
++        return Math.floor((start + size / 2) / size)
+     }
+     get #renderedPages() {
+         // A partial last page is a page. The tolerance absorbs layout-unit
+@@ -3558,8 +3633,8 @@ export class Paginator extends HTMLElement {
+         this.#outer.style.clipPath = 'polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, '
+             + `${l}px 0, ${l}px 100%, ${r}px 100%, ${r}px 0, ${l}px 0)`
+     }
+-    #syncOuter() {
+-        const offset = this.#container[this.scrollProp] + this.#subpixelOffset
++    #syncOuter(position = this.#container[this.scrollProp]) {
++        const offset = position + this.#subpixelOffset
+         const axis = this.scrollProp === 'scrollLeft' ? 'X' : 'Y'
+         this.#outerContent.style.transform = `translate${axis}(${-offset}px)`
+     }
+@@ -3933,7 +4008,9 @@ export class Paginator extends HTMLElement {
+             layeredHorizontalDirection: 0,
+             layeredHorizontalSamples: 0,
+             layeredHorizontalSampleTime: null,
++            paperPress: this.#bufferedPaper ? performance.now() : null,
+         }
++        if (this.#forwardPreload) this.#scheduleForwardPreload()
+         if (replacementTouch || multiTouch) this.#touchScrolled = false
+         // A touch takes over an in-flight push turn at the offset it shows on
+         // screen, so a quick second swipe drags from there instead of waiting
+@@ -4195,6 +4272,7 @@ export class Paginator extends HTMLElement {
          }
 
          const edgeClaim = state.layeredEdgeDirection !== 0
@@ -442,20 +530,37 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              && !state.layeredEarlyClaimBlocked
              && direction === state.layeredEdgeDirection
              && Math.sign(state.dx) === state.layeredEdgeDirection
-@@ -5114,9 +5177,10 @@ export class Paginator extends HTMLElement {
+@@ -4427,6 +4505,7 @@ export class Paginator extends HTMLElement {
+         this.#bgAnimContext = null
+         const state = this.#touchState
+         if (state) state.active = false
++        if (this.#forwardPreload) this.#scheduleForwardPreload()
+         if (state?.blocked) {
+             this.#touchScrolled = false
+             // A second finger may have joined a touch that took over a turn.
+@@ -4564,6 +4643,7 @@ export class Paginator extends HTMLElement {
+             if (state.pull) this.#settleSectionPull(state.pull, false)
+             state.pull = null
+         }
++        if (this.#forwardPreload) this.#scheduleForwardPreload()
+         if (state?.blocked) {
+             this.#touchScrolled = false
+             // A second finger may have joined a touch that took over a turn.
+@@ -5114,9 +5194,11 @@ export class Paginator extends HTMLElement {
          if (index == null || index === this.#primaryIndex) return
          this.#primaryIndex = index
          this.#syncA11y()
 -        this.#trimDistantViews()
 +        const beforeTrim = this.#views.size
-+        const keptPrefix = this.#trimDistantViews(this.#bufferedPaper)
++        this.#cancelPaperTrim()
++        const keptPrefix = this.#trimDistantViews(this.#bufferedPaper, true)
          this.#replaceBackground()
 -        this.#fillPromise = this.#preloadNext()
 +        this.#fillPromise = this.#preloadNext(beforeTrim !== this.#views.size, keptPrefix)
      }
      // The loaded view a position falls in
      #viewAt(start) {
-@@ -5127,17 +5191,126 @@ export class Paginator extends HTMLElement {
+@@ -5127,17 +5209,144 @@ export class Paginator extends HTMLElement {
              offset += viewSize
          }
      }
@@ -466,23 +571,43 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
 +    get #bufferedPaper() {
 +        return !this.scrolled && this.hasAttribute('data-native-paper-buffer')
 +    }
-+    #forwardTimer = null
++    #forwardPreload = null
++    #paperIdleOnly = false
 +    #idlePaperLoads = 0
 +    #cancelForwardPreload() {
 +        this.#idlePaperLoads = 0
-+        clearTimeout(this.#forwardTimer)
-+        this.#forwardTimer = null
++        clearTimeout(this.#forwardPreload?.timer)
++        this.#forwardPreload = null
++    }
++    // A pending refill outlives its timer. A new contact parks it without
++    // polling, even when the contact ends in a selection or a cancellation.
++    #scheduleForwardPreload() {
++        const pending = this.#forwardPreload
++        clearTimeout(pending.timer)
++        if (this.#touchState?.active) {
++            pending.idleOnly = true
++            return
++        }
++        pending.timer = setTimeout(() => {
++            if (this.#forwardPreload !== pending) return
++            pending.idleOnly = false
++            this.resumePaperPreload()
++        }, PAPER_PRELOAD_IDLE_MS)
 +    }
 +    // A fixed delay can put layout right in the next turn's capture. Fill
 +    // once after the adjacent sheets are ready, with a fallback for readers
 +    // that cannot warm them (e.g. an open lookup). Never delay the last page.
 +    resumePaperPreload() {
-+        if ((this.#forwardTimer == null && !this.#idlePaperLoads) || this.#busy
++        if ((!this.#forwardPreload && !this.#idlePaperLoads) || this.#busy
 +            || this.#locked || this.#filling || this.#stabilizing || !this.isConnected
 +            || !this.#bufferedPaper || this.noPreload || this.noContinuousScroll) return
-+        if (this.#forwardTimer != null) {
++        if (this.#forwardPreload) {
++            // A completed sheet capture is an opportunity, not a signal
++            // that reading stopped. Short buffers still take priority.
++            const ahead = this.#pagesAhead
++            if (ahead >= 3 && this.#forwardPreload.idleOnly) return
 +            this.#cancelForwardPreload()
-+            if (this.#pagesAhead < 5) this.#appendForwardSection(true)
++            if (ahead < 5) this.#appendForwardSection(true)
 +        } else {
 +            // The first sheets are ready. Use spare time before the first
 +            // gesture for short chapters, one at a time. Count attempts, too:
@@ -496,10 +621,8 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
 +        if (!this.#bufferedPaper) return false
 +        this.#cancelForwardPreload()
 +        if (pagesAhead < 1) return false
-+        this.#forwardTimer = setTimeout(() => {
-+            this.resumePaperPreload()
-+            this.#cancelForwardPreload()
-+        }, 600)
++        this.#forwardPreload = { idleOnly: this.#paperIdleOnly }
++        this.#scheduleForwardPreload()
 +        return true
 +    }
 +    // A section's fonts cannot affect earlier, complete spreads. Check the
@@ -584,7 +707,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              const maxSections = 8
              // Load forward sections until we have enough pages ahead
              let iterations = 0
-@@ -5146,7 +5319,7 @@ export class Paginator extends HTMLElement {
+@@ -5146,7 +5355,7 @@ export class Paginator extends HTMLElement {
                  const pagesAhead = size > 0
                      ? Math.floor((this.#renderedViewSize - this.#renderedEnd) / size)
                      : 0
@@ -593,7 +716,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
                  const sorted = this.#sortedViews
                  const lastIndex = sorted[sorted.length - 1]?.[0]
                  if (lastIndex == null) break
-@@ -5154,6 +5327,7 @@ export class Paginator extends HTMLElement {
+@@ -5154,6 +5363,7 @@ export class Paginator extends HTMLElement {
                  if (nextIdx == null) break
                  // Stop preloading at writing-mode boundaries
                  if (!this.#isSameDirection(nextIdx)) break
@@ -601,7 +724,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
                  await this.#loadAdjacentSection(nextIdx, { preload: true })
                  if (!this.#views.has(nextIdx)) break
              }
-@@ -5161,9 +5335,17 @@ export class Paginator extends HTMLElement {
+@@ -5161,9 +5371,17 @@ export class Paginator extends HTMLElement {
              // #filling is still true, preventing onExpand from
              // re-scrolling to a stale anchor position.
              await new Promise(r => requestAnimationFrame(r))
@@ -620,7 +743,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          }
          // The turn into another section that started this preload couldn't
          // start the load of the one before (#afterScroll skips it while
-@@ -5186,8 +5368,8 @@ export class Paginator extends HTMLElement {
+@@ -5186,25 +5404,51 @@ export class Paginator extends HTMLElement {
      // Sections that failed to load before the page, by the jump they failed
      // for: tried again on the next jump, not on every turn
      #failedPrev = new Map()
@@ -631,30 +754,53 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
      #prevPreload = null
      // Still running for the current jump: a turn back waits for it
      get #prevPreloading() {
-@@ -5198,13 +5380,19 @@ export class Paginator extends HTMLElement {
+         const preload = this.#prevPreload
+         return preload?.count === this.#goToCount ? preload.promise : null
+     }
++    // A backward load can prepend several short sections. Reuse the existing
++    // sheets only if they are still the same suffix and moved by whole spreads.
++    #checkPaperPrepend() {
++        if (!this.#bufferedPaper || this.#vertical) return
++        const views = this.#sortedViews
++        const first = views[0]?.[0]
++        if (first == null) return
++        const kept = this.#paperPrefix(views)
++        const start = this.#renderedStart
++        return () => {
++            const added = this.#views.size - views.length
++            if (added <= 0 || this.#sortedViews[added]?.[0] !== first || !kept(added)) return false
++            const offset = this.#getViewOffset(first)
++            return offset > 0 && Math.abs(offset - Math.round(offset / this.size) * this.size) < 0.01
++                && Math.abs(this.#renderedStart - offset - start) < 0.01
++        }
++    }
+     #startPreloadPrev(count = this.#goToCount) {
          if (count !== this.#goToCount || this.#prevPreloading || this.#filling
              || this.#stabilizing || this.#prevToPreload() == null) return
          this.#filling = true
--        const promise = this.#preloadPrev(count).finally(() => {
--            if (this.#prevPreload?.promise === promise) this.#prevPreload = null
++        const kept = this.#checkPaperPrepend()
 +        this.#fillPromise = this.#trackPreloadPrev(count).finally(() => {
-             this.#filling = false
-             this.dispatchEvent(new Event('stabilized'))
-         })
++            this.#filling = false
++            this.dispatchEvent(count === this.#goToCount && kept?.()
++                ? new CustomEvent('stabilized', { detail: { preloadUnchanged: true } })
++                : new Event('stabilized'))
++        })
 +    }
 +    #trackPreloadPrev(count) {
 +        const existing = this.#prevPreloading
 +        if (existing) return existing
-+        const promise = this.#preloadPrev(count).finally(() => {
-+            if (this.#prevPreload?.promise === promise) this.#prevPreload = null
-+        })
+         const promise = this.#preloadPrev(count).finally(() => {
+             if (this.#prevPreload?.promise === promise) this.#prevPreload = null
+-            this.#filling = false
+-            this.dispatchEvent(new Event('stabilized'))
+         })
          this.#prevPreload = { count, promise }
 -        this.#fillPromise = promise
 +        return promise
      }
      // `count`: the #goToCount it runs for; a jump since has its own place.
      // A section split as it loads can turn out to end in empty chunks: go on
-@@ -5286,7 +5474,10 @@ export class Paginator extends HTMLElement {
+@@ -5286,7 +5530,10 @@ export class Paginator extends HTMLElement {
                      * this.columnCount - view.leadPages
                  this.#anchor = view.contentPages > 1
                      ? Math.max(0, Math.min(1, column / (view.contentPages - 1))) : 0
@@ -666,7 +812,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          }
 
          const index = visibleIndex ?? this.#primaryIndex
-@@ -5307,7 +5498,9 @@ export class Paginator extends HTMLElement {
+@@ -5307,7 +5554,9 @@ export class Paginator extends HTMLElement {
              const { localPage, fraction, size } = this.#pageFraction(index, primaryView)
              detail.fraction = fraction
              detail.size = size
@@ -677,7 +823,59 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          }
          // Update per-column backgrounds for the current scroll position
          if (!this.scrolled) this.#replaceBackground()
-@@ -5713,7 +5906,9 @@ export class Paginator extends HTMLElement {
+@@ -5315,9 +5564,9 @@ export class Paginator extends HTMLElement {
+     }
+     // Where the page on screen starts in a view's text, and how much of it
+     // the page holds
+-    #pageFraction(index, view) {
++    #pageFraction(index, view, renderedPage = this.#renderedPage) {
+         // page is in spread units, contentPages is in column units
+-        const localPage = this.#renderedPage - this.#getPagesBeforeView(index)
++        const localPage = renderedPage - this.#getPagesBeforeView(index)
+         const localColumn = localPage * this.columnCount - view.leadPages
+         const textPages = view.contentPages
+         return {
+@@ -5341,22 +5590,22 @@ export class Paginator extends HTMLElement {
+     // What relocate would report for the page on screen, without its side
+     // effects, and the page, pages and atEnd the getters will read once its
+     // view is primary. A page preview shows them in the host's page chrome.
+-    #previewLocation() {
+-        const index = this.#viewAt(this.#renderedStart)
++    #previewLocation(origin = this.#renderedStart, page = this.#renderedPage) {
++        const index = this.#viewAt(origin)
+         const view = this.#views.get(index)
+         if (!view?.document || !view.rendered) return null
+         const viewOffset = this.#getViewOffset(index)
+-        const start = this.#renderedStart - viewOffset
++        const start = origin - viewOffset
+         const end = start + this.size
+         const range = getVisibleRange(view.document, start, end, this.#getRectMapper(view))
+         if (!range) return null
+-        const { fraction, size } = this.#pageFraction(index, view)
++        const { fraction, size } = this.#pageFraction(index, view, page)
+         const viewSize = view.element.getBoundingClientRect()[this.sideProp]
+         return {
+             ...this.#inSection({ range, index, fraction, size }),
+             page: Math.floor(((start + end) / 2) / this.size),
+             pages: Math.round(viewSize / this.size),
+-            atEnd: this.atEnd,
++            atEnd: this.#atEnd(page),
+         }
+     }
+     // `count` is the jump's #goToCount: a jump made since goes where it was asked to
+@@ -5575,7 +5824,10 @@ export class Paginator extends HTMLElement {
+             startBefore = isPrepend ? this.#renderedStart : 0
+             // It ends on the side of a spread the text after it starts on,
+             // which a spine spread property already keeps
+-            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
++            // A single column has no left/right side to preserve. Pinning zero
++            // here would insert a blank column when rotating back to a spread.
++            if (keepPage && (!this.#bufferedPaper || this.columnCount > 1)
++                && !this.#viewSpread(firstIndex).pageSpread)
+                 this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
+             const place = keepPage ? this.#pagePlace() : null
+             const view = this.#createView(index, keepPage)
+@@ -5713,7 +5965,9 @@ export class Paginator extends HTMLElement {
          try {
              const { size } = this
              if (!size) return
@@ -688,7 +886,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              const maxSections = 8
              let loaded = false
 
-@@ -5752,7 +5947,7 @@ export class Paginator extends HTMLElement {
+@@ -5752,7 +6006,7 @@ export class Paginator extends HTMLElement {
                  loaded = true
                  if (!this.#views.has(nextIdx)) break
              }
@@ -697,7 +895,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              // Loading more of the strip can let a jump reach a paragraph
              // that was clamped at the end. Only finish it if still there.
              if (this.scrolled && moved?.()) return
-@@ -5764,6 +5959,10 @@ export class Paginator extends HTMLElement {
+@@ -5764,22 +6018,55 @@ export class Paginator extends HTMLElement {
              }
          } finally {
              this.#filling = false
@@ -708,12 +906,37 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
              // Emit stabilized so post-layout processing (e.g. warichu)
              // runs for newly loaded adjacent sections.
              this.dispatchEvent(new Event('stabilized'))
-@@ -5771,15 +5970,19 @@ export class Paginator extends HTMLElement {
+         }
      }
++    #pendingPaperTrim = null
++    #cancelPaperTrim() {
++        clearTimeout(this.#pendingPaperTrim?.timer)
++        this.#pendingPaperTrim = null
++    }
++    // A pause on a chapter heading is often followed by a reversal. Only
++    // arm the trim on a subsequent turn. Recheck the live strip after the
++    // burst instead of keeping documents or old offsets in the timer.
++    #schedulePaperTrim() {
++        const pending = this.#pendingPaperTrim
++        if (!pending) return
++        clearTimeout(pending.timer)
++        pending.timer = setTimeout(() => {
++            pending.timer = null
++            if (!this.isConnected || !this.#bufferedPaper || this.#busy
++                || this.#locked || this.#filling || this.#stabilizing) return
++            this.#pendingPaperTrim = null
++            const before = this.#views.size
++            const kept = this.#trimDistantViews(true)
++            if (before !== this.#views.size)
++                this.dispatchEvent(kept?.(0)
++                    ? new CustomEvent('stabilized', { detail: { preloadTrimmed: true } })
++                    : new Event('stabilized'))
++        }, 900)
++    }
      // Trim views whose content is entirely more than 10 pages away
      // from the current viewport, after the primary and before it.
 -    #trimDistantViews() {
-+    #trimDistantViews(checkPaper = false) {
++    #trimDistantViews(checkPaper = false, allowDeferral = false) {
          const { size } = this
          if (!size) return
          const maxDistance = size * 10
@@ -730,7 +953,7 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
                  this.#destroyView(index)
              }
          }
-@@ -5795,7 +5998,7 @@ export class Paginator extends HTMLElement {
+@@ -5795,13 +6082,15 @@ export class Paginator extends HTMLElement {
          // Paginated, a turn animation or a drag moves the page from where it
          // started: shifting it under them would land on another page. A
          // later turn releases them instead.
@@ -739,24 +962,74 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          const edge = () => primary.element.getBoundingClientRect()[this.sideProp === 'width' ? 'x' : 'y']
          const viewportStart = this.#renderedStart
          const behind = []
-@@ -5813,7 +6016,7 @@ export class Paginator extends HTMLElement {
+         let release = 0
++        let releaseWidth = 0
+         let end = 0
+-        for (const [index, view] of this.#sortedViews) {
++        const remaining = this.#sortedViews
++        for (const [index, view] of remaining) {
+             if (index >= this.#primaryIndex) break
+             end += view.element.getBoundingClientRect()[this.sideProp]
+             if (viewportStart - end > maxDistance) {
+@@ -5809,11 +6098,22 @@ export class Paginator extends HTMLElement {
+                 // Paginated, release only views that end on a page boundary:
+                 // the views left then keep their pages and their sides of a
+                 // spread, and the current page stays aligned.
+-                if (this.scrolled || Math.abs(end / size - Math.round(end / size)) < 0.01)
++                if (this.scrolled || Math.abs(end / size - Math.round(end / size)) < 0.01) {
                      release = behind.length
++                    releaseWidth = end
++                }
              }
          }
 -        if (!release) return
 +        if (!release) return keptPrefix
++        if (allowDeferral && checkPaper && release > 1 && remaining.length <= 12
++            && releaseWidth <= 2 * maxDistance) {
++            this.#pendingPaperTrim = { timer: null }
++            return keptPrefix
++        }
++        // Trimming tolerates a fraction of a page. Reusing pixels requires a
++        // whole spread, unchanged surviving views and exact scroll compensation.
++        const aligned = Math.abs(releaseWidth - Math.round(releaseWidth / size) * size) < 0.01
++        const retained = checkPaper && aligned && this.#paperPrefix(remaining.slice(release))
          const position = this.containerPosition
          const before = edge()
          // #destroyView lays out the views after it again for their sides of a
-@@ -5838,6 +6041,7 @@ export class Paginator extends HTMLElement {
+@@ -5832,12 +6132,17 @@ export class Paginator extends HTMLElement {
+         // last turn landed: they move with the text.
+         if (!this.scrolled && this.#scrollBounds)
+             this.#scrollBounds[0] += this.containerPosition - position
++        if (retained && Math.abs(this.#renderedStart + releaseWidth - viewportStart) < 0.01)
++            return retained
+     }
+     #canGoToIndex(index) {
+         return index >= 0 && index <= this.sections.length - 1
      }
      async #goTo({ index, anchor, select, focus: wantsFocus }) {
          const focus = wantsFocus ? { from: document.activeElement } : null
 +        this.#cancelForwardPreload()
++        this.#cancelPaperTrim()
++        this.#paperIdleOnly = false
          const count = ++this.#goToCount
          if (this.#pagePreview) await this.#pagePreview
          const section = this.sections[index]
-@@ -6065,6 +6269,7 @@ export class Paginator extends HTMLElement {
+@@ -6039,10 +6344,13 @@ export class Paginator extends HTMLElement {
+         return this.#adjacentIndex(-1, firstIndex) == null && this.#renderedPage <= 0
+     }
+     get atEnd() {
++        return this.#atEnd()
++    }
++    #atEnd(page) {
+         const sorted = this.#sortedViews
+         const lastIndex = sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
+         if (this.scrolled) return this.#adjacentIndex(1, lastIndex) == null && this.#renderedViewSize - this.#renderedEnd <= 2
+-        return this.#adjacentIndex(1, lastIndex) == null && this.#renderedPage >= this.#renderedPages - 1
++        return this.#adjacentIndex(1, lastIndex) == null && (page ?? this.#renderedPage) >= this.#renderedPages - 1
+     }
+     #adjacentIndex(dir, fromIndex) {
+         if (fromIndex === undefined) fromIndex = this.#primaryIndex
+@@ -6065,6 +6373,7 @@ export class Paginator extends HTMLElement {
      // a Kindle. A relocate the last turn has not sent yet is dropped. A wheel
      // turn waits for the lock.
      async #turnPage(dir, distance, { discrete = false } = {}) {
@@ -764,33 +1037,167 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
          if (this.#pagePreview) await this.#pagePreview
          if (this.#locked) {
              // A turn asked for while one waits for a section to load goes once
-@@ -6181,14 +6386,19 @@ export class Paginator extends HTMLElement {
+@@ -6089,6 +6398,7 @@ export class Paginator extends HTMLElement {
+             turn = this.#keptTurn ?? turn
+             do {
+                 this.#keptTurn = null
++                this.#schedulePaperTrim()
+                 const taken = await this.#takeTurn(...turn)
+                 // A tap took a turn after this one, and holds the lock
+                 overtaken = taken !== this.#turn
+@@ -6110,7 +6420,16 @@ export class Paginator extends HTMLElement {
+     async #takeTurn(dir, distance) {
+         this.#waitingSwipe = null
+         const turn = ++this.#turn
+-        this.#turnAt = performance.now()
++        const now = performance.now()
++        // The native animation ends before navigation. Use the contact that
++        // began this turn even if settlement pushed the commits far apart.
++        // Keys and programmatic turns have no new contact.
++        if (this.#bufferedPaper) {
++            const press = this.#touchState?.paperPress
++            const start = press > this.#turnAt && now - press < PAPER_PRELOAD_IDLE_MS ? press : now
++            this.#paperIdleOnly = dir < 0 || (turn > 1 && start - this.#turnAt < PAPER_PRELOAD_IDLE_MS)
++        }
++        this.#turnAt = now
+         this.#turnShown = false
+         const prev = dir === -1
+         // A section loaded before the page is blank until it renders, and one
+@@ -6181,20 +6500,45 @@ export class Paginator extends HTMLElement {
      // Stable within one layout, including when loaded views are prepended.
      // A preview never calls #afterScroll: reading progress/history stay put.
      getPageTurnKey(delta = 0) {
 -        if (this.scrolled || this.#vertical || !this.size) return null
 -        const offset = (this.#renderedPage + delta) * this.size
 -        if (offset < 0 || offset >= this.#renderedViewSize - 1) return null
-+        if (this.scrolled || this.#vertical) return null
++        return this.#pageTurnKeys(delta, [null])[0]
++    }
++    // A contact needs three keys in the same layout. Resolve their ordered
++    // offsets in a single pass, even if a spread crosses a section boundary.
++    getPageTurnKeys() {
++        return this.#pageTurnKeys(-1, [null, null, null])
++    }
++    #pageTurnKeys(delta, keys) {
++        if (this.scrolled || this.#vertical) return keys
 +        const size = this.size
-+        if (!size) return null
-+        const offset = (this.#renderedPage + delta) * size
-+        if (offset < 0) return null
-+        // Walk the strip once. Each end is the next section's start, even
-+        // when the preceding chapter ends halfway through a spread.
++        if (!size) return keys
++        const first = this.#renderedPage + delta
++        let i = Math.max(0, Math.ceil(-first))
++        if (i >= keys.length) return keys
 +        let start = 0
          for (const [index, view] of this.#sortedViews) {
 -            const start = this.#getViewOffset(index)
              const end = start + view.element.getBoundingClientRect()[this.sideProp]
 -            if (offset >= start - 1 && offset < end - 1)
 -                return `${index}:${Math.round((offset - start) / this.size)}`
-+            if (offset < end - 1)
-+                return `${index}:${Math.round((offset - start) / size)}`
++            while ((first + i) * size < end - 1) {
++                const offset = (first + i) * size
++                keys[i] = `${index}:${Math.round((offset - start) / size)}`
++                if (++i === keys.length) return keys
++            }
 +            start = end
          }
-         return null
+-        return null
++        return keys
++    }
++    previewPage(forward, capture, signal) {
++        return this.#previewSpread(forward ? 1 : -1, capture, signal)
      }
-@@ -6340,11 +6550,28 @@ export class Paginator extends HTMLElement {
+-    async previewPage(forward, capture, signal) {
++    // The native surface already owns the current and destination sheets.
++    // Project the spread beyond them, without changing page, selection or history.
++    previewPaperAhead(forward, capture, signal) {
++        return this.#previewSpread(forward ? 2 : -2, capture, signal)
++    }
++    async #previewSpread(delta, capture, signal) {
+         if (signal?.aborted || this.#pagePreview || this.#locked || this.#stabilizing || this.#touchScrolled) return null
+-        const delta = forward ? 1 : -1
++        const ahead = Math.abs(delta) === 2
++        if (ahead && (!this.#bufferedPaper || this.#isAnimating ||
++            (this.columnCount !== 1 && this.columnCount !== 2))) return null
+         const key = this.getPageTurnKey(delta)
+         if (!key) return null // unloaded sections use normal navigation
+         let release
+@@ -6210,7 +6554,10 @@ export class Paginator extends HTMLElement {
+         const restore = () => {
+             if (restored) return
+             restored = true
+-            this.containerPosition = position
++            if (ahead) {
++                this.#container.style.removeProperty('--_paper-preview-offset')
++                this.#syncOuter()
++            } else this.containerPosition = position
+             this.#replaceBackground()
+             this.dispatchEvent(new CustomEvent('preview', { detail: null }))
+         }
+@@ -6220,12 +6567,23 @@ export class Paginator extends HTMLElement {
+         const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+         try {
+             const page = this.#renderedPage + delta
+-            this.containerPosition = this.size * (this.#rtl ? -page : page)
+-            this.#replaceBackground()
++            const offset = this.size * (this.#rtl ? -page : page)
++            if (ahead) {
++                // Match Chrome's scroll rounding on fractional-density screens.
++                // A fractional translation resamples glyphs on the turning sheet.
++                const dpr = this.ownerDocument.defaultView?.devicePixelRatio || 1
++                const shift = Math.round((position - offset) * dpr) / dpr
++                this.#container.style.setProperty('--_paper-preview-offset', `${shift}px`)
++                this.#syncOuter(position - shift)
++            } else this.containerPosition = offset
++            this.#replaceBackground(ahead ? offset : undefined)
+             // Lets the host's page chrome show this page until restore
+-            this.dispatchEvent(new CustomEvent('preview', { detail: this.#previewLocation() }))
++            const detail = ahead ? this.#previewLocation(Math.abs(offset), page) : this.#previewLocation()
++            if (ahead && !detail) return null
++            this.dispatchEvent(new CustomEvent('preview', { detail }))
+             await paint()
+             if (signal?.aborted || cancelled) return null
++            if (ahead && (position !== this.containerPosition || this.getPageTurnKey(delta) !== key)) return null
+             // Encoding may continue off thread after contact. It must not hold
+             // the viewport/navigation lock; the caller discards its late pixels.
+             const value = await Promise.race([capture(), interrupted])
+@@ -6234,7 +6592,7 @@ export class Paginator extends HTMLElement {
+             signal?.removeEventListener('abort', cancel)
+             restore()
+             // Drain the restoring scroll event before re-enabling relocation.
+-            await paint()
++            if (!ahead) await paint()
+             this.#pagePreview = null
+             this.#cancelPagePreview = null
+             this.#locked = false
+@@ -6262,14 +6620,28 @@ export class Paginator extends HTMLElement {
+     lastSection() {
+         return this.#goToUnit(() => this.sections.findLastIndex(section => section.linear !== 'no'))
+     }
++    // Native touch notifications need only the live primary chunk. When it
++    // is not attached yet the annotator falls back to the full spine lookup.
++    getPrimaryContent() {
++        const doc = this.#primaryView?.document
++        return doc ? { doc, index: this.primaryIndex } : null
++    }
++    hasActiveSelection() {
++        for (const view of this.#views.values()) {
++            const selection = view.document?.getSelection()
++            if (selection?.rangeCount && !selection.isCollapsed) return true
++        }
++        return false
++    }
+     getContents() {
+         const contents = []
+         for (const [index, view] of this.#sortedViews) {
+-            if (!view.document) continue
++            const doc = view.document
++            if (!doc) continue
+             const content = {
+                 index: this.#spineOf(index),
+                 overlayer: view.overlayer,
+-                doc: view.document,
++                doc,
+                 contentPages: view.contentPages,
+             }
+             // Several chunks of one section can be rendered, and callers pick
+@@ -6340,11 +6712,28 @@ export class Paginator extends HTMLElement {
      focusView() {
          this.#primaryView?.document?.defaultView?.focus()
      }
@@ -822,11 +1229,12 @@ index 5cc5d3197600f6c2289c9306d713699ca8040179..87d44e332394362e4bfa10ac6fa88a75
      }
      destroy() {
          const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition
-@@ -6365,6 +6592,7 @@ export class Paginator extends HTMLElement {
+@@ -6365,6 +6754,8 @@ export class Paginator extends HTMLElement {
          this.#observer.unobserve(this)
          this.#outerObserver.disconnect()
          // A jump waiting for a preload goes nowhere once the views are gone
 +        this.#cancelForwardPreload()
++        this.#cancelPaperTrim()
          this.#goToCount++
          this.#destroyAllViews()
          this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)

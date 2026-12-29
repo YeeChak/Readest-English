@@ -42,6 +42,8 @@ class NativePaperArgs {
     var released = false
     var key = ""
     var destination = ""
+    var idleNeighbor = ""
+    var idleReplace = ""
     var previous = ""; var next = ""
     var screenX = -1f; var screenY = -1f
     var downTime: Long? = null
@@ -57,14 +59,13 @@ class NativePaperArgs {
 
 /** A one-way preview hint, never a general command channel. Only the app's
  * main document may offer keys. A book frame can share the app origin. */
-internal fun addPaperPreviewChannel(webView: WebView, offer: (NativePaperArgs) -> Unit) {
+internal fun addPaperPreviewChannel(webView: WebView, offer: (WebMessageCompat) -> Unit) {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
     WebViewCompat.addWebMessageListener(
         webView, "readestPaperPreview", setOf("http://tauri.localhost"),
     ) { _, message, _, isMainFrame, _ ->
         if (!isMainFrame || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
-        val data = message.data ?: return@addWebMessageListener
-        parsePaperPreview(data)?.let(offer)
+        offer(message)
     }
 }
 
@@ -153,6 +154,36 @@ internal fun webViewRegion(x: Float, y: Float, width: Float, height: Float, dens
 // Keep the GL TextureView warm as before.
 internal fun idlePaperAlpha(usesRuntimeShader: Boolean) = if (usesRuntimeShader) 0f else 0.004f
 
+// The two sample strips must fit within the page. Single-page flip uses
+// a different surface pose, so only the normal curl can project in portrait.
+internal fun canProjectPage(columns: Int, width: Int, height: Int, flip: Boolean = false) =
+    width >= 1024 && ((columns == 2 && width > height) || (columns == 1 && height > width && !flip))
+
+internal inline fun forEachPaperStrip(w: Int, h: Int, read: (Int, Int, Int, Int) -> Unit) {
+    val portrait = h > w
+    if (portrait) {
+        val margin = maxOf(112, h / 20)
+        for (i in 1..3) {
+            val x = w * i / 4
+            read(x, margin, 1, 512)
+            read(x, h - margin - 512, 1, 512)
+        }
+    }
+    val rows = if (portrait) 6 else 12
+    for (i in 0 until rows) {
+        val x = (if (i % 2 == 0) w / 4 else w * 3 / 4) - 256
+        val y = if (portrait) h * (i + 1) / 7 else h * (2 + i) / 15
+        read(x, y, 512, 1)
+    }
+}
+
+// The paginator knows the layout. Android must not substitute a different
+// eviction if that sheet disappeared while uploading the replacement.
+internal fun canAdmitIdlePage(keys: Set<String>, capacity: Int, replace: String,
+                              current: String?, destination: String?) =
+    capacity > 3 && (keys.size < capacity ||
+        (replace.isNotEmpty() && replace != current && replace != destination && replace in keys))
+
 /** A brisk drag past the middle can finish while the next sheet is still
  * being requested. Shorten only its settling tail, continuously with speed
  * and distance. The release pose, direction and commit decision are unchanged. */
@@ -172,38 +203,79 @@ internal fun paperReleaseElapsed(liftNanos: Long, frameNanos: Long, normalMs: Fl
     return minOf(waited, normalMs - duration, minOf(16f, duration * 0.2f))
 }
 
-/** At most one offscreen tile per contact. After a confirmed curl, the
- * following contact can wake the GPU early without authorising a preview. */
+/** At most one offscreen tile per contact. Warming never authorises a preview. */
 internal class PaperSwipeWarmup {
-    private var downTime = 0L
+    private var downTime = -1L
     private var nextAllowed = 0L
     private var confirmedAt = -1L
-    private var tailMs = 95f
+    private var liftedAt = -1L
+    private var travel = 0f
+    private var repeatInterval = Long.MAX_VALUE
     private var armed = false
 
     fun confirmed(time: Long) { confirmedAt = time }
 
-    fun down(time: Long, ready: Boolean = false): Boolean {
+    // A cold sheet may arrive after UP. Keep just the last single-pointer
+    // release until Android receives the matching commit, never a preview.
+    fun lift(time: Long, dx: Float, dy: Float) {
+        if (downTime < 0L || time < downTime || abs(dx) <= abs(dy)) return
+        liftedAt = time
+        travel = dx
+    }
+
+    fun confirmBuffered(leftward: Boolean) {
+        if (liftedAt >= 0L && (travel < 0f) == leftward) confirmed(liftedAt)
+        liftedAt = -1L
+    }
+
+    // Only the sustained swipe path can run out of idle prefetch time.
+    // Leave the moving surface alone for single turns and reading pauses.
+    val isFastRepeat get() = repeatInterval < 430L
+
+    fun down(time: Long, ready: Boolean = false, displayWoke: Boolean = false): Boolean {
         // Measure between presses, not bridge replies. When presses are
         // ~430 ms apart, a 95 ms settle can leave PixelCopy in flight at
         // the next DOWN. Ease back to the isolated tail by 530 ms.
         val interval = time - downTime
         val repeat = confirmedAt >= 0 && time >= confirmedAt && interval > 0L
-        tailMs = if (repeat) 60f + 35f * ((interval - 430L) / 100f).coerceIn(0f, 1f) else 95f
+        repeatInterval = if (repeat) interval else Long.MAX_VALUE
         downTime = time
+        liftedAt = -1L
         armed = time >= nextAllowed
-        val recent = confirmedAt >= 0 && time - confirmedAt in 0L..2000L
+        // Only the next press after a confirmed curl can warm early. After a
+        // reading pause, overlap the tile with an accepted display wake.
+        val warm = repeat && (time - confirmedAt <= 2000L || displayWoke)
         confirmedAt = -1L
-        return ready && recent && claim(time)
+        return ready && warm && claim(time)
     }
 
-    fun duration(normalMs: Float, remaining: Float, widthsPerSecond: Float) =
-        paperSwipeDuration(normalMs, remaining, widthsPerSecond, tailMs)
+    fun duration(normalMs: Float, remaining: Float, widthsPerSecond: Float,
+                 landscapeHz: Float = 0f, buffered: Boolean = false): Float {
+        // A page that was not ready at lift has shown no drag yet. Preserve
+        // the full single turn and at least the normal 60 ms repeat animation.
+        if (buffered && landscapeHz < 90f) return normalMs
+        val single = if (buffered) normalMs else 95f
+        // A wide sheet has less time to finish copying before the next fast
+        // stroke. Keep at least five refresh intervals for the curl to settle
+        // and blend back to the ordinary repeat timing as the reader slows.
+        val tailMs = when {
+            repeatInterval >= 530L -> single
+            repeatInterval >= 430L -> 60f + (single - 60f) * (repeatInterval - 430L) / 100f
+            !buffered && landscapeHz >= 90f -> {
+                val fast = maxOf(40f, 5000f / landscapeHz)
+                fast + (60f - fast) * (repeatInterval - 350L).coerceAtLeast(0L) / 80f
+            }
+            else -> 60f
+        }
+        return paperSwipeDuration(normalMs, remaining, widthsPerSecond, tailMs)
+    }
 
     fun cancel() {
         armed = false
+        downTime = -1L
+        liftedAt = -1L
         confirmedAt = -1L
-        tailMs = 95f
+        repeatInterval = Long.MAX_VALUE
     }
 
     fun move(time: Long, dx: Float, dy: Float): Boolean {
@@ -225,13 +297,16 @@ internal class PaperSwipeIntent {
     private var downTime = -1L
     private var screenX = 0f
     private var screenY = 0f
+    var offered: NativePaperArgs? = null
+        private set
 
     fun down(time: Long, x: Float, y: Float) {
+        offered = null
         downTime = time
         screenX = x; screenY = y
     }
 
-    fun cancel() { downTime = -1L }
+    fun cancel() { downTime = -1L; offered = null }
 
     private fun fresh(time: Long) = downTime >= 0 && time - downTime in 0L..80L
 
@@ -239,12 +314,32 @@ internal class PaperSwipeIntent {
         fresh(time) && (contactTime == null || contactTime == downTime) &&
             abs(x - screenX) <= 2f && abs(y - screenY) <= 2f
 
+    // Both native DOWN and DOM touchstart can offer the same pair. Avoid
+    // decoding the second message on the UI thread, but let it rescue a miss.
+    inline fun offer(now: () -> Long, read: () -> NativePaperArgs?, accept: (NativePaperArgs) -> Boolean): Boolean {
+        if (offered != null || !fresh(now())) return false
+        val hint = read() ?: return false
+        // A UI thread pause during decoding must not extend the preview window.
+        if (!matches(now(), hint.screenX, hint.screenY, hint.downTime) || !accept(hint)) return false
+        offered = hint
+        return true
+    }
+
     fun direction(time: Long, dx: Float, dy: Float): Int {
         if (!fresh(time)) return 0
         if (abs(dy) >= 8f && abs(dy) > abs(dx)) cancel()
         if (abs(dx) < 15f || abs(dx) <= abs(dy) * 1.5f) return 0
         return if (dx < 0f) -1 else 1
     }
+}
+
+/** Only an exact match may keep the synchronous preview visible through start. */
+internal fun NativePaperArgs.continuesAs(start: NativePaperArgs, direction: Int): Boolean {
+    if (direction == 0 || start.released || start.flip || owner != start.owner ||
+        generation != start.generation || turnId != start.turnId || key != start.key ||
+        rtl != start.rtl || columns != start.columns) return false
+    val ahead = (direction < 0) != rtl
+    return start.forward == ahead && start.destination == (if (ahead) next else previous)
 }
 
 internal fun canLowerCover(active: Boolean, animating: Boolean, sameIdleTurn: Boolean = false) =
@@ -277,6 +372,10 @@ internal class PaperCaptureHistory {
     class Request(val id: Int, val key: String) {
         var uploadStarted = false
         var copyTurn: Int? = null
+        var copyDraw = 0L
+        var spreadSample: Int? = null
+
+        fun sameDraw(draw: Long) = copyDraw > 0L && copyDraw == draw
     }
 
     private val latest = ConcurrentHashMap<String, Request>()
@@ -293,10 +392,25 @@ internal class PaperCaptureHistory {
     operator fun get(id: Int) = requests[id]
     fun isLatest(request: Request) = latest[request.key] === request
 
-    /** The request ID alone is insufficient after a page refresh or owner change. */
-    fun canRetain(id: Int, key: String, turn: Int): Boolean {
+    // A successful PixelCopy can still contain the previous window buffer.
+    // Ambiguous pages (including two blanks) must use the ordinary preview.
+    fun hasSpreadSamples(current: String, destination: String) =
+        latest[current]?.spreadSample != null && latest[destination]?.spreadSample != null
+
+    fun distinctSpread(request: Request, current: String, destination: String): Boolean {
+        val sample = request.spreadSample ?: return false
+        // Idle preparation visits both directions under one cover. The last
+        // window buffer can also belong to the opposite neighbour or projection.
+        return hasSpreadSamples(current, destination) &&
+            latest.values.none { it !== request && it.spreadSample == sample }
+    }
+
+    /** A submitted copy can race the next touch. Keep it only while its source
+     * window still shows the same draw, or once we already own the pixels. */
+    fun canRetain(id: Int, key: String, turn: Int, draw: Long = 0L): Boolean {
         val request = requests[id] ?: return false
-        return request.key == key && request.copyTurn == turn && request in uploaded && isLatest(request)
+        return request.key == key && request.copyTurn == turn && isLatest(request) &&
+            (request.uploadStarted || request.sameDraw(draw))
     }
 
     fun rememberUpload(request: Request) {
@@ -358,9 +472,9 @@ internal class NativePaperTurn(
     // Read with `current` and `destination` by a speculative capture's `valid()`
     // on the surface's upload thread.
     @Volatile private var dragging = false
-    private var turnId = 0
+    @Volatile private var turnId = 0
     private var bufferedRelease = false
-    private var dirtyAfterFinish = false
+    @Volatile private var dirtyAfterFinish = false
     @Volatile private var current = ""
     @Volatile private var destination = ""
     private var forward = true
@@ -374,7 +488,7 @@ internal class NativePaperTurn(
     private val swipeWarmup = PaperSwipeWarmup()
     private var finger = false
     // A short tap may end before a delayed WebView frame callback runs.
-    private var contactSinceStart = false
+    @Volatile private var contactSinceStart = false
     private var liftNanos = 0L
     @Volatile private var trackNativeTouch = false
     private var downX = 0f; private var downY = 0f
@@ -395,6 +509,7 @@ internal class NativePaperTurn(
     private val pending = LinkedHashSet<Pending>()
     private val captures = ConcurrentHashMap<Int, Pending>()
     private val captureHistory = PaperCaptureHistory()
+    private val sampleRow = IntArray(512)
     private val abortedRequests = LinkedHashSet<String>()
 
     private val idleAlpha get() = idlePaperAlpha(view?.usesRuntimeShader == true)
@@ -616,7 +731,7 @@ internal class NativePaperTurn(
         val p = pendingCommand(args, complete)
         try {
             if (args.op == "prime") {
-                prime(args)
+                prime { args }
                 p.resolve()
                 return
             }
@@ -628,6 +743,17 @@ internal class NativePaperTurn(
                 if (args.owner != owner) { p.resolve(); return }
             }
             if (args.op == "capture") {
+                // A drag projection belongs only to the already opaque scene.
+                // Reject late requests before they can seize a new owner's surface.
+                if (args.turnId != 0 && (args.owner != owner || args.generation != generation ||
+                        view?.usesRuntimeShader != true || !canStageSpread(args))) {
+                    p.resolve(JSObject().put("ready", false)); return
+                }
+                if (args.idleNeighbor.isNotEmpty() && (args.owner != owner || args.generation != generation ||
+                        !canPrepareAhead() || view?.host?.alpha != 1f || !canStageIdle(args) ||
+                        !captureHistory.hasSpreadSamples(current, args.idleNeighbor))) {
+                    p.resolve(JSObject().put("ready", false)); return
+                }
                 // Reject obsolete work before changing the cover or scheduling a
                 // WebView redraw. Generations are local to a single reader.
                 if (abortedRequests.remove("${args.owner}:${args.requestId}") ||
@@ -646,14 +772,16 @@ internal class NativePaperTurn(
                 p.resolve(JSObject().put("ready", false).put("cancelled", true)); return
             }
             if (args.op == "start" || args.op == "cover" || args.op == "invalidate" || args.op == "cancel")
-                dropPreview()
+                dropPreview(keepVisible = args.op == "start" && finger &&
+                    swipe.offered?.continuesAs(args, previewDirection) == true)
             generation = maxOf(generation, args.generation)
             when (args.op) {
                 "abortCapture" -> {
-                    // A touch can overtake an already completed PixelCopy reply.
-                    // A pending upload or a stale turn must still be dropped.
+                    // Do not delay restoration of the live page. The capture reply
+                    // must still confirm a successful copy and a resident texture.
                     if (active && !cancelled && !dirtyAfterFinish && args.generation == generation &&
-                        args.turnId == turnId && captureHistory.canRetain(args.requestId, args.key, turnId)) {
+                        args.turnId == turnId && captureHistory.canRetain(args.requestId, args.key, turnId,
+                            if (contactSinceStart) webView.drawingTime else 0L)) {
                         p.resolve(JSObject().put("retained", true))
                         return
                     }
@@ -672,6 +800,7 @@ internal class NativePaperTurn(
                 }
                 "cover" -> {
                     turnId = args.turnId
+                    if (turnId == 0) contactSinceStart = finger
                     dragging = false
                     current = args.key; destination = current; forward = true; progress = 0f; grabY = 0.5f
                     flipping = false; view?.setFlip(null)
@@ -731,6 +860,9 @@ internal class NativePaperTurn(
                         // PixelCopy and WebView redraws share HWUI's RenderThread with RuntimeShader.
                         p.resolve(JSObject().put("touchTracked", !cancelled && trackNativeTouch)
                             .put("canPipelineCapture", false)
+                            .put("canStageSpread", !cancelled && trackNativeTouch && swipeWarmup.isFastRepeat &&
+                                canProjectPage(args.columns, width, height, flipping) &&
+                                view?.usesRuntimeShader == true && captureHistory.hasSpreadSamples(current, destination))
                             .put("deferNavigation", view?.usesRuntimeShader == true))
                     }
                 }
@@ -788,13 +920,42 @@ internal class NativePaperTurn(
         catch (error: OutOfMemoryError) { failAll("Not enough memory for native paper") }
     }
 
+    private fun canPrepareAhead() = Build.VERSION.SDK_INT >= 33 &&
+        (view as? NativePaperRuntimeView)?.canPrepareAhead == true
+
+    private fun canStageIdle(args: NativePaperArgs) =
+        args.allowActive && args.turnId == 0 && turnId == 0 && !active && !contactSinceStart &&
+            current == destination && current != args.idleNeighbor && args.key != current &&
+            args.key != args.idleNeighbor && args.idleReplace != args.idleNeighbor &&
+            args.idleReplace != args.key && canProjectPage(args.columns, width, height)
+
+    private fun canStageSpread(args: NativePaperArgs) =
+        args.allowActive && canProjectPage(args.columns, width, height, flipping) && active && args.turnId == turnId &&
+            trackNativeTouch && !cancelled && !contactSinceStart && !dirtyAfterFinish &&
+            args.key != current && args.key != destination
+
+    // Read 12 strips (24 KiB) from the existing CPU buffer, avoiding the
+    // page chrome. A short single-column section can end above the first
+    // horizontal strip. Cross the first and last few lines vertically too.
+    private fun sampleSpread(bitmap: Bitmap): Int? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < sampleRow.size * 2) return null
+        var sample = 1
+        forEachPaperStrip(w, h) { x, y, stripWidth, stripHeight ->
+            bitmap.getPixels(sampleRow, 0, stripWidth, x, y, stripWidth, stripHeight)
+            sample = 31 * sample + sampleRow.contentHashCode()
+        }
+        return sample
+    }
+
     /** Capture the Activity pixels beneath the popup and upload a generation-checked page texture. */
     private fun capture(args: NativePaperArgs, p: Pending) {
         val allowWhileActive = {
             args.allowActive && !dragging && !cancelled &&
                 args.key != current && args.key != destination
         }
-        if (active && !allowWhileActive()) {
+        if (args.turnId == 0 && active && !allowWhileActive()) {
             p.resolve(JSObject().put("ready", false)); return
         }
         captures[args.requestId] = p
@@ -806,7 +967,11 @@ internal class NativePaperTurn(
         val valid = {
             p.live && owner == args.owner && generation == args.generation &&
                 captureHistory.isLatest(request) &&
-                (!active || allowWhileActive())
+                when {
+                    args.turnId != 0 -> canStageSpread(args)
+                    args.idleNeighbor.isNotEmpty() -> canStageIdle(args)
+                    else -> !active || allowWhileActive()
+                }
         }
         presented(p) {
             if (!valid()) {
@@ -833,17 +998,34 @@ internal class NativePaperTurn(
                 // Only a copy submitted under the settled sheet before the
                 // next physical contact can be reused after interruption.
                 if (args.allowActive && active && !finger && !contactSinceStart && animationPending == null &&
-                    view?.usesRuntimeShader == true) request.copyTurn = turnId
+                    view?.usesRuntimeShader == true) {
+                    request.copyTurn = turnId
+                    request.copyDraw = webView.drawingTime
+                }
                 PixelCopy.request(activity.window, Rect(x, y, x + w, y + h), bitmap, { result ->
-                    if (!valid() || result != PixelCopy.SUCCESS) {
+                    // Restoration can draw between the abort reply and this callback.
+                    // Reject that race even when PixelCopy itself reports success.
+                    val stale = request.copyTurn != null && (request.copyTurn != turnId ||
+                        (contactSinceStart && !request.sameDraw(webView.drawingTime)))
+                    if (!valid() || result != PixelCopy.SUCCESS || stale) {
                         releaseStagingBitmap(bitmap); discard()
                         if (result != PixelCopy.SUCCESS && p.live) {
                             if (args.allowActive) p.resolve(JSObject().put("ready", false))
                             else failAll("Native page PixelCopy failed: $result")
                         } else p.resolve(JSObject().put("ready", false))
                     } else {
+                      if (canProjectPage(args.columns, w, h) && view?.usesRuntimeShader == true) {
+                          request.spreadSample = sampleSpread(bitmap)
+                          if ((args.turnId != 0 || args.idleNeighbor.isNotEmpty()) &&
+                              !captureHistory.distinctSpread(request, current, args.idleNeighbor.ifEmpty { destination })) {
+                              releaseStagingBitmap(bitmap)
+                              failOrSkip("Unconfirmed page projection")
+                              return@request
+                          }
+                      }
                       request.uploadStarted = true
-                      view?.upload(args.key, bitmap, valid, ::releaseStagingBitmap) { accepted, keys, error ->
+                      val replace = if (args.idleNeighbor.isEmpty()) null else args.idleReplace
+                      view?.upload(args.key, bitmap, valid, ::releaseStagingBitmap, replace) { accepted, keys, error ->
                         captures.remove(args.requestId, p)
                         if (!p.live) return@upload
                         if (accepted && error == null) captureHistory.rememberUpload(request)
@@ -854,6 +1036,7 @@ internal class NativePaperTurn(
                         } else p.resolve(
                             JSObject()
                                 .put("ready", accepted)
+                                .put("canPrepareAhead", accepted && request.spreadSample != null && canPrepareAhead())
                                 .put("keys", JSArray().apply { keys.forEach { put(it) } })
                         )
                       } ?: run { releaseStagingBitmap(bitmap); discard(); p.resolve(JSObject().put("ready", false)) }
@@ -866,7 +1049,6 @@ internal class NativePaperTurn(
     // The WebView remains the only owner of selection and navigation. Until
     // "start" arrives this is a reversible pose, never a committed scene.
     private val swipe = PaperSwipeIntent()
-    private var offered: NativePaperArgs? = null
     private var previewDirection = 0
 
     // Only the first few motion samples benefit from immediate dispatch. The
@@ -883,27 +1065,29 @@ internal class NativePaperTurn(
 
     private val expirePreview = Runnable { dropPreview() }
 
-    private fun dropPreview() {
+    private fun dropPreview(keepVisible: Boolean = false) {
         resumeBatchedInput()
         swipe.cancel()
-        offered = null
         if (previewDirection == 0) return
         main.removeCallbacks(expirePreview)
         previewDirection = 0
-        if (!active) setCoverAlpha(idleAlpha)
+        if (!active && !keepVisible) setCoverAlpha(idleAlpha)
     }
 
-    internal fun prime(args: NativePaperArgs) {
+    internal fun prime(message: WebMessageCompat) = prime { message.data?.let(::parsePaperPreview) }
+
+    private inline fun prime(read: () -> NativePaperArgs?) {
         val surface = view ?: return
+        if (!finger || active || animationPending != null || captures.isNotEmpty() ||
+            !surface.usesRuntimeShader || surface.host.alpha != 0f || !surface.host.isAttachedToWindow) return
+        val accepted = swipe.offer(SystemClock::uptimeMillis, read) { args ->
+            if (args.owner != owner || args.generation != generation || args.turnId <= turnId) return@offer false
+            val (x, y, w, h) = region(args)
+            w == width && h == height && x == regionX && y == regionY &&
+                downX >= x && downX < x + w && downY >= y && downY < y + h
+        }
+        if (!accepted) return
         val now = SystemClock.uptimeMillis()
-        if (!finger || active || offered != null || animationPending != null || captures.isNotEmpty() ||
-            args.owner != owner || args.generation != generation || args.turnId <= turnId ||
-            !surface.usesRuntimeShader || surface.host.alpha != 0f || !surface.host.isAttachedToWindow ||
-            !swipe.matches(now, args.screenX, args.screenY, args.downTime)) return
-        val (x, y, w, h) = region(args)
-        if (w != width || h != height || x != regionX || y != regionY ||
-            downX < x || downX >= x + w || downY < y || downY >= y + h) return
-        offered = args
         // Wake the GPU before the finger crosses the drag threshold. Only
         // the tiny offscreen tile can run here, never a visible idle frame.
         if (swipeWarmup.claim(now)) surface.prepareSwipe()
@@ -911,18 +1095,18 @@ internal class NativePaperTurn(
     }
 
     private fun previewMove(time: Long) {
-        val scale = webView.resources.displayMetrics.density
         val dx = lastX - downX
         val dy = lastY - downY
-        val sign = swipe.direction(time, dx / scale, dy / scale)
-        if (immediateInput && (sign != 0 || abs(dy) >= 8f * scale)) resumeBatchedInput()
-        val args = offered ?: return
-        val surface = view ?: return
         if (previewDirection != 0) {
-            surface.draw((dx * previewDirection / width).coerceIn(0f, 1f), 0.5f + dy / height)
+            view?.draw((dx * previewDirection / width).coerceIn(0f, 1f), 0.5f + dy / height)
             return
         }
+        val scale = webView.resources.displayMetrics.density
+        val sign = swipe.direction(time, dx / scale, dy / scale)
+        if (immediateInput && (sign != 0 || abs(dy) >= 8f * scale)) resumeBatchedInput()
         if (sign == 0) return
+        val args = swipe.offered ?: return
+        val surface = view ?: return
         val ahead = (sign < 0) != args.rtl
         val target = if (ahead) args.next else args.previous
         if (target.isEmpty() || target == args.key) { dropPreview(); return }
@@ -941,6 +1125,10 @@ internal class NativePaperTurn(
 
     /** Track the native finger without consuming the WebView touch sequence. */
     fun touch(event: MotionEvent) {
+        if (Build.VERSION.SDK_INT >= 33 && (event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+            (view as? NativePaperRuntimeView)?.displayWake?.end()
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 contactSinceStart = true
@@ -952,13 +1140,15 @@ internal class NativePaperTurn(
                     view?.usesRuntimeShader == true && view?.host?.alpha == 0f &&
                     event.x >= regionX && event.x < regionX + width &&
                     event.y >= regionY && event.y < regionY + height
-                if (Build.VERSION.SDK_INT >= 33 && ready &&
-                    (view as? NativePaperRuntimeView)?.hasSwipePair == true) {
+                val paper = view
+                var displayWoke = false
+                if (Build.VERSION.SDK_INT >= 33 && ready && paper is NativePaperRuntimeView && paper.hasSwipePair) {
+                    displayWoke = paper.displayWake.begin(event.eventTime)
                     webView.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
                     immediateInput = true
                     main.postAtTime(inputTimeout, event.eventTime + 35L)
                 }
-                if (swipeWarmup.down(event.eventTime, ready)) view?.prepareSwipe()
+                if (swipeWarmup.down(event.eventTime, ready, displayWoke)) paper?.prepareSwipe()
                 downX = event.x; downY = event.y; lastX = event.x; lastY = event.y; finger = true
                 if (animationPending != null) completeRequested = true
             }
@@ -977,6 +1167,8 @@ internal class NativePaperTurn(
                 if (isNativePaperDragging() && finger && animationPending == null && updateFinger()) requestDraw()
             }
             MotionEvent.ACTION_UP -> {
+                if (finger && !isNativePaperDragging())
+                    swipeWarmup.lift(event.eventTime, event.x - downX, event.y - downY)
                 liftNanos = if (isNativePaperDragging() && finger) event.eventTime * 1_000_000L else 0L
                 dropPreview()
                 lastX = event.x; lastY = event.y
@@ -1041,9 +1233,13 @@ internal class NativePaperTurn(
         val distance = span * width
         val normalMs = maxOf(85f, minOf(210f, if (abs(args.velocity) > 0.3f)
             distance / speed else 210f * span))
-        val duration = if (trackNativeTouch && view?.usesRuntimeShader == true &&
-            animationTarget == 1f && args.velocity > 0.3f && width > 0)
-            swipeWarmup.duration(normalMs, span, speed * 1000f / width) else normalMs
+        val delayedSwipe = bufferedRelease && !finger && !contactSinceStart
+        val duration = if ((trackNativeTouch || delayedSwipe) && view?.usesRuntimeShader == true &&
+            animationTarget == 1f && args.velocity > 0.3f && width > 0) {
+            val landscapeHz = if (width > height) webView.display?.refreshRate ?: 0f else 0f
+            if (delayedSwipe && landscapeHz >= 90f) swipeWarmup.confirmBuffered(forward != rtl)
+            swipeWarmup.duration(normalMs, span, speed * 1000f / width, landscapeHz, delayedSwipe)
+        } else normalMs
         // Cubic Hermite with zero final speed. Limit the initial slope to
         // keep the curve monotone. Slope 3 gives taps a cubic ease-out.
         val slope = if (speed == 0f) 3f else (speed * duration / distance).coerceIn(0f, 3f)
@@ -1136,6 +1332,7 @@ internal class NativePaperTurn(
     /** Release the scene and settle outstanding requests except the caller being disposed. */
     private fun disposeExcept(keep: Pending?) {
         receipt = null
+        swipeWarmup.cancel()
         dropPreview()
         main.removeCallbacks(coverWatchdog)
         disposeStagingBitmaps()

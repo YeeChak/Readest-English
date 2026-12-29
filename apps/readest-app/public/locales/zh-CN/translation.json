@@ -11,7 +11,7 @@
   "Dictionary lookup failed.": "查询词典失败。",
   "Dictionary unavailable for this lookup.": "当前词典不支持本次查询。",
   "No matching entry found.": "词典中没有找到匹配的词条。",
-  "Readest English {{version}} is available. Open its GitHub release page?": "Readest 英语学习版 {{version}} 已发布，要打开 GitHub 发布页吗？",
+  "Readest English {{version}} is available. Open the release page for {{repo}} on GitHub?": "Readest English {{version}} 已发布。要在 GitHub 上查看 {{repo}} 的发布页吗？",
   "Answer and translation language": "回答和翻译语言",
   "No readable text in this chapter": "当前章节没有可读取的文字",
   "Chapter tools": "章节工具",

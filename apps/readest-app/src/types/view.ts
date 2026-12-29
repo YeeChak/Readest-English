@@ -27,6 +27,7 @@ export interface Renderer extends HTMLElement {
   atEnd: boolean;
   containerPosition: number;
   getPageTurnKey?: (delta?: number) => string | null;
+  getPageTurnKeys?: () => [string | null, string | null, string | null];
   resumePaperPreload?: () => void;
   isBeyondPageTurns?: (doc: Document | null, keys: readonly string[]) => boolean;
   /** Retained fixed-layout views: prepare, scrub and settle without snapshots. */
@@ -40,6 +41,8 @@ export interface Renderer extends HTMLElement {
     capture: () => Promise<T>,
     signal?: AbortSignal,
   ) => Promise<{ key: string; value: T } | null>;
+  /** Render the spread beyond an opaque native turn, leaving scroll position untouched. */
+  previewPaperAhead?: Renderer['previewPage'];
   // Sub-pixel remainder of the scroll position, rendered as a transform on the
   // scrollport because scroll offsets themselves quantize to whole CSS pixels.
   subpixelOffset: number;
@@ -69,6 +72,8 @@ export interface Renderer extends HTMLElement {
   }) => Promise<void>;
   setStyles?: (css: string) => void;
   primaryIndex: number;
+  getPrimaryContent?: () => { doc: Document; index: number } | null;
+  hasActiveSelection?: () => boolean;
   getContents: () => {
     doc: Document;
     index?: number;

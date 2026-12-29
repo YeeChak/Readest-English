@@ -9,7 +9,7 @@ import { useEnv } from '@/context/EnvContext';
 import { BookNote, HighlightColor, HighlightStyle } from '@/types/book';
 import type { FoliateView } from '@/types/view';
 import { NativeTouchEventType } from '@/types/system';
-import { getLocale, getOSPlatform, uniqueId } from '@/utils/misc';
+import { getLocale, uniqueId } from '@/utils/misc';
 import { useThemeStore } from '@/store/themeStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { getBookProgress } from '@/store/readerProgressStore';
@@ -47,6 +47,8 @@ import {
   getPopupPosition,
   getLookupSideAnchor,
   getPosition,
+  getSelectionRects,
+  hasRoomFor,
   getRangeRectInWebview,
   getRangeTextStyleInWebview,
   getTextFromRange,
@@ -172,7 +174,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const osPlatform = getOSPlatform();
   // The annotation index follows edits even when all exporters are disabled.
   const savedNotes = useBookDataStore((s) => s.getConfig(bookKey)?.booknotes);
   const bookData = getBookData(bookKey)!;
@@ -277,6 +278,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const showingPopup = popup !== null;
 
   const popupPadding = useResponsiveSize(10);
+  const lowerHandleGap = useResponsiveSize(16);
   const trianglePadding = popupPadding * 2 + 6;
   const maxWidth = window.innerWidth - 2 * popupPadding;
   // While the Read Aloud band is kept clear, a popup gets only the room above
@@ -384,33 +386,45 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     null,
   );
 
-  // Where to anchor the toolbar. A tap on a highlighted link opens the footnote
-  // popup at the same word, so the toolbar takes the side the popup left free
-  // when it fits there, and otherwise stays put and has the popup make room.
-  const getToolbarPosition = (sel: TextSelection, rect: Rect, visibleOnly = false) => {
+  // Keep the next line readable when the full toolbar (including colors)
+  // fits above the passage. Larger lookups still get the roomier side.
+  const getAnchors = (sel: TextSelection, lines: Rect[], rect: Rect, visibleOnly: boolean) => {
     const size = annotPopupHeight + (highlightOptionsAvailable ? highlightOptionsBlock : 0);
+    const place = (avoid: Position['dir'] | null) =>
+      getPosition(lines, rect, trianglePadding, viewSettings.vertical, avoid, visibleOnly);
     const { position, shared } = placeToolbar(
-      (avoidDir) =>
-        getPosition(sel, rect, trianglePadding, viewSettings.vertical, avoidDir, visibleOnly),
+      place,
       sel.popup ? null : footnotePopupDir,
       rect,
       size,
       popupPadding,
     );
     setToolbarBlock(shared ? { dir: position.dir, size } : null);
-    return position;
+    if (footnotePopupDir || showsNotes || sel.rect || viewSettings.vertical || !position.point.x) {
+      return { toolbar: position, lookup: position };
+    }
+    const above = position.dir === 'up' ? position : place('down');
+    // Leave the grabber accessible without pushing the far edge past the safe area.
+    let toolbar = position;
+    if (above.dir === 'up' && hasRoomFor(above, rect, size + 8, popupPadding)) {
+      toolbar = { ...above, point: { ...above.point, y: above.point.y - 8 } };
+    } else if (
+      position.dir === 'down' &&
+      (appService?.isAndroidApp || sel.handlesSuppressed) &&
+      hasRoomFor(position, rect, size + lowerHandleGap + 6, popupPadding)
+    ) {
+      // Both Android grabbers hang below a word. Keep them clear of the
+      // first row of actions when a selection starts near the page top.
+      toolbar = { ...position, point: { ...position.point, y: position.point.y + lowerHandleGap } };
+    }
+    return { toolbar, lookup: position };
   };
-  // A toolbar opening downward carries its style/color strip below it: clamp
-  // the two together, or the strip hangs past the bounds onto whatever they
-  // keep clear, such as the Read Aloud player (#8829).
-  const getAnnotPopupBlock = (dir: Position['dir']) =>
-    annotPopupHeight + (highlightOptionsAvailable && dir === 'down' ? highlightOptionsBlock : 0);
-  const androidSelectionHandlerHeight = 0;
 
   // The keyboard a popup's text field raises can shorten the window, and the
   // popup stays a popup (#7570): place it again against the new size. A pinned
   // panel resizes the book cell without resizing the window.
   const [resizes, setResizes] = useState(0);
+  const measuredCell = useRef<DOMRect | null>(null);
   useEffect(() => {
     if (!showingPopup) return;
     const onResize = () => setResizes((count) => count + 1);
@@ -421,8 +435,19 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // fit the cell too.
     const observer =
       cell && typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => {
+        ? new ResizeObserver(([entry]) => {
             cancelAnimationFrame(frame);
+            // The first observer delivery and a window resize often describe
+            // the exact box just used to place this popup.
+            const size = entry?.borderBoxSize?.[0];
+            const previous = measuredCell.current;
+            if (
+              size &&
+              previous &&
+              size.inlineSize === previous.width &&
+              size.blockSize === previous.height
+            )
+              return;
             frame = requestAnimationFrame(onResize);
           })
         : null;
@@ -434,88 +459,101 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     };
   }, [bookKey, showingPopup]);
 
-  const placeLookups = (sel: TextSelection, rect: Rect, origin: Point, toolbar: Position) => {
+  const placeLookups = (
+    sel: TextSelection,
+    lines: Rect[],
+    rect: Rect,
+    origin: Point,
+    fallback: Position,
+  ) => {
     const width = Math.max(dictPopupWidth, transPopupWidth);
-    // Pen word lookups also use the footnote-selection event with popup=true.
-    // Keep the toolbar anchor only when there is an actual footnote to avoid.
-    const passage =
+    const columns = view?.renderer?.columnCount ?? 1;
+    const side =
       !footnotePopupDir &&
       !sel.rect &&
       !sel.segments?.length &&
       !viewSettings.vertical &&
-      rect.right - rect.left >= 2 * width &&
-      typeof sel.range?.getBoundingClientRect === 'function'
-        ? getRangeRectInWebview(sel.range)
-        : null;
-    const side = passage && getLookupSideAnchor(passage, rect, width, popupPadding);
-    const anchor = side || toolbar;
+      getLookupSideAnchor(lines, rect, width, popupPadding, columns, fallback);
+    const anchor = side || fallback;
     const place = (w: number, h: number) =>
       offsetPosition(getPopupPosition(anchor, rect, w, h, popupPadding), origin);
     setLookupAnchor(offsetPosition(anchor, origin));
     setDictPopupPosition(place(dictPopupWidth, dictPopupHeight));
-    // Keep room for the streaming syntax panel to grow beside the passage.
-    const available = rect.bottom - rect.top - 2 * popupPadding;
-    setTranslatorPopupPosition(
-      place(transPopupWidth, side ? Math.min(720, available) : transPopupHeight),
-    );
+    setTranslatorPopupPosition(place(transPopupWidth, transPopupHeight));
   };
 
   // Reposition popups on scroll without dismissing them
-  const repositionPopups = useCallback(() => {
-    if (!selection || !selection.text) return;
-    const gridFrame = document.querySelector(`#gridcell-${bookKey}`);
-    if (!gridFrame) return;
-    // Clamp to the safe region, not the physical cell (the Dynamic Island, a
-    // cutout or iPhone Duo's status strip can otherwise sit under a popup,
-    // #6307, #7389). The points come back relative to that region; they are
-    // shifted to cell coordinates below.
-    const { rect, origin } = getPopupBounds(gridFrame.getBoundingClientRect(), popupInsets);
-    // Hide only the loose selection toolbar. Keep the range so it can show
-    // again when rotating back, and leave editors and lookups mounted.
-    const visibleOnly =
-      showAnnotPopup &&
-      !noteEditorTarget &&
-      !editingAnnotation &&
-      !footnotePopupDir &&
-      !viewSettings.scrolled &&
-      !bookData.isFixedLayout &&
-      !selection.rect;
-    const triangPos = getToolbarPosition(selection, rect, visibleOnly);
-    if (triangPos.point.x === 0 || triangPos.point.y === 0) {
-      if (visibleOnly) setAnnotPopupPosition(undefined);
-      return;
-    }
-    const annotPopupPos = getPopupPosition(
-      triangPos,
-      rect,
-      viewSettings.vertical ? annotPopupHeight : annotPopupWidth,
-      viewSettings.vertical ? annotPopupWidth : getAnnotPopupBlock(triangPos.dir),
+  const repositionPopups = useCallback(
+    (looseToolbar: boolean) => {
+      if (!selection || !selection.text) return;
+      const gridFrame = document.querySelector(`#gridcell-${bookKey}`);
+      if (!gridFrame) return;
+      // Clamp to the safe region, not the physical cell (the Dynamic Island, a
+      // cutout or iPhone Duo's status strip can otherwise sit under a popup,
+      // #6307, #7389). The points come back relative to that region; they are
+      // shifted to cell coordinates below.
+      const bounds = gridFrame.getBoundingClientRect();
+      measuredCell.current = bounds;
+      const { rect, origin } = getPopupBounds(bounds, popupInsets);
+      // Hide only the loose selection toolbar. Keep the range so it can show
+      // again when rotating back, and leave editors and lookups mounted.
+      const visibleOnly =
+        looseToolbar &&
+        !noteEditorTarget &&
+        !editingAnnotation &&
+        !footnotePopupDir &&
+        !viewSettings.scrolled &&
+        !bookData.isFixedLayout &&
+        !selection.rect;
+      const lines = getSelectionRects(selection);
+      const { toolbar: triangPos, lookup } = getAnchors(selection, lines, rect, visibleOnly);
+      if (triangPos.point.x === 0 || triangPos.point.y === 0) {
+        if (visibleOnly) setAnnotPopupPosition(undefined);
+        return;
+      }
+      // Include the strip below the tools when clamping away from the TTS player.
+      const block =
+        annotPopupHeight +
+        (highlightOptionsAvailable && triangPos.dir === 'down' ? highlightOptionsBlock : 0);
+      const annotPopupPos = getPopupPosition(
+        triangPos,
+        rect,
+        viewSettings.vertical ? annotPopupHeight : annotPopupWidth,
+        viewSettings.vertical ? annotPopupWidth : block,
+        popupPadding,
+      );
+      setAnnotPopupPosition(offsetPosition(annotPopupPos, origin));
+      placeLookups(selection, lines, rect, origin, lookup);
+      setTrianglePosition(offsetPosition(triangPos, origin));
+      return true;
+      // Re-clamp when the cell's insets change.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [
+      selection,
+      bookKey,
+      popupInsets,
+      viewSettings.vertical,
+      annotPopupWidth,
+      annotPopupHeight,
+      footnotePopupDir,
+      showsNotes,
+      highlightOptionsAvailable,
+      highlightOptionsBlock,
       popupPadding,
-    );
-    if (annotPopupPos.dir === 'down' && osPlatform === 'android') {
-      triangPos.point.y += androidSelectionHandlerHeight;
-      annotPopupPos.point.y += androidSelectionHandlerHeight;
-    }
-    setAnnotPopupPosition(offsetPosition(annotPopupPos, origin));
-    placeLookups(selection, rect, origin, triangPos);
-    setTrianglePosition(offsetPosition(triangPos, origin));
-    // Re-clamp when the cell's insets change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    selection,
-    bookKey,
-    popupInsets,
-    viewSettings.vertical,
-    annotPopupWidth,
-    annotPopupHeight,
-    footnotePopupDir,
-    showAnnotPopup,
-    noteEditorTarget,
-    editingAnnotation,
-    viewSettings.scrolled,
-    bookData.isFixedLayout,
-    resizes,
-  ]);
+      lowerHandleGap,
+      appService?.isAndroidApp,
+      dictPopupWidth,
+      dictPopupHeight,
+      transPopupWidth,
+      transPopupHeight,
+      noteEditorTarget,
+      editingAnnotation,
+      viewSettings.scrolled,
+      bookData.isFixedLayout,
+      resizes,
+    ],
+  );
 
   useEffect(() => {
     const onFootnotePopupAnchor = (event: CustomEvent) => {
@@ -532,17 +570,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       block: showAnnotPopup ? toolbarBlock : null,
     });
   }, [bookKey, showAnnotPopup, toolbarBlock]);
-
-  // The footnote popup renders after the tap's selection has placed the
-  // toolbar, so move the toolbar off its side once it is known.
-  useEffect(() => {
-    repositionPopups();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [footnotePopupDir]);
-
-  useEffect(() => {
-    repositionPopups();
-  }, [repositionPopups]);
 
   useEffect(() => {
     const highlightStyle = settings.globalReadSettings.highlightStyle;
@@ -1088,10 +1115,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // capturing them at load time, because foliate also fires `load` for preloaded
   // neighbour sections, whose doc/index would be off-screen.
   const handleNativeTouch = (ev: NativeTouchEventType) => {
-    const contents = view?.renderer?.getContents?.() ?? [];
-    const content = contents.find((c) => c.index === view?.renderer?.primaryIndex) ?? contents[0];
-    const doc = content?.doc;
-    const index = content?.index;
     // Release/cancel must clear a pending dwell even if a page turn unloaded
     // the section the gesture began in.
     if (ev.type === 'touchcancel') {
@@ -1099,6 +1122,16 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       handleTouchCancel();
       return;
     }
+    const renderer = view?.renderer;
+    let content: { doc: Document; index?: number } | undefined | null =
+      renderer?.getPrimaryContent?.();
+    if (!content) {
+      const contents = renderer?.getContents?.() ?? [];
+      const index = renderer?.primaryIndex;
+      content = contents.find((c) => c.index === index) ?? contents[0];
+    }
+    const doc = content?.doc;
+    const index = content?.index;
     if (appService?.isIOSApp) {
       if (ev.type === 'touchstart') {
         iosTouchActiveRef.current = true;
@@ -1253,18 +1286,16 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // When popups are visible, update their positions on scroll events
   useEffect(() => {
     const view = getView(bookKey);
-    if (!view?.renderer) return;
+    if (!view?.renderer || !showingPopup) return;
     const onScroll = () => {
-      if (showingPopup) {
-        repositionPopups();
-      }
+      repositionPopups(showAnnotPopup);
     };
     view.renderer.addEventListener('scroll', onScroll);
     return () => {
       view.renderer.removeEventListener('scroll', onScroll);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookKey, showingPopup, repositionPopups]);
+  }, [bookKey, showingPopup, showAnnotPopup, repositionPopups]);
 
   useEffect(() => {
     eventDispatcher.on('create-tts-highlight', handleCreateTTSHighlight);
@@ -1521,7 +1552,13 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     );
   };
 
+  const handledSelection = useRef<TextSelection | null>(null);
   useEffect(() => {
+    // A resize or a footnote moving can reposition the same selection but
+    // must never replay its quick action, e.g. another translation request.
+    const placed = repositionPopups(showAnnotPopup);
+    if (handledSelection.current === selection) return;
+    handledSelection.current = selection;
     // One-tap highlighting (#5983): with the highlight tool on the toolbar the
     // style/color strip opens with the popup, so a color pick highlights the
     // fresh selection directly (HighlightOptions calls handleHighlight, which
@@ -1536,29 +1573,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       if (!wantWordLensDict && !selection.handlesSuppressed) clearTapLookupHighlight(bookKey);
       const wantXRayName = pendingXRayNameRef.current;
       pendingXRayNameRef.current = false;
-      const gridFrame = document.querySelector(`#gridcell-${bookKey}`);
-      if (!gridFrame) return;
-      // Clamp to the safe region, not the physical cell (the Dynamic Island, a
-      // cutout or iPhone Duo's status strip can otherwise sit under a popup,
-      // #6307, #7389). The points come back relative to that region; they are
-      // shifted to cell coordinates below.
-      const { rect, origin } = getPopupBounds(gridFrame.getBoundingClientRect(), popupInsets);
-      const triangPos = getToolbarPosition(selection, rect);
-      const annotPopupPos = getPopupPosition(
-        triangPos,
-        rect,
-        viewSettings.vertical ? annotPopupHeight : annotPopupWidth,
-        viewSettings.vertical ? annotPopupWidth : getAnnotPopupBlock(triangPos.dir),
-        popupPadding,
-      );
-      if (annotPopupPos.dir === 'down' && osPlatform === 'android') {
-        triangPos.point.y += androidSelectionHandlerHeight;
-        annotPopupPos.point.y += androidSelectionHandlerHeight;
-      }
-      if (triangPos.point.x == 0 || triangPos.point.y == 0) return;
-      setAnnotPopupPosition(offsetPosition(annotPopupPos, origin));
-      placeLookups(selection, rect, origin, triangPos);
-      setTrianglePosition(offsetPosition(triangPos, origin));
+      if (!placed) return;
 
       // A lookup surface republishes the very selection it is anchored to:
       // `suppressNativeSelectionHandles` empties the selection for a frame to
@@ -1593,7 +1608,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection, bookKey]);
+  }, [selection, bookKey, repositionPopups]);
 
   // Index live annotations by the CFI spine prefix (the chapter id) so
   // each page turn only scans the bucket for the current chapter rather

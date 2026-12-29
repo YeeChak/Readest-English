@@ -24,10 +24,8 @@ import android.os.Process
 import android.util.Log
 import android.view.View
 import androidx.annotation.RequiresApi
+import com.readest.native_bridge.CylindricalCurlMath.BandProjection.Part
 import java.nio.ShortBuffer
-import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
 
 /**
  * Curl and single-column Page Flip drawn by AGSL in the popup's own HWUI frames:
@@ -36,6 +34,18 @@ import kotlin.math.floor
  */
 @RequiresApi(33)
 internal class NativePaperRuntimeView(context: Context) : View(context), PaperSurface {
+    internal val displayWake = PaperDisplayWake(this)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        post { if (!disposed && isAttachedToWindow) displayWake.attach() }
+    }
+
+    override fun onDetachedFromWindow() {
+        displayWake.detach()
+        super.onDetachedFromWindow()
+    }
+
     override val host: View get() = this
     override var onFailure: ((Exception) -> Unit)? = null
     override val supportsFlip get() = true
@@ -81,7 +91,6 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     private val strip = Rect()
     private val curl = CylindricalCurlMath.Params()
     private val projection = CylindricalCurlMath.BandProjection()
-    private val band = FloatArray(2)
     private val flipFrame = FloatArray(PageFlipModel.FRAME_SIZE)
     private var flipMode = false
     private var lutDirty = false
@@ -108,6 +117,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
 
     /** Promote the capture off the UI thread. A failed promotion leaves the CPU bitmap with the page. */
     override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit,
+                        idleReplace: String?,
                         done: (Boolean, List<String>, Exception?) -> Unit) {
         uploadWorker().post read@{
             // Like NativePaperView: refuse a stale capture unread, and fail the upload of
@@ -122,12 +132,16 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             val stored = runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }.getOrNull() ?: bitmap
             if (stored !== bitmap) release(bitmap)
             main.post commit@{
-                if (disposed || !valid()) {
+                if (disposed || !valid() || (idleReplace != null &&
+                        !canAdmitIdlePage(pages.keys, maxPages, idleReplace, current, destination))) {
                     if (stored === bitmap) release(bitmap) else stored.recycle()
                     done(false, pages.keys.toList(), null)
                     return@commit
                 }
                 pages.remove(key)?.let { recycleLater(it) }
+                // Replace only after validation, on the same UI turn as insertion.
+                if (idleReplace != null && pages.size >= maxPages)
+                    pages.remove(idleReplace)?.let { recycleLater(it) }
                 pages[key] = Page(stored, paperColor)
                 if (key == current || key == destination) boundShader = null
                 while (pages.size > maxPages) {
@@ -206,6 +220,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     }
 
     override fun dispose() {
+        displayWake.detach()
         disposed = true; presentation++
         uploads?.post { releaseWarmup() }
         uploads?.looper?.quitSafely(); uploads = null
@@ -246,19 +261,14 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
             setCurlPose(wf, hf, curl, columns, rtl, bind)
             boundShader = this
         }
-        val strips = if (abs(curl.ny) > 0.01f) STRIP_COUNT else 1
-        projection.prepare(wf, hf, curl, columns >= 2)
         val leftPage = if (rtl) base.bitmap else sheet.bitmap
         val rightPage = if (rtl) sheet.bitmap else base.bitmap
-        for (i in 0 until strips) {
-            val top = i * h / strips
-            val bottom = (i + 1) * h / strips
-            projection.fillActiveBand(top.toFloat(), bottom.toFloat(), band)
-            val left = floor(if (rtl) wf - band[1] else band[0]).toInt()
-            val right = ceil(if (rtl) wf - band[0] else band[1]).toInt()
-            if (left > 0) drawFlat(canvas, leftPage, 0, left, top, bottom)
-            if (right < w) drawFlat(canvas, rightPage, right, w, top, bottom)
-            if (left < right) canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), curlPaint)
+        projection.forEachTile(w, h, curl, columns >= 2, rtl) { part, left, top, right, bottom ->
+            when (part) {
+                Part.LEFT -> drawFlat(canvas, leftPage, left, right, top, bottom)
+                Part.RIGHT -> drawFlat(canvas, rightPage, left, right, top, bottom)
+                Part.CURL -> canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), curlPaint)
+            }
         }
     }
 
@@ -318,6 +328,7 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     private var warmTile: (() -> Unit)? = null
 
     internal val hasSwipePair get() = !disposed && pages.size >= 2
+    internal val canPrepareAhead get() = !disposed && maxPages > 3
 
     override fun prepareSwipe() {
         if (!hasSwipePair) return
@@ -390,7 +401,6 @@ internal class NativePaperRuntimeView(context: Context) : View(context), PaperSu
     }
 
     companion object {
-        private const val STRIP_COUNT = 16
 
         private fun RuntimeShader.setCurlPose(w: Float, h: Float, curl: CylindricalCurlMath.Params,
                                               columns: Int, rtl: Boolean, bind: Boolean = true) {

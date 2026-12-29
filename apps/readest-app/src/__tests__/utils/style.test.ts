@@ -10,12 +10,44 @@ vi.mock('@/utils/misc', async (importOriginal) => {
 });
 
 import {
+  applyOrientationMedia,
   applyViewportUnits,
+  ignoreTableCellPercentInsets,
   transformStylesheet,
   transformInlineFonts,
   getFootnoteStyles,
   wrapImportantColors,
 } from '@/utils/style';
+import { mountAdditionalFonts } from '@/styles/fonts';
+
+it('checks publisher CSS but never opens font bundles for layout and rotation', async () => {
+  const doc = document.implementation.createHTMLDocument();
+  // Keep links detached so the test cannot request external stylesheets.
+  Object.defineProperty(doc, 'head', { value: doc.createElement('head') });
+  await mountAdditionalFonts(doc, true);
+  const readFonts = vi.fn(() => []);
+  const readBook = vi.fn(() => []);
+  // Simulate cached links whose CSSOM is already available during section load.
+  const fontSheets = [...doc.head.querySelectorAll('link,style')].map((ownerNode) => ({
+    ownerNode,
+    get cssRules() {
+      return readFonts();
+    },
+  }));
+  expect(fontSheets.length).toBeGreaterThan(0);
+  const book = {
+    ownerNode: doc.createElement('link'),
+    get cssRules() {
+      return readBook();
+    },
+  };
+  Object.defineProperty(doc, 'styleSheets', { value: [book, ...fontSheets] });
+  applyOrientationMedia(doc, true);
+  ignoreTableCellPercentInsets(doc);
+  applyOrientationMedia(doc, false);
+  expect(readBook).toHaveBeenCalledTimes(3);
+  expect(readFonts).not.toHaveBeenCalled();
+});
 
 describe('transformStylesheet', () => {
   const VW = 1000;

@@ -2,6 +2,7 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TranslatorFrame } from '@/app/reader/components/annotator/TranslatorFrame';
+import { getLookupSideAnchor, getPopupPosition, getPosition } from '@/utils/sel';
 
 vi.mock('@/hooks/useResponsiveSize', () => ({ useResponsiveSize: (size: number) => size }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => s }));
@@ -45,6 +46,29 @@ it.each([
   expect(localStorage.getItem(sizeKey)).toBe(preferred);
 });
 
+it.each([
+  ['left', 600, 'auto', '67.5px', '702.5px'],
+  ['right', 200, '67.5px', '', '698.5px'],
+] as const)('keeps a short %s translation beside its word and grows into the larger gap', (dir, y, top, bottom, maxHeight) => {
+  vi.stubGlobal('innerWidth', 1280);
+  vi.stubGlobal('innerHeight', 800);
+  const x = dir === 'left' ? 800 : 480;
+  const { container } = render(
+    <TranslatorFrame
+      tabs='Translate'
+      position={{ dir, point: { x: dir === 'left' ? 320 : 486, y: y - 132.5 } }}
+      trianglePosition={{ dir, point: { x, y } }}
+      popupWidth={480}
+      popupHeight={265}
+      cellInsets={{ top: 20, bottom: 24, left: 0, right: 0 }}
+    >
+      Text
+    </TranslatorFrame>,
+  );
+  const { style } = container.querySelector<HTMLElement>('.popup-container')!;
+  expect([style.top, style.bottom, style.maxHeight]).toEqual([top, bottom, maxHeight]);
+});
+
 it('anchors a growing translation by its bottom edge before the first measurement', () => {
   vi.stubGlobal('innerWidth', 1280);
   vi.stubGlobal('innerHeight', 800);
@@ -84,6 +108,35 @@ it.each(['up', 'down'] as const)('keeps a restored popup %s from the selected te
   const { style } = container.querySelector<HTMLElement>('.popup-container')!;
   expect(style.width).toBe('340px');
   expect([style.top, style.height]).toEqual(dir === 'up' ? ['30px', '346px'] : ['256px', '350px']);
+});
+
+it.each([
+  false,
+  true,
+])('leaves a centered word exposed in a 640 × 320 landscape pane (saved=%s)', (saved) => {
+  vi.stubGlobal('innerWidth', 640);
+  vi.stubGlobal('innerHeight', 320);
+  const preferred = saved ? JSON.stringify({ w: 740, h: 460 }) : null;
+  if (preferred) localStorage.setItem(sizeKey, preferred);
+  const frame = { top: 0, left: 0, bottom: 320, right: 640 };
+  const word = { top: 132, left: 274, bottom: 156, right: 366 };
+  const fallback = getPosition([word], frame, 26);
+  const anchor = getLookupSideAnchor(word, frame, 480, 10, 1, fallback) ?? fallback;
+  const { container } = render(
+    <TranslatorFrame
+      tabs='Translate'
+      position={getPopupPosition(anchor, frame, 480, 265, 10)}
+      trianglePosition={anchor}
+      popupWidth={480}
+      popupHeight={265}
+    >
+      Text
+    </TranslatorFrame>,
+  );
+  const { style } = container.querySelector<HTMLElement>('.popup-container')!;
+  expect(parseFloat(style.left) + parseFloat(style.width)).toBeLessThan(word.left);
+  expect(parseFloat(style.width)).toBeGreaterThanOrEqual(248);
+  expect(localStorage.getItem(sizeKey)).toBe(preferred);
 });
 
 it.each([

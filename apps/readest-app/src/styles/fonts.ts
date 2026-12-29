@@ -1,5 +1,6 @@
 import environmentConfig, { isTauriAppPlatform } from '@/services/environment';
 import { getRuntimeConfig } from '@/services/runtimeConfig';
+import type { ViewSettings } from '@/types/book';
 import { isCJKEnv } from '@/utils/misc';
 import { getFilename } from '@/utils/path';
 import { md5Fingerprint } from '@/utils/md5';
@@ -28,14 +29,15 @@ const cjkGoogleFonts = [
   { family: 'Noto Serif JP', weights: '' },
 ];
 
-const getAdditionalBasicFontLinks = () => `
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?${basicGoogleFonts
+const googleFontsUrl = (fonts: typeof basicGoogleFonts) =>
+  `https://fonts.googleapis.com/css2?${fonts
     .map(
       ({ family, weights }) =>
         `family=${encodeURIComponent(family)}${weights ? `:${weights}` : ''}`,
     )
-    .join('&')}&display=swap" crossorigin="anonymous">
-`;
+    .join('&')}&display=swap`;
+
+const basicFontsUrl = googleFontsUrl(basicGoogleFonts);
 
 // CJK bundles Readest serves itself. The default CDN only answers CORS for
 // readest.com origins, so a self-hosted deployment on a custom domain gets each
@@ -52,25 +54,27 @@ const DEFAULT_FONT_BASE_URL = 'https://storage.readest.com/public/font/dist';
 const getFontBaseUrl = () =>
   (getRuntimeConfig()?.fontBaseUrl || DEFAULT_FONT_BASE_URL).replace(/\/+$/, '');
 
-const getAdditionalCJKFontLinks = () => {
-  const fontBaseUrl = getFontBaseUrl();
-  return `
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/misans-webfont@1.0.4/misans-l3/misans-l3/result.min.css" crossorigin="anonymous" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/lxgw-wenkai-screen-web/1.520.0/lxgwwenkaigbscreen/result.css" crossorigin="anonymous" />
-  ${hostedCJKFonts
-    .map(
-      (family) =>
-        `<link rel='stylesheet' href='${fontBaseUrl}/${encodeURIComponent(family)}/result.css' crossorigin="anonymous" />`,
-    )
-    .join('\n  ')}
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?${cjkGoogleFonts
-    .map(
-      ({ family, weights }) =>
-        `family=${encodeURIComponent(family)}${weights ? `:${weights}` : ''}`,
-    )
-    .join('&')}&display=swap" crossorigin="anonymous" />
-`;
-};
+const standardCJKFallback = 'LXGW WenKai GB Screen';
+const cjkBundles = [
+  {
+    families: ['MiSans L3'],
+    url: () =>
+      'https://cdn.jsdelivr.net/npm/misans-webfont@1.0.4/misans-l3/misans-l3/result.min.css',
+  },
+  {
+    families: [standardCJKFallback],
+    url: () =>
+      'https://cdnjs.cloudflare.com/ajax/libs/lxgw-wenkai-screen-web/1.520.0/lxgwwenkaigbscreen/result.css',
+  },
+  ...hostedCJKFonts.map((family) => ({
+    families: [family],
+    url: () => `${getFontBaseUrl()}/${encodeURIComponent(family)}/result.css`,
+  })),
+  {
+    families: cjkGoogleFonts.map(({ family }) => family),
+    url: () => googleFontsUrl(cjkGoogleFonts),
+  },
+];
 
 const getAdditionalCJKFontFaces = () => `
   @font-face {
@@ -123,6 +127,12 @@ const getAdditionalCJKFontFaces = () => `
 const googleFontsCssPath = (href: string) => `google-fonts/${md5Fingerprint(href)}.css`;
 const keptFontCss = new Set<string>();
 
+// Only sheets created here contain exclusively font declarations. The book's
+// own links can mix @font-face, layout rules and orientation queries.
+const fontNodes = new WeakSet<Node>();
+export const isReaderFontSheet = (sheet: CSSStyleSheet) =>
+  !!sheet.ownerNode && fontNodes.has(sheet.ownerNode);
+
 const keepGoogleFontsCssOffline = (document: Document, link: HTMLLinkElement) => {
   if (!isTauriAppPlatform() || !link.href.startsWith('https://fonts.googleapis.com/')) return;
   link.addEventListener('load', async () => {
@@ -146,6 +156,7 @@ const keepGoogleFontsCssOffline = (document: Document, link: HTMLLinkElement) =>
       if (typeof css !== 'string' || !css) return;
       const style = document.createElement('style');
       style.textContent = css;
+      fontNodes.add(style);
       link.after(style);
     } catch {
       // No copy kept yet.
@@ -153,40 +164,113 @@ const keepGoogleFontsCssOffline = (document: Document, link: HTMLLinkElement) =>
   });
 };
 
-export const mountAdditionalFonts = async (document: Document, isCJK = false) => {
+const mountFontLink = (document: Document, url: string) => {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = url;
+  link.crossOrigin = 'anonymous';
+  keepGoogleFontsCssOffline(document, link);
+  fontNodes.add(link);
+  document.head.appendChild(link);
+};
+
+const cjkFamilies = cjkBundles.flatMap(({ families }) => families);
+const cjkFamily = new RegExp(cjkFamilies.join('|'), 'i');
+const cjkDeclaration = new RegExp(
+  '(?:^|[;{])\\s*font(?:-family)?\\s*:[^;{}]*(' + cjkFamily.source + ')',
+  'i',
+);
+
+// Translation, glosses and scripts can introduce new text after pagination.
+const needsFullCatalog = (settings: Partial<ViewSettings>) =>
+  settings.translationEnabled ||
+  settings.wordLensEnabled ||
+  settings.allowScript ||
+  settings.userStylesheet;
+
+// Keep the original grouped URLs for offline cache hits. A family switch may
+// require one more stylesheet, but never remove a font from a laid-out page.
+const deferredCJKFonts = new WeakMap<Document, typeof cjkBundles>();
+
+export const activateSectionFonts = (doc: Document, settings: Partial<ViewSettings>) => {
+  const pending = deferredCJKFonts.get(doc);
+  if (!pending) return;
+  const all = needsFullCatalog(settings);
+  const selected = [
+    settings.serifFont,
+    settings.sansSerifFont,
+    settings.monospaceFont,
+    settings.defaultCJKFont !== standardCJKFallback ? settings.defaultCJKFont : undefined,
+  ];
+  const remaining = [];
+  for (const bundle of pending) {
+    if (all || bundle.families.some((family) => selected.includes(family))) {
+      mountFontLink(doc, bundle.url());
+    } else {
+      remaining.push(bundle);
+    }
+  }
+  if (remaining.length) deferredCJKFonts.set(doc, remaining);
+  else deferredCJKFonts.delete(doc);
+};
+
+// Only skip bundles for known Western text. Leave mixed, unknown and empty
+// chapters on the full fallback path. textContent never forces layout.
+const westernText =
+  /^[\p{ASCII}\u00a0-\u024f\u1e00-\u1eff\u2000-\u206f\u20a0-\u20cf\u2122\ufeff]+$/u;
+
+const hasCJKRules = (rules: CSSRuleList): boolean => {
+  for (const rule of rules) {
+    if ('style' in rule && cjkFamily.test((rule as CSSStyleRule).style.fontFamily)) return true;
+    if ('cssRules' in rule && hasCJKRules((rule as CSSGroupingRule).cssRules)) return true;
+  }
+  return false;
+};
+
+const canDeferCJKFonts = (doc: Document) => {
+  const text = doc.body?.textContent;
+  if (!text || !/\S/.test(text) || !westernText.test(text)) return false;
+  // Match declarations, not the shared --serif / --sans-serif fallback lists.
+  for (const el of doc.querySelectorAll('style, [style]')) {
+    if (cjkDeclaration.test(el.getAttribute('style') ?? el.textContent ?? '')) return false;
+  }
+  for (const sheet of doc.styleSheets) {
+    if (!sheet.href) continue;
+    try {
+      if (hasCJKRules(sheet.cssRules)) return false;
+    } catch {
+      return false; // Can't rule out a publisher font in an opaque stylesheet.
+    }
+  }
+  return true;
+};
+
+export const mountAdditionalFonts = async (
+  document: Document,
+  isCJK = false,
+  section?: Partial<ViewSettings>,
+) => {
   // An SVG spine item has no <head> to mount into.
   if (!document.head) return;
   const mountCJKFonts = isCJK || isCJKEnv();
-
-  // Mount font stylesheets and @font-face rules
-  let links = getAdditionalBasicFontLinks();
-  let fontFaces = '';
+  const defer =
+    section && !isCJK && mountCJKFonts && !needsFullCatalog(section) && canDeferCJKFonts(document);
 
   if (mountCJKFonts) {
-    fontFaces = getAdditionalCJKFontFaces();
-    links = `${links}\n${getAdditionalCJKFontLinks()}`;
-  }
-
-  if (fontFaces) {
     const style = document.createElement('style');
-    style.textContent = fontFaces;
+    style.textContent = getAdditionalCJKFontFaces();
+    fontNodes.add(style);
     document.head.appendChild(style);
   }
 
-  const parser = new DOMParser();
-  const linksDocument = parser.parseFromString(links, 'text/html');
-
-  Array.from(linksDocument.head.children).forEach((child) => {
-    if (child.tagName === 'LINK') {
-      const link = document.createElement('link');
-      link.rel = child.getAttribute('rel') || '';
-      link.href = child.getAttribute('href') || '';
-      link.crossOrigin = child.getAttribute('crossorigin') || '';
-      keepGoogleFontsCssOffline(document, link);
-
-      document.head.appendChild(link);
-    }
-  });
+  mountFontLink(document, basicFontsUrl);
+  if (!mountCJKFonts) return;
+  if (defer) {
+    deferredCJKFonts.set(document, cjkBundles);
+    activateSectionFonts(document, section);
+    return;
+  }
+  cjkBundles.forEach((bundle) => mountFontLink(document, bundle.url()));
 };
 
 export type FontStyle = 'normal' | 'italic' | 'oblique';

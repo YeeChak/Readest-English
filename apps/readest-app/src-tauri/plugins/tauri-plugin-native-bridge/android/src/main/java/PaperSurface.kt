@@ -20,8 +20,10 @@ internal interface PaperSurface {
     val drawQueued: Boolean get() = false
     fun prepareSwipe() {}
 
-    /** Release staging pixels on the upload thread unless the page takes ownership. */
+    /** Release staging pixels on the upload thread unless the page takes ownership.
+     * A non-null idleReplace forbids normal LRU eviction. Empty means free space only. */
     fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit = { it.recycle() },
+               idleReplace: String? = null,
                done: (Boolean, List<String>, Exception?) -> Unit)
     fun scene(from: String, to: String, forwards: Boolean, mirrored: Boolean,
               p: Float, y: Float, spreadColumns: Int, done: (Exception?) -> Unit)

@@ -1,5 +1,6 @@
 package com.readest.native_bridge
 
+import com.readest.native_bridge.CylindricalCurlMath.BandProjection.Part
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,10 +23,14 @@ class CylindricalCurlParityTest {
     /** Texture position (px), fold shade, and whether the page's back shows. */
     private class Hit(val x: Double, val y: Double, val shade: Double, val back: Boolean, val flat: Boolean = false)
 
+    private val roll = CylindricalCurlMath.ROLL.toDouble()
+    private val rollCos = cos(roll)
+    private val rollSin = sin(roll)
+
     private fun shaderSample(w: Double, h: Double, c: CylindricalCurlMath.Params, mirrored: Boolean, fx: Double, fy: Double, spread: Boolean, includeEdgeMargin: Boolean = false): Hit? {
         val origin = c.origin.toDouble()
         val r = c.radius.toDouble(); val flat = c.flat.toDouble(); val arcLen = c.arcLen.toDouble()
-        val nx = c.nx.toDouble(); val ny = c.ny.toDouble(); val roll = CylindricalCurlMath.ROLL.toDouble()
+        val nx = c.nx.toDouble(); val ny = c.ny.toDouble()
         val px = if (mirrored) w - fx else fx
         val k = 2.0 / (7.0 * w)
         val vx = k * (w / 2 - px); val vy = k * (h - fy)
@@ -40,7 +45,7 @@ class CylindricalCurlParityTest {
             if (spread && back) return Hit(if (mirrored) qx else w - qx, qy, shade, true)
             return Hit(if (mirrored) w - qx else qx, qy, shade, back)
         }
-        val cs = cos(roll); val sn = sin(roll); val zEnd = r * (1 - cs)
+        val cs = rollCos; val sn = rollSin; val zEnd = r * (1 - cs)
         val t = (d0 + zEnd * vd - (flat + r * sn)) / (cs - sn * vd)
         if (t >= 0) at(zEnd + t * sn, flat + arcLen + t, true)?.let { return it }
         val d = d0 - flat; val a = 1 + vd * vd; val b = r - d * vd; val disc = b * b - a * d * d
@@ -49,7 +54,10 @@ class CylindricalCurlParityTest {
             for (i in 0..1) {
                 val back = i == 0
                 val z = (if (back) b + root else b - root) / a
-                val phi = atan2(d + z * vd, r - z)
+                val lateral = d + z * vd
+                // A negative ordinate always puts the angle outside [0, roll].
+                if (lateral < 0.0) continue
+                val phi = atan2(lateral, r - z)
                 if (phi in 0.0..roll) at(z, flat + r * phi, back)?.let { return it }
             }
         }
@@ -120,6 +128,55 @@ class CylindricalCurlParityTest {
             }
         }
         assertTrue(skipped > 0)
+    }
+
+    @Test
+    fun batchedTilesCoverExactlyTheOriginalStripsWithoutOverdraw() {
+        val projection = CylindricalCurlMath.BandProjection()
+        val curl = CylindricalCurlMath.Params()
+        val band = FloatArray(2)
+        var before = 0
+        var after = 0
+        for ((w, h) in listOf(321 to 711, 1080 to 2400, 1752 to 2800, 2800 to 1752)) {
+            for (columns in 1..2) for (p in 0..20) for (g in 0..10) for (rtl in listOf(false, true)) {
+                CylindricalCurlMath.params(w.toFloat(), p / 20f, g / 10f, columns, curl)
+                val n = if (abs(curl.ny) > 0.01f) 16 else 1
+                projection.prepare(w.toFloat(), h.toFloat(), curl, columns == 2)
+                val edges = Array(n) { i ->
+                    projection.fillActiveBand((i * h / n).toFloat(), ((i + 1) * h / n).toFloat(), band)
+                    val left = kotlin.math.floor(if (rtl) w - band[1] else band[0]).toInt()
+                    val right = kotlin.math.ceil(if (rtl) w - band[0] else band[1]).toInt()
+                    intArrayOf(0, left, right, w)
+                }
+                // Consume each non-empty region once, checking both pixels and paint.
+                val seen = IntArray(n)
+                projection.forEachTile(w, h, curl, columns == 2, rtl) { part, x0, y0, x1, y1 ->
+                    assertTrue(x0 < x1 && y0 < y1)
+                    val slot = when (part) {
+                        Part.LEFT -> 0
+                        Part.CURL -> 1
+                        Part.RIGHT -> 2
+                    }
+                    for (i in 0 until n) {
+                        val top = i * h / n
+                        val bottom = (i + 1) * h / n
+                        if (top >= y1 || bottom <= y0) continue
+                        assertTrue(y0 <= top && y1 >= bottom)
+                        assertEquals(edges[i][slot], x0)
+                        assertEquals(edges[i][slot + 1], x1)
+                        assertEquals(0, seen[i] and (1 shl slot))
+                        seen[i] = seen[i] or (1 shl slot)
+                    }
+                    after++
+                }
+                for (i in 0 until n) for (slot in 0..2) {
+                    val nonEmpty = edges[i][slot] < edges[i][slot + 1]
+                    if (nonEmpty) before++
+                    assertEquals(nonEmpty, seen[i] and (1 shl slot) != 0)
+                }
+            }
+        }
+        assertTrue(after < before)
     }
 
     @Test

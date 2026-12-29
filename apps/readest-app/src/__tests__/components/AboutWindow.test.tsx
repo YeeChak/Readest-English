@@ -75,10 +75,6 @@ vi.mock('next/image', () => ({
   default: ({ alt }: { alt: string }) => <span>{alt}</span>,
 }));
 
-vi.mock('@/components/SupportLinks', () => ({ default: () => null }));
-vi.mock('@/components/Link', () => ({
-  default: ({ children }: { children: ReactNode }) => <span>{children}</span>,
-}));
 vi.mock('@/components/Dialog', () => ({
   default: ({ children, onClose }: { children: ReactNode; onClose: () => void }) => (
     <div>
@@ -113,6 +109,15 @@ describe('AboutWindow version label', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('links to the GitHub repository that publishes this edition', async () => {
+    await openDialog();
+    const repo = 'https://github.com/YeeChak/Readest-English';
+    expect(screen.getByRole('link', { name: 'GitHub' }).getAttribute('href')).toBe(repo);
+    expect(screen.getByRole('link', { name: 'View source' }).getAttribute('href')).toBe(
+      process.env['NEXT_PUBLIC_SOURCE_URL'] || repo,
+    );
   });
 
   it('copies the version and webview info when clicked', async () => {

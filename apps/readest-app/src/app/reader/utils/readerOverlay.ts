@@ -8,8 +8,7 @@ const READER_MODALS = [
 ];
 const READER_MODAL_SELECTOR = READER_MODALS.join(',');
 
-export const hasReaderModal = () =>
-  typeof document !== 'undefined' && document.querySelector(READER_MODAL_SELECTOR) !== null;
+export const hasReaderModal = () => hasOverlay(READER_MODAL_SELECTOR);
 
 // Shared HTML/ARIA state covers dialogs and menus that can stay open after
 // the reader toolbars hide, without subscribing to each popup's local state.
@@ -23,8 +22,10 @@ const READER_OVERLAYS = [
 ];
 const READER_OVERLAY_SELECTOR = READER_OVERLAYS.join(',');
 
-export const hasReaderOverlay = () =>
-  typeof document !== 'undefined' && document.querySelector(READER_OVERLAY_SELECTOR) !== null;
+export const hasReaderOverlay = () => hasOverlay(READER_OVERLAY_SELECTOR);
+
+const TRANSIENT_OVERLAY_SELECTOR = '[data-capture-invalidating-overlay="true"]';
+export const hasTransientOverlay = () => hasOverlay(TRANSIENT_OVERLAY_SELECTOR);
 
 // The reader cell's own popups (the selection toolbar and the lookups opened
 // from it) sit under a captured page turn's overlay, which covers them with
@@ -33,8 +34,7 @@ const TURN_BLOCKING_SELECTOR = READER_OVERLAYS.map(
   (selector) => `${selector}:not(.popup-container)`,
 ).join(',');
 
-export const hasTurnBlockingOverlay = () =>
-  typeof document !== 'undefined' && document.querySelector(TURN_BLOCKING_SELECTOR) !== null;
+export const hasTurnBlockingOverlay = () => hasOverlay(TURN_BLOCKING_SELECTOR);
 
 // Paragraph Mode is modal over the page, but it is a way of reading, not
 // reader controls: the volume keys step through its paragraphs (#7227). A menu
@@ -43,8 +43,7 @@ const READER_CONTROLS_SELECTOR = READER_OVERLAYS.map(
   (selector) => `${selector}:not([data-reading-surface])`,
 ).join(',');
 
-export const hasReaderControlsOverlay = () =>
-  typeof document !== 'undefined' && document.querySelector(READER_CONTROLS_SELECTOR) !== null;
+export const hasReaderControlsOverlay = () => hasOverlay(READER_CONTROLS_SELECTOR);
 
 // This book's Paragraph Mode overlay, unless a menu or dialog is open over it.
 export const getReadingSurfaceModal = (bookKey: string) => {
@@ -74,6 +73,55 @@ function mayContainOverlay(nodes: NodeList) {
 const listeners = new Set<() => void>();
 let observer: MutationObserver | null = null;
 
+// Reuse the small set of possible overlays, never the answer. A dialog can
+// open via a class change and a mounted alert can gain a fixed ancestor.
+// Those don't warrant watching every class change in the reader.
+const OVERLAY_ROOTS = [
+  READER_OVERLAY_SELECTOR,
+  TRANSIENT_OVERLAY_SELECTOR,
+  'dialog',
+  '[role="dialog"]',
+  '[role="alert"]',
+].join(',');
+let roots: Element[] | null = null;
+let pending: MutationObserver | null = null;
+
+function invalidateRoots(records: MutationRecord[]) {
+  // Page counters and clocks often replace children without changing a popup.
+  if (
+    !records.some(
+      (record) =>
+        record.type === 'attributes' ||
+        mayContainOverlay(record.addedNodes) ||
+        mayContainOverlay(record.removedNodes),
+    )
+  )
+    return false;
+  roots = null;
+  return true;
+}
+
+function notifyOverlays() {
+  pending = null;
+  for (const notify of listeners) notify();
+}
+
+function hasOverlay(selector: string) {
+  if (typeof document === 'undefined') return false;
+  if (!observer) return document.querySelector(selector) !== null;
+  // A touch or shortcut can arrive synchronously after a menu opens. Don't
+  // delay the check or lose the normal batched notification by draining it.
+  if (invalidateRoots(observer.takeRecords()) && !pending) {
+    const current = observer;
+    pending = current;
+    queueMicrotask(() => {
+      if (pending === current) notifyOverlays();
+    });
+  }
+  roots ??= Array.from(document.querySelectorAll(OVERLAY_ROOTS));
+  return roots.some((element) => element.matches(selector));
+}
+
 /** Share one document observer across every mounted reader cell. */
 export const subscribeReaderOverlays = (listener: () => void) => {
   listeners.add(listener);
@@ -84,17 +132,9 @@ export const subscribeReaderOverlays = (listener: () => void) => {
     document.body
   ) {
     observer = new MutationObserver((records) => {
-      // Page numbers, clocks and progress labels frequently replace children.
-      // Skip the document-wide scans for all panes when no overlay can change.
-      const relevant = records.some(
-        (record) =>
-          record.type === 'attributes' ||
-          mayContainOverlay(record.addedNodes) ||
-          mayContainOverlay(record.removedNodes),
-      );
-      if (relevant) for (const notify of listeners) notify();
+      if (invalidateRoots(records)) notifyOverlays();
     });
-    observer.observe(document.body, {
+    observer.observe(document, {
       childList: true,
       subtree: true,
       attributes: true,
@@ -119,6 +159,8 @@ export const subscribeReaderOverlays = (listener: () => void) => {
     if (listeners.size === 0) {
       observer?.disconnect();
       observer = null;
+      roots = null;
+      pending = null;
     }
   };
 };

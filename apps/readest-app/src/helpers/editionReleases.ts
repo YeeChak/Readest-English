@@ -1,8 +1,9 @@
 import semver from 'semver';
 
-const repo = 'YeeChak/Readest-English';
-export const editionReleases = `https://github.com/${repo}/releases`;
-export const editionReleaseApi = `https://api.github.com/repos/${repo}/releases`;
+export const editionRepository = 'YeeChak/Readest-English';
+export const editionRepositoryUrl = `https://github.com/${editionRepository}`;
+export const editionReleases = `${editionRepositoryUrl}/releases`;
+export const editionReleaseApi = `https://api.github.com/repos/${editionRepository}/releases`;
 
 interface EditionRelease {
   tag_name: string;

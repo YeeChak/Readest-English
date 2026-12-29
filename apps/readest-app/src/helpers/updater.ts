@@ -1,5 +1,10 @@
 import semver from 'semver';
-import { editionReleases, editionReleaseApi, editionVersions } from './editionReleases';
+import {
+  editionRepository,
+  editionReleases,
+  editionReleaseApi,
+  editionVersions,
+} from './editionReleases';
 import { check } from '@tauri-apps/plugin-updater';
 import { type as osType, arch as osArch } from '@tauri-apps/plugin-os';
 import { fetch } from '@tauri-apps/plugin-http';
@@ -188,9 +193,13 @@ export const checkForAppUpdates = async (
         const { ask } = await import('@tauri-apps/plugin-dialog');
         const { openExternalUrl } = await import('@/utils/open');
         void ask(
-          _('Readest English {{version}} is available. Open its GitHub release page?', {
-            version: update.version,
-          }),
+          _(
+            'Readest English {{version}} is available. Open the release page for {{repo}} on GitHub?',
+            {
+              version: update.version,
+              repo: editionRepository,
+            },
+          ),
           { title: _('Software Update') },
         )
           .then((yes) => {

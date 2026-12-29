@@ -55,6 +55,7 @@ import {
 import { setFixedLayoutZoom } from './usePagination';
 import {
   hasReaderOverlay,
+  hasTransientOverlay,
   hasTurnBlockingOverlay,
   subscribeReaderOverlays,
 } from '../utils/readerOverlay';
@@ -184,7 +185,6 @@ const PREPARED_CAPTURE_CHROME_DELAY_MS = 360;
 const NATIVE_LIFT_GRACE_MS = 250;
 const DOM_MOVE_GRACE_MS = 50;
 
-const CAPTURE_INVALIDATING_OVERLAY_SELECTOR = '[data-capture-invalidating-overlay="true"]';
 const PIXEL_CAPTURE_FILTER_CLASS = 'captured-turn-filter-transient-overlays';
 let pixelCaptureFilterDepth = 0;
 
@@ -201,10 +201,6 @@ const isDesktopTurnBlockedByOverlay = () =>
 // work but must not disable a Slide/Curl gesture while paginator no-swipe is
 // active. Native capture temporarily filters it from the page texture, leaving
 // the live transient above the turn without a moving duplicate.
-const hasTransientOverlay = () =>
-  typeof document !== 'undefined' &&
-  document.querySelector(CAPTURE_INVALIDATING_OVERLAY_SELECTOR) !== null;
-
 const isPreparedSurfaceBlockedByOverlay = (interactive = isCapturedSurfaceBlockedByOverlay()) =>
   interactive || hasTransientOverlay();
 
@@ -246,7 +242,8 @@ const selectedDocument = (view: FoliateView) =>
     const selection = doc?.getSelection();
     return selection && selection.rangeCount > 0 && !selection.isCollapsed;
   })?.doc;
-const hasActiveSelection = (view: FoliateView) => !!selectedDocument(view);
+const hasActiveSelection = (view: FoliateView) =>
+  view.renderer.hasActiveSelection?.() ?? !!selectedDocument(view);
 
 /**
  * Drives the captured page turns (readest#555) on Tauri platforms: wraps
@@ -278,7 +275,7 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
   // so a cancel returns to it even after the next drag has started.
   const leftZoomedPageRef = useRef<EdgeTurn | null>(null);
   const programmaticTurnsInFlightRef = useRef(new Set<symbol>());
-  const schedulePreparedCaptureRef = useRef<(() => void) | null>(null);
+  const schedulePreparedCaptureRef = useRef<((delay?: number) => void) | null>(null);
   const cancelPreparedCaptureScheduleRef = useRef<(() => void) | null>(null);
   // Whether the current touch gesture is claimed by another interaction and
   // must never morph into a page turn, even after the claim is released:
@@ -957,6 +954,9 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
         : null;
     if (gridCell) resizeObserver?.observe(gridCell);
 
+    // Reader mirrors the toolbar into the system bars in a separate effect.
+    // Only pair that one visibility change with a preserved clean cache.
+    let expectedSystemBars: boolean | undefined;
     const unsubscribeReader = useReaderStore.subscribe((state, previous) => {
       const currentViewState = state.viewStates[bookKey];
       const previousViewState = previous.viewStates[bookKey];
@@ -965,21 +965,45 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       const toolbarContentChanged =
         state.bottomBarTab !== previous.bottomBarTab &&
         (state.hoveredBookKey === bookKey || previous.hoveredBookKey === bookKey);
-      // The bookmark ribbon rewrites its unchanged visibility on every
-      // relocation; only a changed field can change the reader's pixels.
+      // Page previews already show the destination bookmark. A real edit,
+      // unknown capture or changed toolbar still invalidates the sheets.
       // `syncing` only spins the View menu's icon, outside the page.
       const viewStateChanged =
         currentViewState !== previousViewState &&
         (!currentViewState ||
           !previousViewState ||
-          (Object.keys(currentViewState) as (keyof typeof currentViewState)[]).some(
-            (field) => field !== 'syncing' && currentViewState[field] !== previousViewState[field],
-          ));
+          (Object.keys(currentViewState) as (keyof typeof currentViewState)[]).some((field) => {
+            if (field === 'syncing' || currentViewState[field] === previousViewState[field])
+              return false;
+            return (
+              field !== 'ribbonVisible' ||
+              state.hoveredBookKey === bookKey ||
+              !(controller instanceof NativePageTurn) ||
+              !controller.matchesDestinationRibbon(currentViewState.ribbonVisible)
+            );
+          }));
       const readerPixelsChanged = toolbarChanged || toolbarContentChanged || viewStateChanged;
       if (readerPixelsChanged) {
-        // Captured pages span the reader cell, so they hold the toolbars and
-        // the open panel. A turn in progress keeps its own native sheets.
-        invalidatePagePixels();
+        // A toolbar-only change leaves clean sheets usable if Android can
+        // suspend captures. Content, panel and layout changes still retire them.
+        const preserved =
+          toolbarChanged &&
+          !toolbarContentChanged &&
+          !viewStateChanged &&
+          controller instanceof NativePageTurn &&
+          controller.preserveSheetsOnToolbarChange(state.hoveredBookKey === bookKey);
+        expectedSystemBars = undefined;
+        if (preserved) {
+          pageBuffer.clear();
+          const theme = useThemeStore.getState();
+          const visible = state.hoveredBookKey === bookKey;
+          if (
+            theme.systemUIVisible !== visible &&
+            !theme.systemUIAlwaysHidden &&
+            !useSettingsStore.getState().settings?.alwaysShowStatusBar
+          )
+            expectedSystemBars = visible;
+        } else invalidatePagePixels();
         invalidateAndSchedulePreparedCapture(
           toolbarChanged || toolbarContentChanged
             ? PREPARED_CAPTURE_CHROME_DELAY_MS
@@ -989,10 +1013,15 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     });
     const unsubscribeTheme = useThemeStore.subscribe((state, previous) => {
       const systemChromeChanged = state.systemUIVisible !== previous.systemUIVisible;
+      const paired =
+        systemChromeChanged &&
+        state.systemUIVisible === expectedSystemBars &&
+        (useReaderStore.getState().hoveredBookKey === bookKey) === expectedSystemBars;
+      if (systemChromeChanged) expectedSystemBars = undefined;
       const themePixelsChanged =
         state.themeCode !== previous.themeCode ||
         state.isDarkMode !== previous.isDarkMode ||
-        systemChromeChanged ||
+        (systemChromeChanged && !paired) ||
         state.statusBarHeight !== previous.statusBarHeight ||
         state.safeAreaInsets !== previous.safeAreaInsets ||
         state.isRoundedWindow !== previous.isRoundedWindow;
@@ -1264,7 +1293,14 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     ending
       .finally(() => {
         forgetEdgeTurn(state);
-        schedulePreparedCaptureRef.current?.();
+        const controller = controllerRef.current;
+        // Let immediate repeats use the resident pair. Rebalance distant
+        // sheets only after the same quiet period used for reader chrome.
+        schedulePreparedCaptureRef.current?.(
+          controller instanceof NativePageTurn && controller.canDeferPreparation
+            ? PREPARED_CAPTURE_CHROME_DELAY_MS
+            : undefined,
+        );
       })
       .catch(() => {});
   };

@@ -7,9 +7,12 @@ const foliate = '../../packages/foliate-js';
 const dist = `${foliate}/node_modules/pdfjs-dist`;
 const dest = 'public/vendor/pdfjs';
 
-cpx.copySync(`${dist}/legacy/build/pdf.worker.min.mjs`, dest);
-cpx.copySync(`${dist}/wasm/*`, dest);
-cpx.copySync(`${dist}/{cmaps,standard_fonts}/*`, dest);
+// Disjoint outputs. Let cpx bound file concurrency within each group.
+await Promise.all([
+  cpx.copy(`${dist}/legacy/build/pdf.worker.min.mjs`, dest),
+  cpx.copy(`${dist}/wasm/*`, dest),
+  cpx.copy(`${dist}/{cmaps,standard_fonts}/*`, dest),
+]);
 
 const processor = postcss([nested()]);
 for (const file of ['annotation_layer_builder.css', 'text_layer_builder.css']) {

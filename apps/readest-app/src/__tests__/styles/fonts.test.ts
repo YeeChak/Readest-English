@@ -41,6 +41,7 @@ import {
   createFontFamily,
   createFontCSS,
   createCustomFont,
+  activateSectionFonts,
   mountAdditionalFonts,
   mountCustomFont,
   type FontFormat,
@@ -369,6 +370,132 @@ describe('mountAdditionalFonts', () => {
     expect(svgDoc.querySelector('style, link')).toBeNull();
   });
 
+  describe('reflowable sections on a CJK device', () => {
+    const western = { serifFont: 'Literata', defaultCJKFont: 'LXGW WenKai GB Screen' };
+    const section = (text = '“A café,” she said — twice…') => {
+      vi.mocked(isCJKEnv).mockReturnValue(true);
+      const doc = document.implementation.createHTMLDocument();
+      doc.body.textContent = text;
+      return doc;
+    };
+    const links = (doc: Document) => [...doc.head.querySelectorAll('link')];
+
+    it('keeps the basic stylesheet and local faces without registering unused CJK bundles', async () => {
+      const doc = section();
+      await mountAdditionalFonts(doc, false, western);
+      activateSectionFonts(doc, western);
+      expect(links(doc)).toHaveLength(1);
+      expect(links(doc)[0]?.href).toContain('Literata');
+      expect(doc.head.querySelector('style')?.textContent).toContain('FangSong');
+    });
+
+    it.each([
+      'text 中文',
+      'かな',
+      '한글',
+      'ＡＢＣ',
+      '。',
+      '𠀀',
+      '   ',
+      '',
+    ])('keeps the full catalog for mixed or undetermined text %j', async (text) => {
+      const doc = section(text);
+      await mountAdditionalFonts(doc, false, western);
+      expect(links(doc)).toHaveLength(8);
+    });
+
+    it('honors the book language even in English front matter', async () => {
+      const doc = section();
+      await mountAdditionalFonts(doc, true, western);
+      expect(links(doc)).toHaveLength(8);
+    });
+
+    it('does not mistake the reader fallback list for an explicit book font', async () => {
+      const doc = section();
+      const sheet = doc.createElement('style');
+      sheet.textContent =
+        'html { --serif: Literata, "LXGW WenKai GB Screen"; } body { font-family: var(--serif); }';
+      doc.head.append(sheet);
+      await mountAdditionalFonts(doc, false, western);
+      expect(links(doc)).toHaveLength(1);
+    });
+
+    it.each([
+      ['Literata', 1],
+      ['"noto sans sc", serif', 8],
+      [null, 8],
+    ])('preserves linked publisher fonts and opaque sheets (%s)', async (fontFamily, count) => {
+      const doc = section();
+      const sheet = {
+        href: 'blob:book',
+        get cssRules() {
+          if (!fontFamily) throw new DOMException('Cross origin', 'SecurityError');
+          return [{ cssRules: [{ style: { fontFamily } }] }];
+        },
+      };
+      Object.defineProperty(doc, 'styleSheets', { value: [sheet] });
+      await mountAdditionalFonts(doc, false, western);
+      expect(links(doc)).toHaveLength(count);
+    });
+
+    it.each([
+      '<style>@media screen { p { font-family: "Source Han Serif CN", serif; } }</style><p>Title</p>',
+      '<p style="font-family: Noto Sans SC">Title</p>',
+    ])('respects explicit publisher fonts in %s', async (html) => {
+      const doc = section();
+      doc.body.innerHTML = html;
+      await mountAdditionalFonts(doc, false, western);
+      expect(links(doc)).toHaveLength(8);
+    });
+
+    it.each([
+      { translationEnabled: true },
+      { wordLensEnabled: true },
+      { allowScript: true },
+      { userStylesheet: 'p { font-family: "KingHwa_OldSong"; }' },
+    ])('supports %j both on entry and after switching settings', async (change) => {
+      const early = section();
+      const late = section();
+      await mountAdditionalFonts(early, false, { ...western, ...change });
+      await mountAdditionalFonts(late, false, western);
+      expect(links(late)).toHaveLength(1);
+      activateSectionFonts(late, change);
+      activateSectionFonts(late, change);
+      activateSectionFonts(early, change);
+      expect(links(early)).toHaveLength(8);
+      expect(links(late).map((l) => l.href)).toEqual(links(early).map((l) => l.href));
+      expect(links(late).every((l) => l.crossOrigin === 'anonymous')).toBe(true);
+    });
+
+    it.each([
+      [{ serifFont: 'Source Han Serif CN' }, 'Source%20Han%20Serif%20CN'],
+      [{ sansSerifFont: 'Noto Sans TC' }, 'Noto%20Sans%20TC'],
+      [{ sansSerifFont: 'LXGW WenKai GB Screen' }, 'lxgw-wenkai-screen'],
+      [{ monospaceFont: 'MiSans L3' }, 'misans-webfont'],
+      [{ defaultCJKFont: 'LXGW WenKai TC' }, 'LXGW%20WenKai%20TC'],
+    ] as const)('loads just the selected bundle for %j', async (custom, expected) => {
+      const doc = section();
+      await mountAdditionalFonts(doc, false, { ...western, ...custom });
+      expect(links(doc)).toHaveLength(2);
+      expect(links(doc)[1]?.href).toContain(expected);
+      activateSectionFonts(doc, custom);
+      expect(links(doc)).toHaveLength(2);
+      activateSectionFonts(doc, { translationEnabled: true });
+      expect(new Set(links(doc).map((l) => l.href)).size).toBe(8);
+      expect(links(doc)).toHaveLength(8);
+    });
+
+    it('adds new families to a mounted chapter only once per bundle', async () => {
+      const doc = section();
+      await mountAdditionalFonts(doc, false, western);
+      activateSectionFonts(doc, { serifFont: 'LXGW WenKai TC', sansSerifFont: 'Noto Sans TC' });
+      expect(links(doc)).toHaveLength(2);
+      activateSectionFonts(doc, { sansSerifFont: 'MiSans L3' });
+      activateSectionFonts(doc, { sansSerifFont: 'Noto Sans SC' });
+      expect(links(doc)).toHaveLength(3);
+    });
+  });
+
   it('should mount basic Google Fonts link tags', async () => {
     await mountAdditionalFonts(document);
 
@@ -484,6 +611,30 @@ describe('mountAdditionalFonts', () => {
       );
       expect([...env.files.values()][0]).toContain('font-family: Bitter');
       expect(localStorage.length).toBe(0);
+    });
+
+    it('restores the same cached CJK sheet when enabling translation offline', async () => {
+      const { activateSectionFonts: activate } = await import('@/styles/fonts');
+      const online = document.implementation.createHTMLDocument();
+      await mount(online, true);
+      const cjkLink = (doc: Document) =>
+        doc.querySelector<HTMLLinkElement>('link[href*="family=Noto%20Sans%20SC"]')!;
+      const cssText = '@font-face { font-family: "Noto Sans SC"; src: local("Noto Sans SC"); }';
+      Object.defineProperty(cjkLink(online), 'sheet', { value: { cssRules: [{ cssText }] } });
+      cjkLink(online).dispatchEvent(new Event('load'));
+      await vi.waitFor(() => expect(env.files.size).toBe(1));
+
+      const offline = document.implementation.createHTMLDocument();
+      offline.body.textContent = 'Chapter 1';
+      vi.mocked(isCJKEnv).mockReturnValue(true);
+      await mount(offline, false, {});
+      expect(cjkLink(offline)).toBeNull();
+      activate(offline, { translationEnabled: true });
+      cjkLink(offline).dispatchEvent(new Event('error'));
+      await vi.waitFor(() =>
+        expect(cjkLink(offline).nextElementSibling?.textContent).toBe(cssText),
+      );
+      expect(googleLink(offline).nextElementSibling?.tagName).toBe('LINK');
     });
 
     it('writes the copy on a later load when an earlier write failed', async () => {

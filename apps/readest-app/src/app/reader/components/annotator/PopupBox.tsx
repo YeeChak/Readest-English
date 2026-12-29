@@ -1,12 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { getPopupPosition, type Position } from '@/utils/sel';
+import {
+  getPopupPosition,
+  MIN_POPUP_HEIGHT,
+  MIN_SIDE_POPUP_WIDTH,
+  type Position,
+} from '@/utils/sel';
 import type { Insets } from '@/types/misc';
 
 type Box = { x: number; y: number; w: number; h: number };
 type PopupSize = Pick<Box, 'w' | 'h'>;
 
 const MIN_POPUP_WIDTH = 280;
-const MIN_POPUP_HEIGHT = 220;
 
 const validDimension = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 200;
@@ -186,7 +190,7 @@ export const usePopupBox = (padding: number, sizeKey: string, insets?: Insets) =
       point.x <= cell.w - right &&
       point.y >= top &&
       point.y <= cell.h - bottom &&
-      roomW >= Math.min(MIN_POPUP_WIDTH, maxWidth) &&
+      roomW >= Math.min(MIN_SIDE_POPUP_WIDTH, maxWidth) &&
       roomH >= Math.min(MIN_POPUP_HEIGHT, maxHeight);
     const w = Math.min(savedSize?.w ?? width, canAnchor ? roomW : maxWidth);
     const h = Math.min(savedSize?.h ?? height, canAnchor ? roomH : maxHeight);

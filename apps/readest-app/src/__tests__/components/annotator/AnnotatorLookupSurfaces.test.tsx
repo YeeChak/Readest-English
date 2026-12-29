@@ -56,6 +56,7 @@ const h = vi.hoisted(() => ({
   renderer: undefined as
     | undefined
     | {
+        columnCount?: number;
         getContents: () => { doc: Document; index: number; overlayer?: unknown }[];
         addEventListener: () => void;
         removeEventListener: () => void;
@@ -169,8 +170,10 @@ vi.mock('@/store/readerStore', () => {
     getViewSettings: () => h.viewSettings,
   };
   return {
-    useReaderStore: (selector?: (value: typeof state) => unknown) =>
-      selector ? selector(state) : state,
+    useReaderStore: Object.assign(
+      (selector?: (value: typeof state) => unknown) => (selector ? selector(state) : state),
+      { getState: () => state },
+    ),
   };
 });
 
@@ -328,10 +331,16 @@ vi.mock('@/app/reader/components/annotator/ImportAnnotationsDialog', () => ({
 vi.mock('@/app/reader/components/annotator/AnnotationPopup', () => ({
   default: ({
     buttons,
+    trianglePosition,
   }: {
     buttons: { tooltipText: string; onClick: () => void; disabled?: boolean }[];
+    trianglePosition: { dir: string; point: { y: number } };
   }) => (
-    <div data-testid='annotation-toolbar'>
+    <div
+      data-testid='annotation-toolbar'
+      data-dir={trianglePosition.dir}
+      data-tip={trianglePosition.point.y}
+    >
       {buttons.map((b) => (
         <button key={b.tooltipText} type='button' disabled={b.disabled} onClick={b.onClick}>
           {b.tooltipText}
@@ -546,6 +555,58 @@ test('system dictionary rechecks the mark once the lookup launches', async () =>
   await act(async () => launch(true));
 
   expect(h.recordLookup).not.toHaveBeenCalled();
+});
+
+test.each([
+  [390, 1, 175, 150, 'up', 'below'],
+  [390, 1, 35, 150, 'down', 'below'],
+  [840, 2, 175, 705, 'up', 'left'],
+  [1180, 2, 175, 95, 'up', 'right'],
+] as const)('selection at %i × 740 (%i columns, y=%i, x=%i) keeps the following line and lookup context clear', async (width, columnCount, top, left, dir, lookup) => {
+  const grid = document.createElement('div');
+  grid.id = 'gridcell-book-1';
+  grid.getBoundingClientRect = () => new DOMRect(0, 0, width, 740);
+  grid.textContent = 'selected passage';
+  document.body.prepend(grid);
+  const range = document.createRange();
+  range.selectNodeContents(grid);
+  const lines = [new DOMRect(left, top, 110, 24), new DOMRect(left, top + 32, 80, 24)];
+  const measure = vi.fn(() => lines);
+  Object.defineProperties(range, {
+    getClientRects: { value: measure },
+    getBoundingClientRect: { value: () => new DOMRect(left, top, 110, 56) },
+  });
+  h.renderer = {
+    columnCount,
+    getContents: () => [],
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  setFeatureEnabled('xray', false);
+  h.appService = { isAndroidApp: true };
+  h.realPopupGeometry = true;
+  try {
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await act(async () => {
+      await eventDispatcher.dispatch('footnote-selection', { key: 'book-1', range, index: 3 });
+    });
+    const toolbar = screen.getByTestId('annotation-toolbar');
+    expect(toolbar.dataset['dir']).toBe(dir);
+    if (dir === 'up') expect(Number(toolbar.dataset['tip'])).toBeLessThanOrEqual(top - 18);
+    else expect(Number(toolbar.dataset['tip'])).toBeGreaterThanOrEqual(top + 56 + 22);
+    expect(measure).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      h.actions?.['onDictionarySelection']?.();
+    });
+    const popup = screen.getByTestId('dictionary-surface');
+    const x = Number(popup.dataset['triangleX']);
+    if (lookup === 'below') expect(Number(popup.dataset['top'])).toBeGreaterThan(top + 56);
+    if (lookup === 'left') expect(x).toBeLessThanOrEqual(width / 2);
+    if (lookup === 'right') expect(x).toBeGreaterThanOrEqual(width / 2);
+  } finally {
+    h.realPopupGeometry = false;
+    grid.remove();
+  }
 });
 
 // #7691: the footnote popup reports a Word Lens hint tap as a popup selection
@@ -1244,9 +1305,10 @@ describe('the instant dictionary hands the selection back when it closes', () =>
       document.body.append(gridCell);
     }
     gridCell.getBoundingClientRect = () => new DOMRect(0, 0, cellWidth, 820);
+    const measure = vi.fn(() => [new DOMRect(cellWidth - 200, 300, 100, 20)]);
     Object.defineProperty(Range.prototype, 'getClientRects', {
       configurable: true,
-      value: () => [new DOMRect(cellWidth - 200, 300, 100, 20)],
+      value: measure,
     });
     h.realPopupGeometry = true;
     try {
@@ -1255,7 +1317,25 @@ describe('the instant dictionary hands the selection back when it closes', () =>
       );
       await selectWord();
       const popup = screen.getByTestId('dictionary-surface');
-      expect(Number(popup.dataset['triangleX'])).toBe(1030);
+      // The wide cell fits a side panel, 12px clear of the word's left edge.
+      expect(Number(popup.dataset['triangleX'])).toBe(980 - 12);
+      expect(Number(popup.dataset['triangleY'])).toBe(310);
+
+      // A browser delivers an initial observation even with no size change.
+      const reads = measure.mock.calls.length;
+      const sizes = [{ inlineSize: cellWidth, blockSize: 820 }];
+      const entry: ResizeObserverEntry = {
+        target: gridCell,
+        borderBoxSize: sizes,
+        contentBoxSize: sizes,
+        devicePixelContentBoxSize: sizes,
+        contentRect: gridCell.getBoundingClientRect(),
+      };
+      await act(async () => {
+        for (const callback of observers) callback([entry], {} as ResizeObserver);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+      expect(measure).toHaveBeenCalledTimes(reads);
 
       cellWidth = 600;
       await act(async () => {

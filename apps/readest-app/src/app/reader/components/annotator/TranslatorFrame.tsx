@@ -38,10 +38,15 @@ export function TranslatorFrame({
     insets,
   );
   const { frame, arrow } = place(position, trianglePosition, popupWidth, popupHeight);
-  const above = !fixedSize && arrow?.dir === 'up';
-  const available = above
-    ? arrow.point.y - padding - (insets?.top ?? 0)
-    : cell.h - padding - (insets?.bottom ?? 0) - frame.y;
+  const top = padding + (insets?.top ?? 0);
+  const bottom = cell.h - padding - (insets?.bottom ?? 0);
+  // A short translation starts beside the word. Grow towards the larger
+  // gap so a result near the bottom can expand without losing its anchor.
+  const beside = arrow?.dir === 'left' || arrow?.dir === 'right';
+  const growUp =
+    !fixedSize && (arrow?.dir === 'up' || (beside && frame.y - top > bottom - frame.y - frame.h));
+  const lowerEdge = arrow?.dir === 'up' ? arrow.point.y : frame.y + frame.h;
+  const available = growUp ? lowerEdge - top : bottom - frame.y;
   // Pin the growing edge with CSS. Measuring the translation after paint used
   // to cover the selection for a frame on opening and after streaming updates.
   return (
@@ -54,7 +59,7 @@ export function TranslatorFrame({
       maxHeight={fixedSize ? undefined : Math.min(720, available)}
       additionalStyle={{
         left: frame.x,
-        ...(above ? { top: 'auto', bottom: cell.h - arrow.point.y } : { top: frame.y }),
+        ...(growUp ? { top: 'auto', bottom: cell.h - lowerEdge } : { top: frame.y }),
       }}
       className='flex min-w-0 select-text flex-col [overflow-wrap:anywhere]'
       onDismiss={onDismiss}

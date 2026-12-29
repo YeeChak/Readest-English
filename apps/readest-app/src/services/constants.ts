@@ -32,6 +32,7 @@ import {
   OneDriveSettings,
   ICloudSettings,
 } from '@/types/settings';
+import { editionReleases } from '@/helpers/editionReleases';
 import { getDefaultMaxBlockSize, getDefaultMaxInlineSize } from '@/utils/config';
 import { stubTranslation as _ } from '@/utils/misc';
 import { DEFAULT_AI_SETTINGS } from './ai/constants';
@@ -935,20 +936,18 @@ export const CJK_FONTS_PATTENS = new RegExp(
 
 export const BOOK_IDS_SEPARATOR = '+';
 
-export const DOWNLOAD_READEST_URL = 'https://github.com/YeeChak/Readest-English/releases/latest';
+export const DOWNLOAD_READEST_URL = `${editionReleases}/latest`;
 
 export const READEST_WEB_BASE_URL = 'https://web.readest.com';
 export const READEST_NODE_BASE_URL = 'https://node.readest.com';
 
-const LATEST_DOWNLOAD_BASE_URL =
-  'https://github.com/YeeChak/Readest-English/releases/latest/download';
+const LATEST_DOWNLOAD_BASE_URL = `${DOWNLOAD_READEST_URL}/download`;
 
 export const READEST_UPDATER_FILE = `${LATEST_DOWNLOAD_BASE_URL}/latest.json`;
 
 export const READEST_CHANGELOG_FILE = `${LATEST_DOWNLOAD_BASE_URL}/release-notes.json`;
 
-export const READEST_NIGHTLY_UPDATER_FILE =
-  'https://github.com/YeeChak/Readest-English/releases/download/nightly/latest.json';
+export const READEST_NIGHTLY_UPDATER_FILE = `${editionReleases}/download/nightly/latest.json`;
 
 // Public (verification) key, identical to src-tauri/tauri.conf.json `updater.pubkey`.
 // Used to verify nightly artifacts in the custom install flows (portable /

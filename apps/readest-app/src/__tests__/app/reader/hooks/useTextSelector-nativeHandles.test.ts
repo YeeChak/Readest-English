@@ -357,6 +357,27 @@ describe.each(['touch', 'pen'])('Android %s word hold', (pointerType) => {
     expect(sel.toString()).toBe('comes');
   });
 
+  test('takes over a paragraph-start word when selectionchange trails the native release', async () => {
+    const { result, doc, sel, setSelection } = cancelDomPointerAfterPreview();
+    const left = makeSelectedPage('Contents', 1);
+    left.doc.getSelection()!.removeAllRanges();
+    h.contents.unshift(left);
+    const text = doc.querySelector('span')!.firstChild!;
+    sel.setBaseAndExtent(text, 0, text, 6);
+    result.current.handleTouchEnd();
+    const release = result.current.handlePointerUp(left.doc, 1);
+    result.current.handleSelectionchange(doc, 0);
+    await vi.advanceTimersByTimeAsync(30);
+    await release;
+    expect(sel.toString()).toBe('winter');
+    expect(setSelection.mock.calls.at(-1)?.[0]).toMatchObject({
+      index: 0,
+      text: 'winter',
+      handlesSuppressed: true,
+    });
+    expect(left.doc.getSelection()!.isCollapsed).toBe(true);
+  });
+
   test.each([
     'turn',
     'cancel',

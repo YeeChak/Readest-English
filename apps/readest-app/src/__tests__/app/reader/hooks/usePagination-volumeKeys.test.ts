@@ -57,7 +57,7 @@ import { interceptKeys } from '@/utils/bridge';
 import { eventDispatcher } from '@/utils/event';
 import { useDeviceControlStore } from '@/store/deviceStore';
 import { usePagination } from '@/app/reader/hooks/usePagination';
-import { subscribeReaderOverlays } from '@/app/reader/utils/readerOverlay';
+import { hasReaderOverlay, subscribeReaderOverlays } from '@/app/reader/utils/readerOverlay';
 import type { FoliateView } from '@/types/view';
 
 const BOOK_KEY = 'book-1';
@@ -202,6 +202,57 @@ describe('usePagination volume keys with reader controls (#7246)', () => {
     } finally {
       menu.remove();
     }
+  });
+
+  test('shares overlay checks across presses and never misses a same-task edit', async () => {
+    const host = document.createElement('div');
+    host.innerHTML = '<dialog></dialog><section><div role="alert">Offline</div></section>';
+    document.body.append(host);
+    const dialog = host.querySelector('dialog')!;
+    const container = host.querySelector('section')!;
+    const changed = vi.fn();
+    const stop = subscribeReaderOverlays(changed);
+    const one = vi.spyOn(document, 'querySelector');
+    const all = vi.spyOn(document, 'querySelectorAll');
+    try {
+      expect(hasReaderOverlay()).toBe(false);
+      one.mockClear();
+      all.mockClear();
+      // Class changes deliberately do not trigger the shared observer.
+      dialog.classList.add('modal-open');
+      expect(hasReaderOverlay()).toBe(true);
+      dialog.classList.remove('modal-open');
+      expect(hasReaderOverlay()).toBe(false);
+      container.className = 'fixed inset-0';
+      expect(hasReaderOverlay()).toBe(true);
+      container.className = '';
+      expect(hasReaderOverlay()).toBe(false);
+      expect(one).not.toHaveBeenCalled();
+      expect(all).not.toHaveBeenCalled();
+
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('data-state', 'open');
+      host.append(menu);
+      expect(hasReaderOverlay()).toBe(true);
+      menu.setAttribute('data-state', 'closed');
+      expect(hasReaderOverlay()).toBe(false);
+      await Promise.resolve();
+      expect(changed).toHaveBeenCalledOnce();
+      menu.setAttribute('data-state', 'open');
+      await Promise.resolve();
+      expect(changed).toHaveBeenCalledTimes(2);
+      expect(hasReaderOverlay()).toBe(true);
+      menu.remove();
+      expect(hasReaderOverlay()).toBe(false);
+    } finally {
+      stop();
+      one.mockRestore();
+      all.mockRestore();
+      host.remove();
+    }
+    await Promise.resolve();
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 
   test('ignores page counters but notices a nested toast arriving and leaving', async () => {

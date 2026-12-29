@@ -238,6 +238,7 @@ const HighlightOptions: React.FC<HighlightOptionsProps> = ({
       ref={optionsRef}
       className={clsx(
         'highlight-options absolute flex items-center justify-between',
+        'bg-base-300 theme-dark:bg-base-100 rounded-lg ring-1 ring-base-content/15',
         isVertical ? 'flex-col' : 'flex-row',
       )}
       // The strip and its padding, beside the toolbar: past all of its rows

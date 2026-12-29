@@ -32,6 +32,8 @@ export interface DragState {
 const RELEASE_VELOCITY_WINDOW_MS = 90;
 const RELEASE_PAUSE_THRESHOLD_MS = 80;
 const SLIDE_RELEASE_PROJECTION_MS = 240;
+const CURL_FLICK_SPEED = 0.3;
+const CURL_FLICK_DISTANCE_PX = 15;
 
 const dragProgress = (state: DragState, signed: number) => {
   // Slide and push start visually flat at the claim point, avoiding a
@@ -89,20 +91,41 @@ const getReleaseVelocity = (state: DragState) => {
   return (latest.distance - startDistance) / (latest.time - startTime);
 };
 
+// A fast out-and-back can fit entirely inside one velocity window. Its average
+// still points forward. Check the last meaningful leg, ignoring release jitter.
+const reversedCurlFlick = ({ releaseSamples }: DragState) => {
+  const end = releaseSamples.at(-1);
+  if (!end) return false;
+  for (let i = releaseSamples.length - 2; i >= 0; i--) {
+    const sample = releaseSamples[i]!;
+    const elapsed = end.time - sample.time;
+    if (elapsed > RELEASE_VELOCITY_WINDOW_MS) break;
+    const retreat = sample.distance - end.distance;
+    if (Math.abs(retreat) < CURL_FLICK_DISTANCE_PX) continue;
+    return retreat > CURL_FLICK_SPEED * elapsed;
+  }
+  return false;
+};
+
 export const resolveDragRelease = (state: DragState, detail: TouchDetail, rtl: boolean) => {
   const signed = dragDistance(state, detail.deltaX, rtl);
-  const fullGestureVelocity = signed / (detail.deltaT || 1);
   const releaseVelocity = getReleaseVelocity(state);
+  const releaseProgress = Math.max(0, Math.min(1, signed / state.releaseWidth));
+  if (state.style === 'curl') {
+    // A curl can start at the edge on 1px of motion. Only a horizontal flick
+    // still heading into the turn can commit a sheet short of halfway.
+    const flick =
+      signed >= CURL_FLICK_DISTANCE_PX &&
+      signed > Math.abs(detail.deltaY) &&
+      signed / (detail.deltaT || 1) > CURL_FLICK_SPEED &&
+      releaseVelocity >= -CURL_FLICK_SPEED &&
+      !reversedCurlFlick(state);
+    return { commit: releaseProgress > 0.5 || flick, releaseVelocity };
+  }
   // Slide and push project the release velocity forward over a short
   // horizon: distance and speed contribute continuously instead of
-  // crossing two independent hard thresholds. Curl preserves the existing
-  // whole-gesture 0.3px/ms-or-halfway rule.
-  const releaseProgress = Math.max(0, Math.min(1, signed / state.releaseWidth));
+  // crossing two independent hard thresholds.
   const projectedProgress =
     releaseProgress + (releaseVelocity * SLIDE_RELEASE_PROJECTION_MS) / state.releaseWidth;
-  const commit =
-    state.style !== 'curl'
-      ? projectedProgress > 0.5
-      : fullGestureVelocity > 0.3 || releaseProgress > 0.5;
-  return { commit, releaseVelocity };
+  return { commit: projectedProgress > 0.5, releaseVelocity };
 };

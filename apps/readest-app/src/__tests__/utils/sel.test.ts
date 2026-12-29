@@ -23,6 +23,35 @@ describe('sel utilities', () => {
       expect(point.y).toBeGreaterThanOrEqual(10);
       expect(point.y + 460).toBeLessThanOrEqual(740);
     });
+    it('checks all lines before reserving a facing column, including a non-zero frame origin', () => {
+      const left = { left: 270, right: 320, top: 110, bottom: 140 };
+      const right = { left: 780, right: 910, top: 120, bottom: 175 };
+      expect(getLookupSideAnchor([left, right, left], frame, 480, 10, 2)).toBeUndefined();
+      expect(getLookupSideAnchor([right], frame, 480, 10, 2)).toEqual({
+        dir: 'left',
+        point: { x: 588, y: 117.5 },
+      });
+      expect(getLookupSideAnchor([left], { ...frame, right: 720 }, 480, 10, 2)).toBeUndefined();
+    });
+    it.each([
+      [330, 'left'],
+      [324, 'left'],
+      [250, 'right'],
+      [270, undefined],
+    ] as const)('uses a usable side in a short landscape pane at x=%i', (left, dir) => {
+      const frame = { top: 20, left: 20, bottom: 298, right: 720 };
+      const word = { top: 127, bottom: 151, left, right: left + (dir ? 92 : 200) };
+      const below = { dir: 'down' as const, point: { x: left + 26, y: 137 } };
+      const side = getLookupSideAnchor(word, frame, 480, 12.5, 1, below);
+      expect(side?.dir).toBe(dir);
+      if (side) {
+        const available = dir === 'left' ? side.point.x : 700 - side.point.x - 6;
+        expect(available - 12.5).toBeGreaterThanOrEqual(280);
+      }
+      expect(
+        getLookupSideAnchor(word, { ...frame, bottom: 700 }, 480, 12.5, 1, below),
+      ).toBeUndefined();
+    });
     it('leaves selections spanning both columns and offscreen anchors alone', () => {
       const passage = { left: 100, right: 1120, top: 150, bottom: 330 };
       expect(getLookupSideAnchor(passage, frame, 480, 10)).toBeUndefined();

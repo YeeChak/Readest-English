@@ -103,11 +103,16 @@ try {
 
         Invoke-BuildStep Rust {
             $before = [IO.File]::GetLastWriteTimeUtc($library)
-            $options = @('build', '--manifest-path', 'apps/readest-app/src-tauri/Cargo.toml',
+            # The APK only consumes the JNI shared library. Keep the manifest's
+            # other crate types for release builds and the other platforms.
+            $options = if ($Profile -eq 'release') {
+                @('build', '--release')
+            } else {
+                @('rustc', '--crate-type', 'cdylib', '--profile', $Profile)
+            }
+            $options += @('--manifest-path', 'apps/readest-app/src-tauri/Cargo.toml',
                 '--lib', '--target', $target, '--features', 'tauri/custom-protocol',
                 '--message-format=json-render-diagnostics')
-            if ($Profile -eq 'release') { $options += '--release' }
-            else { $options += @('--profile', $Profile) }
             $artifact = & cargo.exe @options | Where-Object {
                 $_ -match '"reason":"compiler-artifact"' -and $_ -match '"name":"readestlib"'
             } | ConvertFrom-Json

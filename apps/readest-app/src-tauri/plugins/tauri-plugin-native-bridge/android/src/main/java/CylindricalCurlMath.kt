@@ -2,6 +2,8 @@ package com.readest.native_bridge
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -49,6 +51,50 @@ internal object CylindricalCurlMath {
      * projected leaf to each strip. No state is shared across views or frames.
      */
     class BandProjection {
+        // Each pixel belongs to exactly one of three paints. Neighbouring
+        // strips with the same integer bounds can share one Canvas draw, even
+        // when the other two regions still have to be drawn separately.
+        enum class Part { LEFT, RIGHT, CURL }
+        private val parts = Part.values()
+        private val band = FloatArray(2)
+        private val leftEdges = IntArray(16)
+        private val rightEdges = IntArray(leftEdges.size)
+
+        inline fun forEachTile(w: Int, h: Int, curl: Params, spread: Boolean, rtl: Boolean,
+                               draw: (Part, Int, Int, Int, Int) -> Unit) {
+            prepare(w.toFloat(), h.toFloat(), curl, spread)
+            val strips = if (abs(curl.ny) > 0.01f) leftEdges.size else 1
+            for (i in 0 until strips) {
+                fillActiveBand((i * h / strips).toFloat(), ((i + 1) * h / strips).toFloat(), band)
+                leftEdges[i] = floor(if (rtl) w - band[1] else band[0]).toInt()
+                rightEdges[i] = ceil(if (rtl) w - band[0] else band[1]).toInt()
+            }
+            // Batch by paint. The regions are disjoint, so order is immaterial.
+            for (part in parts) {
+                var start = 0
+                while (start < strips) {
+                    val x0 = when (part) {
+                        Part.LEFT -> 0
+                        Part.RIGHT -> rightEdges[start]
+                        Part.CURL -> leftEdges[start]
+                    }
+                    val x1 = when (part) {
+                        Part.LEFT -> leftEdges[start]
+                        Part.RIGHT -> w
+                        Part.CURL -> rightEdges[start]
+                    }
+                    var end = start + 1
+                    while (end < strips &&
+                        (part == Part.RIGHT || leftEdges[start] == leftEdges[end]) &&
+                        (part == Part.LEFT || rightEdges[start] == rightEdges[end])) end++
+                    val y0 = start * h / strips
+                    val y1 = end * h / strips
+                    if (x0 < x1 && y0 < y1) draw(part, x0, y0, x1, y1)
+                    start = end
+                }
+            }
+        }
+
         private class Corner {
             var x = 0f
             var y = 0f

@@ -184,7 +184,8 @@ describe('GHSA-g3hv-75wg-m249: minimatch resolved by cpx2', () => {
     expect(matcher.minimatch.Minimatch).toBe(matcher.Minimatch);
   });
 
-  const cpx: { copySync: (source: string, destination: string) => void } = appRequire('cpx2');
+  const cpx: { copy: (source: string, destination: string) => Promise<unknown> } =
+    appRequire('cpx2');
   const pdfRoot = path.resolve('../../packages/foliate-js/node_modules/pdfjs-dist');
 
   // Real vendor globs get isolated output directories and failure reports.
@@ -196,10 +197,10 @@ describe('GHSA-g3hv-75wg-m249: minimatch resolved by cpx2', () => {
     },
     { pattern: 'wasm/*', dirs: ['wasm'] },
     { pattern: '{cmaps,standard_fonts}/*', dirs: ['cmaps', 'standard_fonts'] },
-  ])('copies the actual PDF.js assets for $pattern', ({ pattern, dirs, names }) => {
+  ])('copies the actual PDF.js assets for $pattern', async ({ pattern, dirs, names }) => {
     const output = mkdtempSync(path.join(tmpdir(), 'readest-minimatch-vendor-'));
     try {
-      cpx.copySync(path.join(pdfRoot, pattern), output);
+      await cpx.copy(path.join(pdfRoot, pattern), output);
       const expected: string[] = [];
       for (const dir of dirs) {
         const source = path.join(pdfRoot, dir);

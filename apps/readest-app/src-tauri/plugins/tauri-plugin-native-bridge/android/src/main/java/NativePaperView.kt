@@ -99,6 +99,7 @@ internal class NativePaperView(context: Context) : TextureView(context), Texture
     }
 
     override fun upload(key: String, bitmap: Bitmap, valid: () -> Boolean, release: (Bitmap) -> Unit,
+                        idleReplace: String?,
                         done: (Boolean, List<String>, Exception?) -> Unit) {
         if (dead) { bitmap.recycle(); done(false, emptyList(), IllegalStateException("Paper surface disposed")); return }
         bitmaps.add(bitmap)

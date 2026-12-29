@@ -29,7 +29,7 @@ const touchEvent = (type: string, x: number, timeStamp?: number, y = 200) => {
 // A one-section, five-page (400px pages) book whose compositor transform
 // during a push turn is whatever `setTx` last set. A vertical-rl book pages
 // along scrollTop and turns with a horizontal two-phase slide.
-const setupPaginator = async ({ vertical = false } = {}) => {
+const setupPaginator = async ({ vertical = false, widths = [2000] } = {}) => {
   vi.useFakeTimers();
   const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
   let nextRafId = 1;
@@ -70,7 +70,8 @@ const setupPaginator = async ({ vertical = false } = {}) => {
   const p = new Paginator();
   Object.defineProperty(globalThis, 'visualViewport', { value: { scale: 1 }, configurable: true });
   p.setAttribute('animated', '');
-  p.setAttribute('no-preload', '');
+  if (widths.length > 1) p.setAttribute('data-native-paper-buffer', '');
+  else p.setAttribute('no-preload', '');
   document.body.appendChild(p);
 
   const container = root!.getElementById('container') as HTMLElement;
@@ -89,15 +90,35 @@ const setupPaginator = async ({ vertical = false } = {}) => {
   vi.spyOn(background, 'getBoundingClientRect').mockReturnValue(rect(400));
 
   const origAppend = container.append.bind(container);
+  const views: HTMLElement[] = [];
   let viewEl: HTMLElement | null = null;
   vi.spyOn(container, 'append').mockImplementation((...nodes: Array<Node | string>) => {
     origAppend(...nodes);
     for (const n of nodes) {
       if (!(n instanceof HTMLElement)) continue;
       viewEl = n;
-      vi.spyOn(n, 'getBoundingClientRect').mockReturnValue(vertical ? rect(400, 2000) : rect(2000));
+      const index = views.push(n) - 1;
+      vi.spyOn(n, 'getBoundingClientRect').mockImplementation(() => {
+        if (vertical) return rect(400, 2000);
+        const x = views
+          .slice(0, index)
+          .reduce((left, el, i) => left + (el.isConnected ? widths[i]! : 0), -scrollLeft);
+        return { ...rect(widths[index]!), x, right: x + widths[index]! };
+      });
     }
   });
+
+  if (widths.length > 1) {
+    const insert = container.insertBefore.bind(container);
+    vi.spyOn(container, 'insertBefore').mockImplementation((node, child) => {
+      if (node instanceof HTMLElement) {
+        // Backward preload restores the evicted first section.
+        views[0] = node;
+        vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect(widths[0]!));
+      }
+      return insert(node, child);
+    });
+  }
 
   let tx = 0;
   const origGCS = window.getComputedStyle.bind(window);
@@ -122,9 +143,9 @@ const setupPaginator = async ({ vertical = false } = {}) => {
     return origGCS(el);
   });
 
-  p.open({ sections: [{ linear: 'yes', load: async () => 'about:blank' }] });
+  p.open({ sections: widths.map(() => ({ linear: 'yes', load: async () => 'about:blank' })) });
   const goToPromise = p.goTo({ index: 0 });
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 6 * widths.length; i++) {
     await Promise.resolve();
     while (rafQueue.length) rafQueue.shift()!.cb(performance.now());
     await vi.advanceTimersByTimeAsync(1);
@@ -134,7 +155,9 @@ const setupPaginator = async ({ vertical = false } = {}) => {
 
   return {
     p,
+    views,
     view: () => viewEl!,
+    container,
     scrollLeft: () => scrollLeft,
     // A vertical book's offset, on its own scroll axis.
     scrollTop: () => scrollLeft,
@@ -170,6 +193,79 @@ describe('push page-turn handover', () => {
     document.body.innerHTML = '';
   });
 
+  it.each([
+    [true, 2],
+    [false, 2],
+    [true, 1],
+    [false, 1],
+  ] as const)('projects without scrolling (forward %s, columns %i)', async (forward, columns) => {
+    const { p, container, frame, scrollLeft } = await setupPaginator();
+    p.setAttribute('data-native-paper-buffer', '');
+    Object.defineProperty(p, 'columnCount', { value: columns });
+    container.scrollLeft = 800;
+    const relocate = vi.fn();
+    p.addEventListener('relocate', relocate);
+    const read = vi.fn(async () => 'pixels');
+    const preview = p.previewPaperAhead(forward, read, new AbortController().signal);
+    await frame();
+    expect(container.style.getPropertyValue('--_paper-preview-offset')).toBe(
+      forward ? '-800px' : '800px',
+    );
+    expect(scrollLeft()).toBe(800);
+    expect(p.getPageTurnKey()).toBe('0:2');
+    await frame();
+    expect(await preview).toEqual({ key: forward ? '0:4' : '0:0', value: 'pixels' });
+    expect(read).toHaveBeenCalledOnce();
+    expect(container.style.getPropertyValue('--_paper-preview-offset')).toBe('');
+    expect(scrollLeft()).toBe(800);
+    expect(relocate).not.toHaveBeenCalled();
+  });
+
+  it('snaps a projected spread to device pixels and restores the margin layer', async () => {
+    const { p, container, frame } = await setupPaginator();
+    p.setAttribute('data-native-paper-buffer', '');
+    Object.defineProperty(p, 'columnCount', { value: 2 });
+    vi.spyOn(p, 'size', 'get').mockReturnValue(400.15);
+    vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(2.375);
+    const task = p.previewPaperAhead(true, async () => true, new AbortController().signal);
+    await frame();
+    const projected = parseFloat(container.style.getPropertyValue('--_paper-preview-offset'));
+    expect(projected * 2.375).toBeCloseTo(-1901, 6);
+    const outer = p.outerLayer;
+    if (!(outer instanceof HTMLElement)) throw new Error('Missing paginator margin layer');
+    expect(outer.style.transform).toBe(`translateX(${projected}px)`);
+    await frame();
+    await task;
+    expect(outer.style.transform).toBe('translateX(0px)');
+    expect(container.scrollLeft).toBe(0);
+  });
+
+  it('removes a projected spread synchronously on contact and ignores its late pixels', async () => {
+    const { p, container, frame, scrollLeft } = await setupPaginator();
+    p.setAttribute('data-native-paper-buffer', '');
+    Object.defineProperty(p, 'columnCount', { value: 2 });
+    const abort = new AbortController();
+    let done!: (result: string) => void;
+    const capture = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          done = resolve;
+        }),
+    );
+    const reading = p.previewPaperAhead(true, capture, abort.signal);
+    await frame();
+    await frame();
+    expect(capture).toHaveBeenCalledOnce();
+    expect(await p.previewPaperAhead(true, capture, abort.signal)).toBeNull();
+    abort.abort();
+    expect(container.style.getPropertyValue('--_paper-preview-offset')).toBe('');
+    expect(scrollLeft()).toBe(0);
+    expect(await reading).toBeNull();
+    done('old');
+    expect(await p.previewPaperAhead(false, capture, new AbortController().signal)).toBeNull();
+    expect(capture).toHaveBeenCalledOnce();
+  });
+
   it('excludes removed chapters and the shared last spread from a paper trim', async () => {
     const { p, view } = await setupPaginator();
     expect(p.isBeyondPageTurns(null, ['0:0'])).toBe(false);
@@ -183,6 +279,267 @@ describe('push page-turn handover', () => {
     expect(p.isBeyondPageTurns(null, ['0:4'])).toBe(false);
     vi.mocked(view().getBoundingClientRect).mockReturnValue(rect(200));
     expect(p.isBeyondPageTurns(null, [])).toBe(false);
+  });
+
+  it.each([
+    400, 401,
+  ])('checks the exact width before reusing sheets after a %ipx trim', async (width) => {
+    const widths = [width, 400, 2400];
+    const { p, container, frame } = await setupPaginator({ widths });
+    widths[1] = 4400;
+    const settled = vi.fn();
+    p.addEventListener('stabilized', settled);
+    container.scrollLeft = 4400 + width;
+    container.dispatchEvent(new Event('scroll'));
+    await vi.advanceTimersByTimeAsync(300);
+    await frame();
+    expect(container.scrollLeft).toBe(4400);
+    expect(settled).toHaveBeenCalled();
+    // The paginator can release a nearly aligned section. Even one pixel
+    // of drift must still force a fresh capture.
+    expect(!!settled.mock.calls.at(-1)?.[0].detail?.preloadTrimmed).toBe(width === 400);
+    expect(p.isBeyondPageTurns(null, ['1:10', '2:0'])).toBe(true);
+    expect(p.isBeyondPageTurns(null, ['0:0'])).toBe(false);
+  });
+
+  it.each([
+    400, 401,
+  ])('checks the restored %ipx section before keeping the page behind it', async (width) => {
+    const widths = [400, 400, 2400];
+    const { p, container, frame } = await setupPaginator({ widths });
+    widths[1] = 4400;
+    const settled = vi.fn();
+    p.addEventListener('stabilized', settled);
+    container.scrollLeft = 4800;
+    expect(p.getPageTurnKey()).toBe('2:0');
+    container.dispatchEvent(new Event('scroll'));
+    await vi.advanceTimersByTimeAsync(300);
+    await frame();
+    expect(p.getPageTurnKey()).toBe('2:0');
+    settled.mockClear();
+
+    // Returning within five pages of the start puts the section back.
+    widths[0] = width;
+    container.scrollLeft = 1200;
+    container.dispatchEvent(new Event('scroll'));
+    await vi.advanceTimersByTimeAsync(300);
+    for (let i = 0; i < 14; i++) {
+      await frame();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(container.scrollLeft).toBe(1600);
+    expect(p.getPageTurnKey()).toBe('1:3');
+    expect(settled).toHaveBeenCalled();
+    expect(!!settled.mock.calls.at(-1)?.[0].detail?.preloadUnchanged).toBe(width === 400);
+  });
+
+  it('reads the adjacent curl keys together without retaining geometry after reflow', async () => {
+    const widths = [400, 600, 600, 400];
+    const { p, container, views } = await setupPaginator({ widths });
+    expect(views.length).toBeGreaterThanOrEqual(3);
+    const reads = views.map((v) => vi.mocked(v.getBoundingClientRect));
+    const check = (left: number) => {
+      container.scrollLeft = left;
+      const expected = [-1, 0, 1].map((delta) => p.getPageTurnKey(delta));
+      for (const read of reads) read.mockClear();
+      expect(p.getPageTurnKeys()).toEqual(expected);
+      for (const read of reads) expect(read.mock.calls.length).toBeLessThanOrEqual(1);
+    };
+    for (const left of [0, 400, 800, 1200, 1600]) check(left);
+    container.scrollLeft = 800;
+    expect(p.getPageTurnKeys()).toEqual(['1:0', '1:1', '2:1']);
+    widths[1] = 400;
+    check(800);
+    expect(p.getPageTurnKeys()).toEqual(['1:0', '2:0', '2:1']);
+    p.setAttribute('flow', 'scrolled');
+    expect(p.getPageTurnKeys()).toEqual([null, null, null]);
+  });
+
+  it('resolves the live primary document without enumerating loaded neighbours', async () => {
+    const { p } = await setupPaginator({ widths: [400, 400, 400] });
+    const contents = p.getContents();
+    const current = contents[0]!;
+    const neighbour = contents[1]!;
+    expect(current.index).toBe(p.primaryIndex);
+    const all = vi.spyOn(p, 'getContents');
+    expect(p.getPrimaryContent()?.doc).toBe(current.doc);
+    expect(p.getPrimaryContent()?.index).toBe(current.index);
+    expect(p.hasActiveSelection()).toBe(false);
+    const selection = { rangeCount: 1, isCollapsed: false };
+    vi.spyOn(neighbour.doc, 'getSelection').mockReturnValue(selection as Selection);
+    expect(p.hasActiveSelection()).toBe(true);
+    selection.isCollapsed = true;
+    expect(p.hasActiveSelection()).toBe(false);
+    expect(all).not.toHaveBeenCalled();
+  });
+
+  const setupPaperTurns = async () => {
+    const { container, frame, p } = await setupPaginator({ widths: [2800, 400, 2400] });
+    p.removeAttribute('animated');
+    const load = vi.spyOn(p.sections[1]!, 'load');
+    const paint = async (count = 3) => {
+      for (let i = 0; i < count; i++) {
+        await frame();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+    };
+    const advance = async (forward = true) => {
+      const turn = forward ? p.next() : p.prev();
+      await paint(12);
+      await turn;
+      container.dispatchEvent(new Event('scroll'));
+      p.resumePaperPreload();
+      await paint();
+    };
+    const idle = async () => {
+      await vi.advanceTimersByTimeAsync(650);
+      await paint();
+    };
+    return { p, container, load, advance, idle };
+  };
+
+  it.each([
+    'pause',
+    'continue',
+    'reverse',
+    'normal',
+  ] as const)('reserves the next contact during a quick paper burst and still refills on %s', async (path) => {
+    const { container, load, advance, idle } = await setupPaperTurns();
+    await advance();
+    expect(load).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(path === 'normal' ? 700 : 420);
+    await advance();
+    expect(container.scrollLeft).toBe(800);
+    if (path !== 'normal') {
+      // Four screens are already available. No layout during the next swipe.
+      expect(load).not.toHaveBeenCalled();
+      if (path === 'pause') {
+        await idle();
+      } else if (path === 'reverse') {
+        await vi.advanceTimersByTimeAsync(420);
+        await advance(false);
+        await idle();
+        expect(load).not.toHaveBeenCalled();
+        return;
+      } else {
+        await vi.advanceTimersByTimeAsync(420);
+        await advance();
+        expect(load).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(420);
+        await advance();
+      }
+    }
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('uses the contact time when a native turn commits late', async () => {
+    const { p, load, advance, idle } = await setupPaperTurns();
+    await advance();
+    // The second stroke starts 255 ms after the first turn, but its native
+    // animation hands navigation back to the paginator after 635 ms.
+    await vi.advanceTimersByTimeAsync(240);
+    p.dispatchEvent(touchEvent('touchstart', 320));
+    await vi.advanceTimersByTimeAsync(170);
+    p.dispatchEvent(touchEvent('touchend', 320));
+    await vi.advanceTimersByTimeAsync(210);
+    await advance();
+    expect(load).not.toHaveBeenCalled();
+    await idle();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each(['touchend', 'touchcancel'])('resumes a parked refill once after %s', async (end) => {
+    const { p, load, advance, idle } = await setupPaperTurns();
+    await advance();
+    await advance();
+    await vi.advanceTimersByTimeAsync(485);
+    p.dispatchEvent(touchEvent('touchstart', 320));
+    await vi.advanceTimersByTimeAsync(800);
+    p.resumePaperPreload();
+    expect(load).not.toHaveBeenCalled();
+    p.dispatchEvent(touchEvent(end, 320));
+    await vi.advanceTimersByTimeAsync(350);
+    p.resumePaperPreload();
+    expect(load).not.toHaveBeenCalled();
+    await idle();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('defers forward layout when returning to a page with three screens ahead', async () => {
+    const { container, load, advance, idle } = await setupPaperTurns();
+    container.scrollLeft = 1600;
+    await advance(false);
+    expect(container.scrollLeft).toBe(1200);
+    expect(load).not.toHaveBeenCalled();
+    await idle();
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it.each(['last page', 'non-native'])('loads after the next paint (%s)', async (mode) => {
+    const { container, p, frame } = await setupPaginator({ widths: [2800, 400, 2400] });
+    const load = vi.spyOn(p.sections[1]!, 'load');
+    if (mode === 'non-native') p.removeAttribute('data-native-paper-buffer');
+    container.scrollLeft = mode === 'last page' ? 2400 : 800;
+    container.dispatchEvent(new Event('scroll'));
+    await frame();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('discards a resumed refill when closing the reader', async () => {
+    const { container, p, load, idle } = await setupPaperTurns();
+    container.scrollLeft = 800;
+    container.dispatchEvent(new Event('scroll'));
+    p.dispatchEvent(touchEvent('touchstart', 320));
+    p.dispatchEvent(touchEvent('touchcancel', 320));
+    p.destroy();
+    p.resumePaperPreload();
+    await idle();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('keeps nearby chapters through a pause at the boundary until reading continues', async () => {
+    const widths = [400, 400, 400, 2400];
+    const { container, frame, p } = await setupPaginator({ widths });
+    widths[2] = 4400;
+    const visit = async (left: number) => {
+      container.scrollLeft = left;
+      container.dispatchEvent(new Event('scroll'));
+      await vi.advanceTimersByTimeAsync(300);
+      await frame();
+    };
+    await visit(5200);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(container.scrollLeft).toBe(5200);
+    // The reader pauses on the chapter heading, then goes back.
+    await visit(800);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(p.getPageTurnKey(-1)).toBe('1:0');
+    await visit(5200);
+    p.removeAttribute('animated');
+    const turn = p.next();
+    for (let i = 0; i < 14; i++) {
+      await frame();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await turn;
+    expect(container.scrollLeft).toBe(5600);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(container.scrollLeft).toBe(4800);
+    expect(p.getPageTurnKey()).toBe('3:1');
+  });
+
+  it('releases a large backlog immediately even during a burst of native turns', async () => {
+    const widths = [400, 400, 400, 2400];
+    const { container, frame, p } = await setupPaginator({ widths });
+    widths[0] = 8000;
+    widths[2] = 4400;
+    container.scrollLeft = 12800;
+    container.dispatchEvent(new Event('scroll'));
+    await vi.advanceTimersByTimeAsync(300);
+    await frame();
+    expect(container.scrollLeft).toBe(4400);
+    expect(p.getPageTurnKey()).toBe('3:0');
   });
 
   describe('startCssAnimateScroll', () => {

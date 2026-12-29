@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
+import { editionRepositoryUrl } from '@/helpers/editionReleases';
 import { checkForAppUpdates, checkAppReleaseNotes } from '@/helpers/updater';
 import { CHECK_UPDATE_TIMEOUT_MS, UPDATE_ERROR_DISPLAY_MS } from '@/services/constants';
 import { isTauriAppPlatform } from '@/services/environment';
@@ -216,11 +217,9 @@ export const AboutWindow = () => {
               AGPL v3 license. Please see the license for more details.
             </p>
             <p className='text-neutral-content text-xs'>
-              {process.env['NEXT_PUBLIC_SOURCE_URL']
-                ? 'Source code for this build'
-                : 'Upstream source code'}{' '}
+              {process.env['NEXT_PUBLIC_SOURCE_URL'] && 'Source code for this build '}
               <Link
-                href={process.env['NEXT_PUBLIC_SOURCE_URL'] || 'https://github.com/readest/readest'}
+                href={process.env['NEXT_PUBLIC_SOURCE_URL'] || editionRepositoryUrl}
                 className='text-blue-500 underline'
               >
                 View source

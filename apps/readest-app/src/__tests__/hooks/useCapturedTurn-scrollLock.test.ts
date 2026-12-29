@@ -994,6 +994,98 @@ describe('useCapturedTurn scroll-lock gate', () => {
       invalidate.mockRestore();
     }
   });
+  test('only preserves suspended pages when the toolbar is the sole change', async () => {
+    vi.resetModules();
+    const { useThemeStore } = await import('@/store/themeStore');
+    const initial = useThemeStore.getState();
+    useThemeStore.setState({ systemUIVisible: false, systemUIAlwaysHidden: false });
+    const { useCapturedTurn: useFreshCapturedTurn } = await import(
+      '@/app/reader/hooks/useCapturedTurn'
+    );
+    const { NativePageTurn } = await import('@/app/reader/utils/nativePageTurn');
+    h.android = true;
+    h.renderer.getPageTurnKey = () => '1';
+    const invalidate = vi.spyOn(NativePageTurn.prototype, 'invalidateNativePages');
+    const preserve = vi
+      .spyOn(NativePageTurn.prototype, 'preserveSheetsOnToolbarChange')
+      .mockReturnValue(true);
+    const { unmount } = renderHook(() => useFreshCapturedTurn('book-1', { current: makeView() }));
+    const closed = {
+      hoveredBookKey: null,
+      bottomBarTab: '',
+      viewStates: { 'book-1': { inited: true, ttsEnabled: false } },
+    };
+    const open = { ...closed, hoveredBookKey: 'book-1' };
+    try {
+      act(() => {
+        for (const listener of h.readerListeners) {
+          h.hoveredBookKey = 'book-1';
+          listener(open, closed);
+          useThemeStore.getState().showSystemUI();
+          h.hoveredBookKey = null;
+          listener(closed, open);
+          useThemeStore.getState().dismissSystemUI();
+        }
+      });
+      expect(preserve.mock.calls).toEqual([[true], [false]]);
+      expect(invalidate).not.toHaveBeenCalled();
+      // A system bar change independent of the toolbar must still invalidate.
+      act(() => useThemeStore.getState().showSystemUI());
+      expect(invalidate).toHaveBeenCalledOnce();
+      invalidate.mockClear();
+      act(() => {
+        for (const listener of h.readerListeners)
+          listener({ ...open, bottomBarTab: 'toc' }, closed);
+      });
+      expect(preserve).toHaveBeenCalledTimes(2);
+      expect(invalidate).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      useThemeStore.setState(initial);
+      preserve.mockRestore();
+      invalidate.mockRestore();
+    }
+  });
+  test('reuses the arriving ribbon but invalidates edits and changes to other reader controls', async () => {
+    vi.resetModules();
+    const { useCapturedTurn: useFreshCapturedTurn } = await import(
+      '@/app/reader/hooks/useCapturedTurn'
+    );
+    const { NativePageTurn } = await import('@/app/reader/utils/nativePageTurn');
+    h.android = true;
+    h.renderer.getPageTurnKey = () => '1';
+    const invalidate = vi.spyOn(NativePageTurn.prototype, 'invalidateNativePages');
+    const match = vi
+      .spyOn(NativePageTurn.prototype, 'matchesDestinationRibbon')
+      .mockReturnValue(true);
+    const { unmount } = renderHook(() => useFreshCapturedTurn('book-1', { current: makeView() }));
+    const state = (ribbonVisible: boolean, ttsEnabled = false) => ({
+      hoveredBookKey: null,
+      bottomBarTab: '',
+      viewStates: { 'book-1': { inited: true, ribbonVisible, ttsEnabled } },
+    });
+    try {
+      act(() => {
+        for (const listener of h.readerListeners) listener(state(false), state(true));
+      });
+      expect(match).toHaveBeenCalledWith(false);
+      expect(invalidate).not.toHaveBeenCalled();
+      act(() => {
+        for (const listener of h.readerListeners) listener(state(true, true), state(false));
+      });
+      expect(invalidate).toHaveBeenCalledOnce();
+      match.mockReturnValue(false);
+      act(() => {
+        for (const listener of h.readerListeners) listener(state(true), state(false));
+      });
+      expect(invalidate).toHaveBeenCalledTimes(2);
+    } finally {
+      unmount();
+      match.mockRestore();
+      invalidate.mockRestore();
+    }
+  });
+
   // Progress sync flips `syncing` around each turn. It only spins the View
   // menu's icon, so dropping the native pages there aborted turns in flight.
   test('keeps native book textures when progress sync starts', async () => {
@@ -1194,15 +1286,17 @@ describe('useCapturedTurn scroll-lock gate', () => {
       frame.mockRestore();
     }
   });
-  test('checks interactive overlays once per touchstart and reads fresh state on the next', () => {
+  test('shares overlay discovery across touches but notices a newly mounted popup immediately', () => {
     renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
-    const query = vi.spyOn(document, 'querySelector');
+    const query = vi.spyOn(document, 'querySelectorAll');
     const popup = document.createElement('div');
     try {
       dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 150));
       expect(h.controller.prepareCapture).toHaveBeenCalledOnce();
       popup.setAttribute('data-capture-blocking-overlay', 'true');
       document.body.append(popup);
+      dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 150));
+      expect(h.controller.prepareCapture).toHaveBeenCalledOnce();
       dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 150));
       expect(h.controller.prepareCapture).toHaveBeenCalledOnce();
       const scans = query.mock.calls.filter(([css]) =>
@@ -1968,6 +2062,61 @@ describe('useCapturedTurn scroll-lock gate', () => {
 
     // 20px / 50ms = 0.4px/ms, above the 0.3 flick threshold.
     expect(h.controller.endDrag).toHaveBeenCalledWith(true, 0.4);
+  });
+
+  test.each([
+    { motion: 'turns downwards', peak: -54, x: -135, y: 218, rtl: false },
+    { motion: 'pulls back before release', peak: -350, x: -118, y: 0, rtl: false },
+    { motion: 'pulls back in RTL', peak: 350, x: 118, y: 0, rtl: true },
+  ])('returns the sheet when a fast curl $motion', ({ peak, x, y, rtl }) => {
+    h.viewSettings.rtl = rtl;
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+
+    dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 450));
+    dispatchTouchInterceptors('book-1', detail('move', peak, 0, 65, 450));
+    dispatchTouchInterceptors('book-1', detail('end', x, y, 155, 450));
+
+    expect(h.controller.endDrag).toHaveBeenCalledWith(false, expect.any(Number));
+  });
+
+  test.each([
+    { times: [20, 40, 60, 80], rtl: false },
+    { times: [22, 48, 79, 104], rtl: true },
+  ])('a quick curl returning toward its origin cancels even inside the velocity window ($rtl)', ({
+    times,
+    rtl,
+  }) => {
+    h.viewSettings.rtl = rtl;
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+    dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 450));
+    for (const [i, distance] of [144, 332, 208, 112].entries()) {
+      dispatchTouchInterceptors(
+        'book-1',
+        detail(i === 3 ? 'end' : 'move', rtl ? distance : -distance, 0, times[i]!, 450),
+      );
+    }
+    expect(h.controller.endDrag).toHaveBeenCalledWith(false, expect.any(Number));
+  });
+
+  test('small release jitter does not cancel an intentional flick', () => {
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+    dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 450));
+    dispatchTouchInterceptors('book-1', detail('move', -58, 0, 45, 450));
+    dispatchTouchInterceptors('book-1', detail('end', -54, 0, 48, 450));
+    expect(h.controller.endDrag).toHaveBeenCalledWith(true, expect.any(Number));
+  });
+
+  test('a tiny edge slip cannot turn the page on velocity alone', () => {
+    const cell = document.createElement('div');
+    cell.id = 'gridcell-book-1';
+    vi.spyOn(cell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 500));
+    document.body.appendChild(cell);
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+    dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 285));
+    dispatchTouchInterceptors('book-1', detail('move', -3, 0, 5, 285));
+    dispatchTouchInterceptors('book-1', detail('end', -8, 1, 15, 285));
+
+    expect(h.controller.endDrag).toHaveBeenCalledWith(false, expect.any(Number));
   });
 
   test('lets distance and sub-flick release speed combine to commit a Slide', () => {

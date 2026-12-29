@@ -982,7 +982,15 @@ export const useTextSelector = (
       return cancelWordHold();
     const doc = hold.range.startContainer.ownerDocument;
     const sel = doc?.getSelection();
-    if (!doc || !sel?.isCollapsed || gestureInitialRef.current) return cancelWordHold();
+    if (!doc || !sel || gestureInitialRef.current) return cancelWordHold();
+    if (!sel.isCollapsed) {
+      // Blink can set the word before UP but queue selectionchange after it.
+      // Record the live range on its own page while this press still owns it,
+      // so the native release can replace misplaced paragraph-start handles.
+      cancelWordHold();
+      if (!dragging && isTouchStarted.current) handleSelectionchange(doc, hold.index);
+      return;
+    }
     sel.removeAllRanges();
     sel.addRange(hold.range);
     // Transfer the same path directly to the live range before the next paint.

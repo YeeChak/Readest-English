@@ -286,16 +286,9 @@ const getWebviewRects = (target: Range | Element): Rect[] => {
   );
 };
 
-export const getPosition = (
-  targetElement: Range | Element | TextSelection,
-  rect: Rect,
-  paddingPx: number,
-  isVertical: boolean = false,
-  // A side already taken by another popup at the same spot (#6390): the
-  // footnote popup a tap on a highlighted link opens along with the toolbar.
-  avoidDir: Position['dir'] | null = null,
-  visibleOnly = false,
-) => {
+// Take one snapshot per layout pass. Trying another side or positioning a
+// larger panel must not force the WebView to measure the range again.
+export const getSelectionRects = (targetElement: Range | Element | TextSelection): Rect[] => {
   const {
     range: target,
     rect: targetRect,
@@ -305,14 +298,25 @@ export const getPosition = (
     : { range: targetElement, rect: undefined, segments: undefined };
   // A selection across section documents: its rects span several iframes, so
   // gather them per segment (each in its own frame) in reading order.
-  const ranges = segments && segments.length > 1 ? segments.map((s) => s.range) : [target];
-  let rects: Rect[];
   if (targetRect) {
     const { frame, sx, sy } = getFrameTransform(target);
-    rects = [frameRect(frame, targetRect, sx, sy)];
-  } else {
-    rects = ranges.flatMap(getWebviewRects);
+    return [frameRect(frame, targetRect, sx, sy)];
   }
+  if (segments && segments.length > 1) return segments.flatMap((s) => getWebviewRects(s.range));
+  return getWebviewRects(target);
+};
+
+export const getPosition = (
+  targetElement: Range | Element | TextSelection | Rect[],
+  rect: Rect,
+  paddingPx: number,
+  isVertical: boolean = false,
+  // A side already taken by another popup at the same spot (#6390): the
+  // footnote popup a tap on a highlighted link opens along with the toolbar.
+  avoidDir: Position['dir'] | null = null,
+  visibleOnly = false,
+) => {
+  const rects = Array.isArray(targetElement) ? targetElement : getSelectionRects(targetElement);
   // A second column can move entirely off the page on rotation. Check actual
   // lines before clamping the anchor, including clipped lines and middle pages.
   if (
@@ -435,29 +439,65 @@ export const placeToolbar = (
   return { position: free.dir === avoidDir ? free : place(null), shared: true };
 };
 
+// Shared with PopupBox so an anchor picked here actually leaves enough
+// room for a usable panel, including after restoring a saved desktop size.
+// A 640px landscape phone has about 250px beside a centered word.
+// This limit is for automatic side placement only, never a saved resize.
+export const MIN_SIDE_POPUP_WIDTH = 248;
+export const MIN_POPUP_HEIGHT = 220;
+
 // A large lookup panel fits beside one column on a tablet. Use the whole
 // selection, not just its first line, to keep the passage readable.
 export const getLookupSideAnchor = (
-  passage: Rect,
+  selection: Rect | Rect[],
   frame: Rect,
   width: number,
   padding: number,
+  columns = 1,
+  fallback?: Position,
 ): Position | undefined => {
-  const left = passage.left - frame.left;
-  const right = frame.right - passage.right;
-  const y = (passage.top + passage.bottom) / 2 - frame.top;
-  const gap = 12;
+  // In a short landscape window even a single column may have more room
+  // beside the word than above or below it.
+  const short =
+    fallback &&
+    !hasRoomFor(fallback, frame, MIN_POPUP_HEIGHT + (fallback.dir === 'down' ? 6 : 0), padding);
+  if (!short && columns !== 2 && frame.right - frame.left < 2 * width) return;
+  const lines = Array.isArray(selection) ? selection : [selection];
+  if (!lines.length) return;
+  let { left: start, right: end, top, bottom } = lines[0]!;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    start = Math.min(start, line.left);
+    end = Math.max(end, line.right);
+    top = Math.min(top, line.top);
+    bottom = Math.max(bottom, line.bottom);
+  }
+  // In a spread, leave the entire source column readable, even for a
+  // one-word selection. PopupBox can fit the panel to the facing column.
+  if (columns === 2) {
+    const middle = (frame.left + frame.right) / 2;
+    if (end <= middle) end = middle;
+    else if (start >= middle) start = middle;
+    else return;
+  }
+  const left = start - frame.left;
+  const right = frame.right - end;
+  const y = (top + bottom) / 2 - frame.top;
+  const gap = short ? 8 : 12;
+  const required = short ? MIN_SIDE_POPUP_WIDTH : columns === 2 ? Math.min(width, 320) : width;
+  // getPopupPosition leaves another 6px between a right anchor and its panel.
+  const roomRight = right - 6;
   if (
     left < 0 ||
     right < 0 ||
     y < padding ||
     y > frame.bottom - frame.top - padding ||
-    Math.max(left, right) < width + padding + gap + 6
+    Math.max(left, roomRight) < required + padding + gap
   )
     return;
-  return left > right
+  return left > roomRight
     ? { dir: 'left', point: { x: left - gap, y } }
-    : { dir: 'right', point: { x: passage.right - frame.left + gap, y } };
+    : { dir: 'right', point: { x: end - frame.left + gap, y } };
 };
 
 // The popup will be positioned based on the triangle position and the direction

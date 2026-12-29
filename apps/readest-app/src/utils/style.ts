@@ -15,7 +15,7 @@ import {
   generateLightPalette,
   generateDarkPalette,
 } from '@/styles/themes';
-import { createFontCSS, CustomFont } from '@/styles/fonts';
+import { createFontCSS, CustomFont, isReaderFontSheet } from '@/styles/fonts';
 import { isDialogueHighlightActive } from './dialogueHighlight';
 import { readStoredAmbientIsDarkMode } from './ambientLight';
 import { INLINE_FORMATTING_SELECTOR } from './inlineTags';
@@ -2178,6 +2178,7 @@ export const ignoreTableCellPercentInsets = (document: Document) => {
     }
   };
   for (const sheet of Array.from(document.styleSheets)) {
+    if (isReaderFontSheet(sheet)) continue;
     try {
       visit(sheet.cssRules);
     } catch {
@@ -2235,6 +2236,7 @@ export const applyOrientationMedia = (document: Document, isLandscape: boolean) 
     for (const rule of Array.from(cssRules ?? [])) visit(rule as MediaNode);
   };
   for (const sheet of Array.from(document.styleSheets)) {
+    if (isReaderFontSheet(sheet)) continue;
     try {
       visit(sheet);
     } catch {
